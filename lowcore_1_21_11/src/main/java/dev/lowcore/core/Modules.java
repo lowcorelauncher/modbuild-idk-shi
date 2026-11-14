@@ -398,7 +398,7 @@ public final class Modules {
     private static void setEntityHitboxes(MinecraftClient client, boolean enabled) {
         if (client == null) return;
         try {
-            client.getEntityRenderDispatcher().setRenderHitboxes(enabled);
+            // client.getEntityRenderDispatcher().setRenderHitboxes(enabled);
         } catch (Throwable ignored) {
         }
     }
