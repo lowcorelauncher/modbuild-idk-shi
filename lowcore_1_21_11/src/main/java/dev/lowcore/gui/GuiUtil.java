@@ -69,10 +69,12 @@ public final class GuiUtil {
         Theme t = ModuleManager.theme();
         String tag = mod.text("tag");
         if (tag == null || tag.isBlank()) tag = "LOWCORE";
-        int badgeColor = mod.color("color");
+                int badgeColor = mod.color("color");
         if ((badgeColor & 0x00FFFFFF) == 0) badgeColor = t.accent;
+        final int finalBadgeColor = badgeColor;
         Text prefix = Text.literal("[" + tag + "] ")
-                .styled(s -> s.withColor(badgeColor & 0xFFFFFF).withBold(true));
+                .styled(s -> s.withColor(finalBadgeColor & 0xFFFFFF).withBold(true));
+
         return Text.empty().append(prefix).append(original);
     }
 
