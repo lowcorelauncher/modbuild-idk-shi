@@ -63,7 +63,7 @@ public final class ModuleManager {
             initialSynced = true;
             Module hitbox = get("hitbox");
             if (hitbox != null && hitbox.enabled) {
-                client.getEntityRenderDispatcher().setRenderHitboxes(true);
+               // client.getEntityRenderDispatcher().setRenderHitboxes(true);
             }
         }
         ConfigManager.flush();
