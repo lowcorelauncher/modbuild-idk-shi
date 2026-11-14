@@ -1,0 +1,6 @@
+{
+  "name": "LowCore Launcher Patch Bundle",
+  "description": "Download and inspect the fixed Python modules for LowCore Launcher covering all seven UI, startup, and instance-editing fixes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

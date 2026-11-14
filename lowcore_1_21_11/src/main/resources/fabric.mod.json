@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "lowcore",
+  "version": "${version}",
+  "name": "LowCore",
+  "description": "High-FPS optimization, redesigned HUD, visuals, PvP and utility client for Fabric 1.21.11.",
+  "icon": "assets/lowcore/icon.png",
+  "authors": ["jobless", "javero"],
+  "license": "All-Rights-Reserved",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.lowcore.LowCoreClient"]
+  },
+  "mixins": [
+    {
+      "config": "lowcore.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
