@@ -3,7 +3,7 @@ buildscript {
         mavenCentral()
     }
     dependencies {
-        classpath("com.guardsquare:proguard-gradle:7.9.1")
+        classpath("com.guardsquare:proguard-gradle:7.10.0")
     }
 }
 
@@ -62,7 +62,7 @@ val proguardObfuscate by tasks.registering(proguard.gradle.ProGuardTask::class) 
     configuration(file("proguard-rules.pro"))
 
     injars(tasks.named<AbstractArchiveTask>("jar").flatMap { it.archiveFile })
-    outjars(proguardOutJar)
+    outjars(proguardOutJar.get().asFile)
 
     val jmodsDir = File(System.getProperty("java.home"), "jmods")
     if (jmodsDir.exists()) {
