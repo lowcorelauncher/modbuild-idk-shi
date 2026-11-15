@@ -9,17 +9,17 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(MathHelper.class)
 public class MathHelperMixin {
-    @Inject(method = "sin(F)F", at = @At("HEAD"), cancellable = true, require = 0)
-    private static void lowcore$fastSin(float value, CallbackInfoReturnable<Float> cir) {
+    @Inject(method = "sin(D)F", at = @At("HEAD"), cancellable = true, require = 0)
+    private static void lowcore$fastSin(double value, CallbackInfoReturnable<Float> cir) {
         if (OptimizationEngine.useFastMath()) {
-            cir.setReturnValue(OptimizationEngine.fastSin(value));
+            cir.setReturnValue(OptimizationEngine.fastSin((float) value));
         }
     }
 
-    @Inject(method = "cos(F)F", at = @At("HEAD"), cancellable = true, require = 0)
-    private static void lowcore$fastCos(float value, CallbackInfoReturnable<Float> cir) {
+    @Inject(method = "cos(D)F", at = @At("HEAD"), cancellable = true, require = 0)
+    private static void lowcore$fastCos(double value, CallbackInfoReturnable<Float> cir) {
         if (OptimizationEngine.useFastMath()) {
-            cir.setReturnValue(OptimizationEngine.fastCos(value));
+            cir.setReturnValue(OptimizationEngine.fastCos((float) value));
         }
     }
 }

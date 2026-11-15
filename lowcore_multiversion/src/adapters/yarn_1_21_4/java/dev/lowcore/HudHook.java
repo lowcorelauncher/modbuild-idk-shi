@@ -7,6 +7,6 @@ public final class HudHook {
     private HudHook() {}
     public static void register() {
         HudRenderCallback.EVENT.register((context, tickCounter) ->
-                ModuleManager.renderHud(context, tickCounter.getTickProgress(false)));
+                ModuleManager.renderHud(context, tickCounter.getTickDelta(false)));
     }
 }

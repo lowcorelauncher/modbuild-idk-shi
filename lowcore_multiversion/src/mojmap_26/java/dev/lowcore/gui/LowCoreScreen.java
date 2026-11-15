@@ -79,18 +79,18 @@ public abstract class LowCoreScreen extends Screen {
 
     @Override
     public boolean keyPressed(KeyEvent event) {
-        return onKeyPressed(event.key(), event.scancode(), event.modifiers());
+        return onKeyPressed(event.key(), 0, event.modifiers());
     }
 
     @Override
     public boolean charTyped(CharacterEvent event) {
-        return onCharTyped((char) event.codepoint(), event.modifiers());
+        return onCharTyped((char) event.codepoint(), 0);
     }
 
     @Override
-    public void onFilesDropped(List<Path> paths) {
+    public void onFilesDrop(List<Path> paths) {
         if (!onFileDrop(paths)) {
-            super.onFilesDropped(paths);
+            super.onFilesDrop(paths);
         }
     }
 }

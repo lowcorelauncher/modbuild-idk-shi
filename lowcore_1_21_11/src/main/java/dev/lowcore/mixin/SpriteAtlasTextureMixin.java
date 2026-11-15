@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(SpriteAtlasTexture.class)
 public class SpriteAtlasTextureMixin {
-    @Inject(method = "tick()V", at = @At("HEAD"), cancellable = true, require = 0)
+    @Inject(method = "tickAnimatedSprites()V", at = @At("HEAD"), cancellable = true, require = 0)
     private void lowcore$skipAnimatedSprites(CallbackInfo ci) {
         if (OptimizationEngine.shouldSkipAnimatedTextures()) {
             ci.cancel();

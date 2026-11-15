@@ -61,11 +61,12 @@ sourceSets {
         } else {
             java.srcDirs = [
                     'src/shared-core/java',
-                    "src/${apiEra}/java"
+                    'src/mojmap_26/java',
+                    "src/adapters/${apiEra}/java"
             ]
             resources.srcDirs = [
                     'src/shared-core/resources',
-                    "src/${apiEra}/resources"
+                    'src/mojmap_26/resources'
             ]
         }
     }

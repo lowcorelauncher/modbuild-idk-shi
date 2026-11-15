@@ -16,10 +16,10 @@ import java.util.function.Consumer;
 
 @Mixin(Screenshot.class)
 public class ScreenshotMixin {
-    @Inject(method = "grab(Ljava/io/File;Ljava/lang/String;Lcom/mojang/blaze3d/pipeline/RenderTarget;Ljava/util/function/Consumer;)V",
+    @Inject(method = "grab(Ljava/io/File;Ljava/lang/String;Lcom/mojang/blaze3d/pipeline/RenderTarget;ILjava/util/function/Consumer;)V",
             at = @At("TAIL"), require = 0)
     private static void lowcore$afterSave(File gameDirectory, String fileName, RenderTarget renderTarget,
-                                          Consumer<Component> messageConsumer, CallbackInfo info) {
+                                          int downscale, Consumer<Component> messageConsumer, CallbackInfo info) {
         Module module = ModuleManager.get("screenshot_utility");
         if (module == null || !module.enabled) return;
         Minecraft client = Minecraft.getInstance();
@@ -32,7 +32,7 @@ public class ScreenshotMixin {
             }
         }
         if (module.bool("chat") && client.player != null) {
-            client.player.displayClientMessage(Component.literal("Screenshot saved: " + safeName), false);
+            client.player.sendSystemMessage(Component.literal("Screenshot saved: " + safeName));
         }
     }
 }

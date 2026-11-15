@@ -121,7 +121,7 @@ public final class ClientState {
 
                 if (ModuleManager.isEnabled("death_info")) {
                     String time = LocalDateTime.ofInstant(Instant.ofEpochMilli(now), ZoneId.systemDefault()).format(TIME_FMT);
-                    client.gui.getChat().addMessage(Component.literal(String.format(
+                    client.player.sendSystemMessage(Component.literal(String.format(
                             "§6LowCore Death:§r %.1f, %.1f, %.1f in %s at %s",
                             x, y, z, dim, time)));
                 }

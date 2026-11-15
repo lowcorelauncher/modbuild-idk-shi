@@ -1,5 +1,6 @@
 package dev.lowcore.core;
 
+import dev.lowcore.client.VersionScreenBridge;
 import dev.lowcore.gui.GuiUtil;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -73,7 +74,7 @@ public final class ModuleManager {
         OptimizationEngine.tick(client);
 
         Set<Integer> nextPressed = new HashSet<>();
-        boolean inGame = client.screen == null;
+        boolean inGame = VersionScreenBridge.get(client) == null;
 
         for (Module m : MODULES) {
             if (m.key >= 0 && GuiUtil.isKeyDown(m.key)) {
@@ -139,7 +140,7 @@ public final class ModuleManager {
 
     public static void renderHud(GuiGraphicsExtractor graphics, float tickDelta) {
         Minecraft client = Minecraft.getInstance();
-        if (client.options.hideGui || client.screen != null) return;
+        if (client.options.hideGui || VersionScreenBridge.get(client) != null) return;
 
         int sw = graphics.guiWidth();
         int sh = graphics.guiHeight();

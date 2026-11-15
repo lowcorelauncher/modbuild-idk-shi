@@ -10,7 +10,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(Level.class)
 public class LevelMixin {
-    @Inject(method = "getDayTime()J", at = @At("RETURN"), cancellable = true, require = 0)
+    @Inject(method = {"getOverworldClockTime()J", "getDefaultClockTime()J"},
+            at = @At("RETURN"), cancellable = true, require = 0)
     private void lowcore$timeOfDay(CallbackInfoReturnable<Long> info) {
         Module time = ModuleManager.get("time_changer");
         if (time == null || !time.enabled) return;

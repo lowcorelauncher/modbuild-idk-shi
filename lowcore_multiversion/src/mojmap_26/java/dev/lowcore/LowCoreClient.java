@@ -1,5 +1,6 @@
 package dev.lowcore;
 
+import dev.lowcore.client.VersionScreenBridge;
 import dev.lowcore.client.VersionTextureBackend;
 import dev.lowcore.core.ConfigManager;
 import dev.lowcore.core.LauncherGuard;
@@ -38,10 +39,10 @@ public final class LowCoreClient implements ClientModInitializer {
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (menuKey.consumeClick()) {
-                client.setScreen(new ClickGuiScreen(false));
+                VersionScreenBridge.set(client, new ClickGuiScreen(false));
             }
             while (hudEditorKey.consumeClick()) {
-                client.setScreen(new ClickGuiScreen(true));
+                VersionScreenBridge.set(client, new ClickGuiScreen(true));
             }
             ModuleManager.tick(client);
         });

@@ -1,5 +1,6 @@
 package dev.lowcore.core;
 
+import dev.lowcore.client.VersionScreenBridge;
 import dev.lowcore.gui.GuiUtil;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -325,7 +326,7 @@ public final class Modules {
                 Category.COMBAT, false);
         sprint.add(Setting.bool("forwardOnly", "Only while moving forward", true));
         sprint.tick(client -> {
-            if (client.player == null || client.screen != null) return;
+            if (client.player == null || VersionScreenBridge.get(client) != null) return;
             boolean canSprint = !client.player.isShiftKeyDown()
                     && !client.player.isUsingItem()
                     && !client.player.isInWater()
@@ -410,7 +411,7 @@ public final class Modules {
         Minecraft client = Minecraft.getInstance();
         if (client.keyboardHandler != null) client.keyboardHandler.setClipboard(msg);
         if (client.player != null) {
-            client.player.displayClientMessage(Component.literal("§6LowCore:§r Copied death coords: " + msg), false);
+            client.player.sendSystemMessage(Component.literal("§6LowCore:§r Copied death coords: " + msg));
         }
     }
 

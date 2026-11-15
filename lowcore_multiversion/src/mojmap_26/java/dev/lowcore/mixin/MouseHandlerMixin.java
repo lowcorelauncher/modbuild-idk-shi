@@ -1,5 +1,6 @@
 package dev.lowcore.mixin;
 
+import dev.lowcore.client.VersionScreenBridge;
 import dev.lowcore.core.Module;
 import dev.lowcore.core.ModuleManager;
 import dev.lowcore.core.Setting;
@@ -16,7 +17,7 @@ public class MouseHandlerMixin {
     private void lowcore$zoomScroll(long window, double horizontal, double vertical, CallbackInfo ci) {
         if (vertical == 0.0) return;
         Minecraft client = Minecraft.getInstance();
-        if (client == null || client.screen != null) return;
+        if (client == null || VersionScreenBridge.get(client) != null) return;
         Module zoom = ModuleManager.get("zoom");
         if (zoom != null && zoom.enabled && zoom.bool("scroll")) {
             Setting level = zoom.setting("level");

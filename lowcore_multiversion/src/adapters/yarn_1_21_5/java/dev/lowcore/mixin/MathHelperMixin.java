@@ -1,0 +1,25 @@
+package dev.lowcore.mixin;
+
+import dev.lowcore.core.OptimizationEngine;
+import net.minecraft.util.math.MathHelper;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(MathHelper.class)
+public class MathHelperMixin {
+    @Inject(method = "sin(F)F", at = @At("HEAD"), cancellable = true, require = 0)
+    private static void lowcore$fastSin(float value, CallbackInfoReturnable<Float> cir) {
+        if (OptimizationEngine.useFastMath()) {
+            cir.setReturnValue(OptimizationEngine.fastSin(value));
+        }
+    }
+
+    @Inject(method = "cos(F)F", at = @At("HEAD"), cancellable = true, require = 0)
+    private static void lowcore$fastCos(float value, CallbackInfoReturnable<Float> cir) {
+        if (OptimizationEngine.useFastMath()) {
+            cir.setReturnValue(OptimizationEngine.fastCos(value));
+        }
+    }
+}

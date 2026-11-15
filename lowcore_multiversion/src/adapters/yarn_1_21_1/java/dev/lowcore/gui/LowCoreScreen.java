@@ -53,7 +53,7 @@ public abstract class LowCoreScreen extends Screen {
     }
 
     @Override
-    public void onFilesDropped(List<Path> paths) {
-        if (!onFileDrop(paths)) super.onFilesDropped(paths);
+    public void filesDragged(List<Path> paths) {
+        if (!onFileDrop(paths)) super.filesDragged(paths);
     }
 }

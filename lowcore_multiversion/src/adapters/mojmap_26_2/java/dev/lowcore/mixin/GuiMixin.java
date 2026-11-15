@@ -3,16 +3,16 @@ package dev.lowcore.mixin;
 import dev.lowcore.core.ModuleManager;
 import dev.lowcore.core.OptimizationEngine;
 import net.minecraft.client.DeltaTracker;
-import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.Hud;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.scores.Objective;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-@Mixin(Gui.class)
+/** MC 26.2+ HUD hooks targeting Hud. */
+@Mixin(Hud.class)
 public class GuiMixin {
     @Inject(method = "extractCrosshair(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V",
             at = @At("HEAD"), cancellable = true, require = 0)
@@ -20,9 +20,9 @@ public class GuiMixin {
         if (ModuleManager.isEnabled("crosshair")) info.cancel();
     }
 
-    @Inject(method = "extractScoreboardSidebar(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/scores/Objective;)V",
+    @Inject(method = "extractScoreboardSidebar(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V",
             at = @At("HEAD"), cancellable = true, require = 0)
-    private void lowcore$scoreboard(GuiGraphicsExtractor graphics, Objective objective, CallbackInfo info) {
+    private void lowcore$scoreboard(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo info) {
         if (ModuleManager.isEnabled("scoreboard_hud")) info.cancel();
     }
 

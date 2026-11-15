@@ -19,4 +19,13 @@ public abstract class EntityRendererMixin {
             cir.setReturnValue(false);
         }
     }
+
+    @Inject(method = "shouldRender(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDDF)Z",
+            at = @At("HEAD"), cancellable = true, require = 0)
+    private void lowcore$cullEntity263(Entity entity, Frustum frustum, double x, double y, double z, float partialTick,
+                                       CallbackInfoReturnable<Boolean> cir) {
+        if (OptimizationEngine.shouldSkipEntityRender(entity, frustum, x, y, z)) {
+            cir.setReturnValue(false);
+        }
+    }
 }
