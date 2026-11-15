@@ -140,7 +140,7 @@ public final class ModuleManager {
 
     public static void renderHud(GuiGraphicsExtractor graphics, float tickDelta) {
         Minecraft client = Minecraft.getInstance();
-        if (client.options.hideGui || VersionScreenBridge.get(client) != null) return;
+        if (VersionScreenBridge.isHudHidden(client) || VersionScreenBridge.get(client) != null) return;
 
         int sw = graphics.guiWidth();
         int sh = graphics.guiHeight();

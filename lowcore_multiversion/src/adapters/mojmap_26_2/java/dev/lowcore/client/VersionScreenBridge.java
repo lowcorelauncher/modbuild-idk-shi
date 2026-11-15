@@ -16,4 +16,8 @@ public final class VersionScreenBridge {
             client.gui.setScreen(screen);
         }
     }
+
+    public static boolean isHudHidden(Minecraft client) {
+        return client != null && client.gui != null && client.gui.hud != null && client.gui.hud.isHidden();
+    }
 }
