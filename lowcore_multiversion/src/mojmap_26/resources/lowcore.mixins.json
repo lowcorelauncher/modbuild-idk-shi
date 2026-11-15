@@ -1,0 +1,29 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.lowcore.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "MathHelperMixin"
+  ],
+  "client": [
+    "BlockEntityRenderDispatcherMixin",
+    "EntityRendererMixin",
+    "FogRendererMixin",
+    "FramerateLimitTrackerMixin",
+    "GameRendererMixin",
+    "GuiMixin",
+    "LevelMixin",
+    "LightTextureMixin",
+    "MinecraftMixin",
+    "MouseHandlerMixin",
+    "NameTagMixin",
+    "ParticleEngineMixin",
+    "PlayerCapeMixin",
+    "ScreenshotMixin",
+    "TextureAtlasMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

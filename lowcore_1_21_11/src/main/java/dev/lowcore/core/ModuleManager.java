@@ -20,6 +20,7 @@ public final class ModuleManager {
     }
 
     public static void init() {
+        LauncherGuard.verifyOrThrow();
         if (initialized) return;
         initialized = true;
         Modules.registerAll();
@@ -59,11 +60,12 @@ public final class ModuleManager {
     }
 
     public static void tick(MinecraftClient client) {
+        if (!LauncherGuard.checkGate(0x3F)) return;
         if (!initialSynced && client.getEntityRenderDispatcher() != null) {
             initialSynced = true;
             Module hitbox = get("hitbox");
             if (hitbox != null && hitbox.enabled) {
-               // client.getEntityRenderDispatcher().setRenderHitboxes(true);
+                Modules.setEntityHitboxes(client, true);
             }
         }
         ConfigManager.flush();

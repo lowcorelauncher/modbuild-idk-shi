@@ -2,6 +2,7 @@ package dev.lowcore;
 
 import dev.lowcore.client.VersionTextureBackend;
 import dev.lowcore.core.ConfigManager;
+import dev.lowcore.core.LauncherGuard;
 import dev.lowcore.core.Module;
 import dev.lowcore.core.ModuleManager;
 import dev.lowcore.cosmetic.CapeManager;
@@ -27,6 +28,7 @@ public final class LowCoreClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        LauncherGuard.verifyOrThrow();
         CapeManager.setBackend(new VersionTextureBackend());
         ModuleManager.init();
         CapeManager.init();

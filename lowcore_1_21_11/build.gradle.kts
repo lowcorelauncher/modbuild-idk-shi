@@ -1,3 +1,12 @@
+buildscript {
+    repositories {
+        mavenCentral()
+    }
+    dependencies {
+        classpath("com.guardsquare:proguard-gradle:7.9.1")
+    }
+}
+
 plugins {
     id("net.fabricmc.fabric-loom-remap") version "1.19.3"
     java
@@ -44,4 +53,30 @@ tasks.processResources {
     filesMatching("fabric.mod.json") {
         expand("version" to project.version)
     }
+}
+
+val proguardOutJar = layout.buildDirectory.file("tmp/proguard/obfuscated-dev.jar")
+
+val proguardObfuscate by tasks.registering(proguard.gradle.ProGuardTask::class) {
+    dependsOn(tasks.named("jar"))
+    configuration(file("proguard-rules.pro"))
+
+    injars(tasks.named<AbstractArchiveTask>("jar").flatMap { it.archiveFile })
+    outjars(proguardOutJar)
+
+    val jmodsDir = File(System.getProperty("java.home"), "jmods")
+    if (jmodsDir.exists()) {
+        jmodsDir.listFiles()
+            ?.filter { it.name.endsWith(".jmod") }
+            ?.sortedBy { it.name }
+            ?.forEach { jmod ->
+                libraryjars(mapOf("jarfilter" to "!**.jar", "filter" to "!module-info.class"), jmod)
+            }
+    }
+    libraryjars(sourceSets.main.get().compileClasspath)
+}
+
+tasks.named<net.fabricmc.loom.task.RemapJarTask>("remapJar") {
+    dependsOn(proguardObfuscate)
+    inputFile.set(proguardOutJar)
 }

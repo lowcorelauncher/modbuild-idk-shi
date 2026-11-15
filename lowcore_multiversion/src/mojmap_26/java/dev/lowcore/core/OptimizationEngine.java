@@ -1,0 +1,258 @@
+package dev.lowcore.core;
+
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.culling.Frustum;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ExperienceOrb;
+import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+import net.minecraft.world.entity.boss.wither.WitherBoss;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.decoration.ItemFrame;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.block.entity.BeaconBlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.phys.AABB;
+
+public final class OptimizationEngine {
+    public static final boolean SODIUM_LOADED = FabricLoader.getInstance().isModLoaded("sodium");
+
+    private static final int LUT_SIZE = 4096;
+    private static final int LUT_MASK = LUT_SIZE - 1;
+    private static final float RAD_TO_INDEX = LUT_SIZE / (float) (Math.PI * 2.0);
+    private static final float[] SIN_LUT = new float[LUT_SIZE];
+
+    static {
+        for (int i = 0; i < LUT_SIZE; i++) {
+            SIN_LUT[i] = (float) Math.sin((i + 0.5f) * (Math.PI * 2.0) / LUT_SIZE);
+        }
+    }
+
+    private static long lastGcAt;
+
+    private OptimizationEngine() {
+    }
+
+    public static float fastSin(float rad) {
+        return SIN_LUT[(int) (rad * RAD_TO_INDEX) & LUT_MASK];
+    }
+
+    public static float fastCos(float rad) {
+        return SIN_LUT[(int) (rad * RAD_TO_INDEX + (LUT_SIZE >> 2)) & LUT_MASK];
+    }
+
+    public static boolean useFastMath() {
+        if (!LauncherGuard.isAuthorized()) return false;
+        Module boost = ModuleManager.get("fps_booster");
+        return boost != null && boost.enabled && boost.bool("fastMath");
+    }
+
+    public static boolean shouldSkipVignette() {
+        if (!LauncherGuard.isAuthorized()) return false;
+        Module boost = ModuleManager.get("fps_booster");
+        return boost != null && boost.enabled && boost.bool("skipVignette");
+    }
+
+    public static boolean shouldDisableFog() {
+        if (!LauncherGuard.isAuthorized()) return false;
+        Module renderOpt = ModuleManager.get("render_optimizer");
+        return renderOpt != null && renderOpt.enabled && renderOpt.bool("noFog");
+    }
+
+    public static boolean shouldSkipAnimatedTextures() {
+        if (!LauncherGuard.isAuthorized()) return false;
+        Module renderOpt = ModuleManager.get("render_optimizer");
+        return renderOpt != null && renderOpt.enabled && renderOpt.bool("skipAnimatedTextures");
+    }
+
+    public static int getUnfocusedFpsLimit() {
+        if (!LauncherGuard.isAuthorized()) return -1;
+        Module boost = ModuleManager.get("fps_booster");
+        if (boost != null && boost.enabled && boost.bool("unfocusedCap")) {
+            return Math.max(5, Math.min(60, (int) Math.round(boost.number("unfocusedFps"))));
+        }
+        return -1;
+    }
+
+    public static int getMenuFpsLimit() {
+        if (!LauncherGuard.isAuthorized()) return -1;
+        Module boost = ModuleManager.get("fps_booster");
+        if (boost != null && boost.enabled && boost.bool("menuFpsCap")) {
+            return Math.max(15, Math.min(120, (int) Math.round(boost.number("menuFps"))));
+        }
+        return -1;
+    }
+
+    public static boolean shouldSkipEntityRender(Entity entity, Frustum frustum, double camX, double camY, double camZ) {
+        if (!LauncherGuard.isAuthorized()) return false;
+        Module boost = ModuleManager.get("fps_booster");
+        if (boost == null || !boost.enabled) return false;
+        if (entity == null) return false;
+        if (entity instanceof Player || entity instanceof EnderDragon || entity instanceof WitherBoss) {
+            return false;
+        }
+        if (entity.hasCustomName() || entity.isCurrentlyGlowing()) {
+            return false;
+        }
+
+        boolean isItemOrDecor = entity instanceof ItemEntity
+                || entity instanceof ExperienceOrb
+                || entity instanceof ItemFrame
+                || entity instanceof ArmorStand;
+
+        if (isItemOrDecor && boost.bool("itemCulling")) {
+            double itemDist = boost.number("itemDistance");
+            if (itemDist > 0) {
+                double dx = entity.getX() - camX;
+                double dy = entity.getY() - camY;
+                double dz = entity.getZ() - camZ;
+                if ((dx * dx + dy * dy + dz * dz) > (itemDist * itemDist)) {
+                    ClientState.entitiesCulledThisFrame++;
+                    return true;
+                }
+            }
+        }
+
+        if (!boost.bool("entityCulling")) {
+            return false;
+        }
+
+        double maxDist = boost.number("entityDistance");
+        if (maxDist > 0) {
+            double dx = entity.getX() - camX;
+            double dy = entity.getY() - camY;
+            double dz = entity.getZ() - camZ;
+            if ((dx * dx + dy * dy + dz * dz) > (maxDist * maxDist)) {
+                ClientState.entitiesCulledThisFrame++;
+                return true;
+            }
+        }
+
+        if (frustum != null) {
+            AABB box = entity.getBoundingBox();
+            if (box != null && !frustum.isVisible(box)) {
+                ClientState.entitiesCulledThisFrame++;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean shouldSkipBlockEntity(BlockEntity blockEntity) {
+        if (blockEntity == null || blockEntity instanceof BeaconBlockEntity) return false;
+        Module boost = ModuleManager.get("fps_booster");
+        if (boost == null || !boost.enabled || !boost.bool("blockEntityCulling")) return false;
+        Minecraft client = Minecraft.getInstance();
+        if (client == null || client.player == null) return false;
+
+        double maxDist = boost.number("blockEntityDistance");
+        if (maxDist <= 0) return false;
+
+        BlockPos pos = blockEntity.getBlockPos();
+        double dx = (pos.getX() + 0.5) - client.player.getX();
+        double dy = (pos.getY() + 0.5) - client.player.getEyeY();
+        double dz = (pos.getZ() + 0.5) - client.player.getZ();
+        if ((dx * dx + dy * dy + dz * dz) > (maxDist * maxDist)) {
+            ClientState.blockEntitiesCulledThisFrame++;
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean shouldCullParticleAt(double x, double y, double z) {
+        Module boost = ModuleManager.get("fps_booster");
+        if (boost == null || !boost.enabled || !boost.bool("particleDistanceCull")) return false;
+        Minecraft client = Minecraft.getInstance();
+        if (client == null || client.player == null) return false;
+
+        double maxDist = boost.number("particleDistance");
+        if (maxDist <= 0) return false;
+
+        double dx = x - client.player.getX();
+        double dy = y - client.player.getEyeY();
+        double dz = z - client.player.getZ();
+        if ((dx * dx + dy * dy + dz * dz) > (maxDist * maxDist)) {
+            ClientState.particlesSkippedThisSec++;
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean shouldThrottleParticle(int currentTotalParticles) {
+        Module boost = ModuleManager.get("fps_booster");
+        if (boost == null || !boost.enabled || !boost.bool("particleLimit")) return false;
+        int cap = (int) Math.round(boost.number("maxParticles"));
+        if (cap > 0 && currentTotalParticles >= cap) {
+            ClientState.particlesSkippedThisSec++;
+            return true;
+        }
+        return false;
+    }
+
+    public static void tick(Minecraft client) {
+        if (!LauncherGuard.checkGate(0x7A)) return;
+        ClientState.entitiesCulledThisFrame = 0;
+        ClientState.blockEntitiesCulledThisFrame = 0;
+
+        Module renderOpt = ModuleManager.get("render_optimizer");
+        if (renderOpt != null && renderOpt.enabled && renderOpt.bool("disableShadows")) {
+            if (Boolean.TRUE.equals(client.options.entityShadows().get())) {
+                client.options.entityShadows().set(false);
+            }
+        }
+
+        Module memOpt = ModuleManager.get("memory_optimizer");
+        if (memOpt != null && memOpt.enabled) {
+            long now = System.currentTimeMillis();
+            long cooldownMs = Math.max(10_000L, (long) memOpt.number("cooldownSec") * 1000L);
+            if (now - lastGcAt >= cooldownMs) {
+                Runtime rt = Runtime.getRuntime();
+                long max = rt.maxMemory();
+                long used = rt.totalMemory() - rt.freeMemory();
+                double pct = max > 0 ? (used * 100.0) / max : 0.0;
+                if (pct >= memOpt.number("threshold")) {
+                    lastGcAt = now;
+                    System.gc();
+                }
+            }
+        }
+    }
+
+    public static void applyMaxFpsPreset() {
+        Module boost = ModuleManager.get("fps_booster");
+        if (boost != null) {
+            boost.setEnabled(true);
+            boost.setting("fastMath").setValue(true);
+            boost.setting("entityCulling").setValue(true);
+            boost.setting("entityDistance").setValue(44.0);
+            boost.setting("itemCulling").setValue(true);
+            boost.setting("itemDistance").setValue(18.0);
+            boost.setting("blockEntityCulling").setValue(true);
+            boost.setting("blockEntityDistance").setValue(32.0);
+            boost.setting("particleLimit").setValue(true);
+            boost.setting("maxParticles").setValue(500.0);
+            boost.setting("particleDistanceCull").setValue(true);
+            boost.setting("particleDistance").setValue(24.0);
+            boost.setting("skipVignette").setValue(true);
+            boost.setting("unfocusedCap").setValue(true);
+            boost.setting("unfocusedFps").setValue(15.0);
+            boost.setting("menuFpsCap").setValue(true);
+            boost.setting("menuFps").setValue(30.0);
+        }
+        Module renderOpt = ModuleManager.get("render_optimizer");
+        if (renderOpt != null) {
+            renderOpt.setEnabled(true);
+            renderOpt.setting("disableShadows").setValue(true);
+            renderOpt.setting("noFog").setValue(true);
+            renderOpt.setting("skipAnimatedTextures").setValue(true);
+        }
+        Module memOpt = ModuleManager.get("memory_optimizer");
+        if (memOpt != null) {
+            memOpt.setEnabled(true);
+            memOpt.setting("threshold").setValue(82.0);
+        }
+        ConfigManager.save();
+    }
+}

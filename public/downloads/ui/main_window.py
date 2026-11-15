@@ -2732,6 +2732,11 @@ class LaunchWorker(QRunnable):
                 downloader.install_version(launch_version)
             mark("loader", t_stage)
 
+            if str(self.loader).strip().lower() == "fabric":
+                t_mods = time.time()
+                self._prepare_sodium_for_version(target_version)
+                mark("mods", t_mods)
+
             jvm_flags = OptimizationEngine.build_high_tier_jvm_args(self.ram_mb)
 
             # Timing of the game process itself (launcher-side messages start with "[CLIENT]")
@@ -2786,6 +2791,132 @@ class LaunchWorker(QRunnable):
             except Exception:
                 pass
             self.signals.error.emit(str(e))
+
+    def _prepare_sodium_for_version(self, mc_version: str):
+        """
+        Ensures version-matched Fabric API + Sodium are paired for Fabric launches.
+        Caches downloaded jars in <root_dir>/cached_mods/<mc_version>/ and safely skips Sodium on
+        brand-new versions (e.g. 26.3) when no upstream Sodium build has been published yet.
+        Built-in LowCore mod bundling stays handled by core/game_launcher.py (bundled/).
+        """
+        cfg = self.parent_win.config if (self.parent_win and hasattr(self.parent_win, "config")) else None
+        auto_sodium = bool(cfg.get("auto_pair_sodium", True)) if cfg else True
+        if not auto_sodium:
+            return
+
+        mods_dir = os.path.join(self.instance_dir, "mods")
+        os.makedirs(mods_dir, exist_ok=True)
+        meta_path = os.path.join(self.instance_dir, ".lowcore_paired_mods.json")
+        prev_meta = {}
+        try:
+            if os.path.exists(meta_path):
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    prev_meta = json.load(f) or {}
+        except Exception:
+            prev_meta = {}
+
+        # If instance switched MC version, remove previous auto-paired jars so mismatched versions don't crash Fabric
+        if prev_meta.get("version") and prev_meta.get("version") != mc_version:
+            for old_key in ("fabric_api_file", "sodium_file"):
+                old_name = prev_meta.get(old_key)
+                if old_name:
+                    old_path = os.path.join(mods_dir, old_name)
+                    if os.path.exists(old_path):
+                        try:
+                            os.remove(old_path)
+                        except OSError:
+                            pass
+
+        new_meta = {"version": mc_version}
+
+        # Version-matched Fabric API + Sodium via Modrinth v2 API + local cache
+        cache_dir = os.path.join(self.root_dir, "cached_mods", mc_version)
+        os.makedirs(cache_dir, exist_ok=True)
+        for slug, display, meta_key in (
+            ("fabric-api", "Fabric API", "fabric_api_file"),
+            ("sodium", "Sodium", "sodium_file"),
+        ):
+            try:
+                installed = self._ensure_modrinth_mod_for_version(
+                    slug=slug,
+                    display_name=display,
+                    mc_version=mc_version,
+                    mods_dir=mods_dir,
+                    cache_dir=cache_dir,
+                )
+                if installed:
+                    new_meta[meta_key] = installed
+            except Exception as exc:
+                self.signals.log.emit(f"[{display.upper()}] Auto-pair skipped ({exc}); continuing launch.")
+
+        try:
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(new_meta, f, indent=2)
+        except Exception:
+            pass
+
+    def _ensure_modrinth_mod_for_version(self, slug: str, display_name: str, mc_version: str, mods_dir: str, cache_dir: str):
+        prefix = f"{slug}-"
+        for existing in os.listdir(mods_dir):
+            if existing.lower().startswith(prefix) and existing.lower().endswith(".jar"):
+                return existing
+
+        # Check disk cache first for instant offline launches
+        cached = [
+            f for f in os.listdir(cache_dir)
+            if f.lower().startswith(prefix) and f.lower().endswith(".jar")
+        ]
+        if cached:
+            src = os.path.join(cache_dir, cached[0])
+            shutil.copy2(src, os.path.join(mods_dir, cached[0]))
+            self.signals.log.emit(f"[{display_name.upper()}] Paired from cache for MC {mc_version}: {cached[0]}")
+            return cached[0]
+
+        import requests
+        self.signals.progress.emit(f"Checking {display_name} for {mc_version}...", 0, 100)
+        headers = {"User-Agent": f"LowCoreClient/{APP_VERSION}"}
+        res = requests.get(
+            f"https://api.modrinth.com/v2/project/{slug}/version",
+            params={
+                "loaders": json.dumps(["fabric"]),
+                "game_versions": json.dumps([mc_version]),
+            },
+            headers=headers,
+            timeout=10,
+        )
+        if res.status_code == 404:
+            self.signals.log.emit(f"[{display_name.upper()}] Project not found for MC {mc_version}.")
+            return None
+        res.raise_for_status()
+        versions = res.json() or []
+        if not versions:
+            self.signals.log.emit(
+                f"[{display_name.upper()}] No {display_name} build published yet for MC {mc_version} — continuing without it."
+            )
+            return None
+
+        chosen = next((v for v in versions if v.get("version_type") == "release"), versions[0])
+        files = chosen.get("files") or []
+        primary = next((f for f in files if f.get("primary")), files[0] if files else None)
+        if not primary or not primary.get("url"):
+            return None
+
+        orig_name = primary.get("filename") or f"{slug}-{mc_version}.jar"
+        cache_name = orig_name if orig_name.lower().startswith(prefix) else f"{prefix}{orig_name}"
+        cache_path = os.path.join(cache_dir, cache_name)
+
+        self.signals.progress.emit(f"Downloading {display_name} ({mc_version})...", 0, 100)
+        dl = requests.get(primary["url"], headers=headers, stream=True, timeout=30)
+        dl.raise_for_status()
+        tmp_path = cache_path + ".tmp"
+        with open(tmp_path, "wb") as f:
+            for chunk in dl.iter_content(chunk_size=65536):
+                if chunk:
+                    f.write(chunk)
+        os.replace(tmp_path, cache_path)
+        shutil.copy2(cache_path, os.path.join(mods_dir, cache_name))
+        self.signals.log.emit(f"[{display_name.upper()}] Paired {cache_name} for MC {mc_version}")
+        return cache_name
 
     def _run_horizon(self):
         """Horizon (Rust client): drive Horizon's own launcher. No Java / Minecraft download / loader steps."""
@@ -6919,6 +7050,34 @@ class MainWindow(QMainWindow):
         log_row.addWidget(self.btn_open_log_window)
         lc_l.addLayout(log_row)
         layout.addWidget(log_card)
+
+        # ---- Card 3b: Per-Version Sodium & Fabric API Auto-Pairing ----
+        mod_pair_card = QFrame()
+        mod_pair_card.setObjectName("Card")
+        mp_l = QVBoxLayout(mod_pair_card)
+        mp_l.setContentsMargins(18, 16, 18, 16)
+        mp_l.setSpacing(10)
+
+        lbl_mp = QLabel("SODIUM & FABRIC API AUTO-PAIRING")
+        lbl_mp.setObjectName("SectionLabel")
+        mp_l.addWidget(lbl_mp)
+
+        mp_sub = QLabel(
+            "Automatically pairs version-matched Fabric API + Sodium from Modrinth for Fabric instances "
+            "(1.21.1–26.3, gracefully skipping Sodium if not yet published for a brand-new release)."
+        )
+        mp_sub.setObjectName("MutedLabel")
+        mp_sub.setWordWrap(True)
+        mp_l.addWidget(mp_sub)
+
+        self.chk_auto_sodium = SwitchCheckBox("Auto-pair version-matched Sodium + Fabric API per Minecraft version")
+        self.chk_auto_sodium.setObjectName("SettingsCheckBox")
+        self.chk_auto_sodium.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chk_auto_sodium.setChecked(bool(self.config.get("auto_pair_sodium", True)))
+        self.chk_auto_sodium.toggled.connect(lambda val: self.config.set("auto_pair_sodium", bool(val)))
+        mp_l.addWidget(self.chk_auto_sodium)
+
+        layout.addWidget(mod_pair_card)
 
         # ---- Card 4: Folders ----
         dir_card = QFrame()

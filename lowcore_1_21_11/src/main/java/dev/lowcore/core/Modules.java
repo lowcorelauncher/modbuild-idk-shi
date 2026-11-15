@@ -8,13 +8,18 @@ import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.item.ItemStack;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.scoreboard.Scoreboard;
 import net.minecraft.scoreboard.ScoreboardDisplaySlot;
 import net.minecraft.scoreboard.ScoreboardEntry;
 import net.minecraft.scoreboard.ScoreboardObjective;
 import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.math.MathHelper;
 import org.lwjgl.glfw.GLFW;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -54,29 +59,43 @@ public final class Modules {
     // -------------------------------------------------------------------------
     private static void registerPerformance() {
         Module fpsBoost = make("fps_booster", "FPS Booster",
-                "Core FPS engine: L1 FastMath trig LUT, entity culling, particle caps, vignette skip and background FPS limit.",
+                "Core FPS engine: L1 FastMath LUT, entity/item/block-entity culling, particle caps, menu/background FPS limits.",
                 Category.PERFORMANCE, true);
         fpsBoost.add(Setting.bool("fastMath", "FastMath LUT", true)
                 .describe("Replaces heavy sin/cos lookup with a compact 16 KB L1-cached table."));
         fpsBoost.add(Setting.bool("entityCulling", "Entity Culling", true)
                 .describe("Skips rendering distant or out-of-frustum non-player entities."));
         fpsBoost.add(Setting.number("entityDistance", "Entity render distance", 48, 16, 128, 4));
+        fpsBoost.add(Setting.bool("itemCulling", "Item & Decor Culling", true)
+                .describe("Aggressively culls dropped items, XP orbs, item frames and armor stands at shorter range."));
+        fpsBoost.add(Setting.number("itemDistance", "Item cull distance", 20, 8, 64, 4));
+        fpsBoost.add(Setting.bool("blockEntityCulling", "Block Entity Culling", true)
+                .describe("Skips rendering distant chests, signs, banners, beds and skulls (beacons kept visible)."));
+        fpsBoost.add(Setting.number("blockEntityDistance", "Block entity distance", 36, 12, 96, 4));
         fpsBoost.add(Setting.bool("particleLimit", "Particle Limiter", true)
                 .describe("Caps active world particles to stop explosion/rain FPS drops."));
         fpsBoost.add(Setting.number("maxParticles", "Max particles", 600, 100, 3000, 100));
+        fpsBoost.add(Setting.bool("particleDistanceCull", "Particle Distance Cull", true)
+                .describe("Cancels particle creation beyond range before allocation."));
+        fpsBoost.add(Setting.number("particleDistance", "Particle distance", 28, 8, 64, 4));
         fpsBoost.add(Setting.bool("skipVignette", "Skip Vignette Overlay", true)
                 .describe("Removes dark screen-edge vignette texture overdraw."));
         fpsBoost.add(Setting.bool("unfocusedCap", "Unfocused FPS Limit", true)
                 .describe("Lowers framerate cleanly when alt-tabbed to save GPU/CPU."));
         fpsBoost.add(Setting.number("unfocusedFps", "Background FPS", 15, 5, 60, 5));
+        fpsBoost.add(Setting.bool("menuFpsCap", "Menu FPS Limiter", true)
+                .describe("Caps title-screen FPS when no world is loaded to cut idle GPU load."));
+        fpsBoost.add(Setting.number("menuFps", "Menu FPS cap", 30, 15, 120, 5));
 
         Module renderOpt = make("render_optimizer", "Fast Render & Fog",
-                "Removes heavy fog passes and disables costly entity shadows for smoother frame pacing.",
+                "Removes heavy fog passes, costly entity shadows, and optional animated texture ticks.",
                 Category.PERFORMANCE, true);
         renderOpt.add(Setting.bool("noFog", "Disable World Fog", false)
                 .describe("Skips fog shader calculations for cleaner visibility and faster frames."));
         renderOpt.add(Setting.bool("disableShadows", "Disable Entity Shadows", true)
                 .describe("Keeps ground shadow blobs off on entities for extra FPS in crowds."));
+        renderOpt.add(Setting.bool("skipAnimatedTextures", "Pause Animated Textures", false)
+                .describe("Skips animated block & fluid texture uploads every tick for lower-end GPUs."));
 
         Module memOpt = make("memory_optimizer", "Memory Optimizer",
                 "Monitors JVM heap pressure and runs safe cooldown-guarded memory trims.",
@@ -395,12 +414,63 @@ public final class Modules {
         savedGamma = Double.NaN;
     }
 
-    private static void setEntityHitboxes(MinecraftClient client, boolean enabled) {
+    public static void setEntityHitboxes(MinecraftClient client, boolean enabled) {
         if (client == null) return;
+        // 1.21.1 - 1.21.8: EntityRenderDispatcher#setRenderHitboxes(boolean)
         try {
-            // client.getEntityRenderDispatcher().setRenderHitboxes(enabled);
+            Object dispatcher = client.getEntityRenderDispatcher();
+            if (dispatcher != null) {
+                String mapped = FabricLoader.getInstance().getMappingResolver()
+                        .mapMethodName("intermediary", "net.minecraft.class_898", "method_3955", "(Z)V");
+                for (String name : new String[]{mapped, "setRenderHitboxes"}) {
+                    try {
+                        Method m = dispatcher.getClass().getMethod(name, boolean.class);
+                        m.invoke(dispatcher, enabled);
+                        return;
+                    } catch (NoSuchMethodException ignored) {
+                    }
+                }
+            }
         } catch (Throwable ignored) {
         }
+        // 1.21.9 - 1.21.11+: DebugHudProfile / DebugScreenEntryList entity_hitboxes entry
+        try {
+            Identifier hitboxId = Identifier.tryParse("minecraft:entity_hitboxes");
+            if (hitboxId == null) return;
+            for (Field f : client.getClass().getFields()) {
+                Object val = f.get(client);
+                if (val == null) continue;
+                if (trySetDebugEntry(val, hitboxId, enabled)) return;
+            }
+            for (Field f : client.getClass().getDeclaredFields()) {
+                f.setAccessible(true);
+                Object val = f.get(client);
+                if (val == null) continue;
+                if (trySetDebugEntry(val, hitboxId, enabled)) return;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean trySetDebugEntry(Object profile, Identifier entryId, boolean enabled) {
+        for (Method m : profile.getClass().getMethods()) {
+            Class<?>[] params = m.getParameterTypes();
+            if (params.length == 2 && params[0] == Identifier.class && params[1].isEnum()) {
+                Object[] constants = params[1].getEnumConstants();
+                if (constants == null) continue;
+                String targetName = enabled ? "ALWAYS_ON" : "NEVER";
+                for (Object c : constants) {
+                    if (targetName.equals(String.valueOf(c))) {
+                        try {
+                            m.invoke(profile, entryId, c);
+                            return true;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private static void copyLastDeath() {

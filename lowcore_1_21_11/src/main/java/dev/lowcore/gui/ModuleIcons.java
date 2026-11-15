@@ -1,8 +1,108 @@
 package dev.lowcore.gui;
 
-/** Crisp 8x8 pixel-vector glyphs rendered onto module cards. */
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.InputStream;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/** Crisp 64x64 anti-aliased vector PNG icons with dynamic theme tinting + bitmap fallback. */
 public final class ModuleIcons {
+    private static final Map<String, IconMask> MASK_CACHE = new ConcurrentHashMap<>();
+
     private ModuleIcons() {
+    }
+
+    private static final class IconMask {
+        final int w;
+        final int h;
+        final int[] alphas;
+
+        IconMask(int w, int h, int[] alphas) {
+            this.w = w;
+            this.h = h;
+            this.alphas = alphas;
+        }
+    }
+
+    public static String keyForModule(String id) {
+        if (id == null) return "default";
+        return switch (id) {
+            case "fps_booster" -> "bolt";
+            case "render_optimizer" -> "spark";
+            case "memory_optimizer", "memory" -> "ram";
+            case "fps" -> "gauge";
+            case "coordinates" -> "pin";
+            case "waypoints" -> "flag";
+            case "death_info" -> "skull";
+            case "keystrokes" -> "keys";
+            case "cps" -> "mouse";
+            case "compass" -> "compass";
+            case "ping" -> "signal";
+            case "potion_effects" -> "potion";
+            case "time_changer" -> "clock";
+            case "zoom" -> "eye";
+            case "fullbright" -> "sun";
+            case "no_hurt_cam", "view_bobbing_mod", "screenshot_utility" -> "camera";
+            case "nametag_prefix" -> "tag";
+            case "armor_status", "armor_bar" -> "shield";
+            case "crosshair" -> "crosshair";
+            case "hit_marker" -> "hit";
+            case "attack_indicator", "combo", "reach" -> "sword";
+            case "target_hud" -> "target";
+            case "auto_sprint" -> "boot";
+            case "hitbox" -> "box";
+            case "auto_text" -> "chat";
+            case "chat_filter" -> "filter";
+            case "scoreboard_hud" -> "list";
+            default -> "default";
+        };
+    }
+
+    public static BufferedImage tintedIcon(String moduleId, int argb) {
+        String key = keyForModule(moduleId);
+        IconMask mask = MASK_CACHE.computeIfAbsent(key, ModuleIcons::loadMask);
+        if (mask == null && !"default".equals(key)) {
+            mask = MASK_CACHE.computeIfAbsent("default", ModuleIcons::loadMask);
+        }
+        if (mask == null) return null;
+
+        int rgb = argb & 0x00FFFFFF;
+        int tintAlpha = (argb >>> 24) & 0xFF;
+        if (tintAlpha == 0) tintAlpha = 255;
+
+        BufferedImage out = new BufferedImage(mask.w, mask.h, BufferedImage.TYPE_INT_ARGB);
+        int[] pixels = new int[mask.alphas.length];
+        for (int i = 0; i < mask.alphas.length; i++) {
+            int sa = mask.alphas[i];
+            if (sa > 0) {
+                int a = (sa * tintAlpha) / 255;
+                if (a > 0) {
+                    pixels[i] = (a << 24) | rgb;
+                }
+            }
+        }
+        out.setRGB(0, 0, mask.w, mask.h, pixels, 0, mask.w);
+        return out;
+    }
+
+    private static IconMask loadMask(String key) {
+        String res = "/assets/lowcore/textures/gui/icons/" + key + ".png";
+        try (InputStream in = ModuleIcons.class.getResourceAsStream(res)) {
+            if (in == null) return null;
+            BufferedImage img = ImageIO.read(in);
+            if (img == null) return null;
+            int w = img.getWidth();
+            int h = img.getHeight();
+            int[] raw = img.getRGB(0, 0, w, h, null, 0, w);
+            int[] alphas = new int[raw.length];
+            for (int i = 0; i < raw.length; i++) {
+                alphas[i] = (raw[i] >>> 24) & 0xFF;
+            }
+            return new IconMask(w, h, alphas);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     public static String[] forModule(String id) {

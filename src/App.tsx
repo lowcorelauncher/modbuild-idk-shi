@@ -30,9 +30,18 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'ui/main_window.py',
     filename: 'main_window.py',
     downloadUrl: '/downloads/ui/main_window.py',
-    bytes: 354121,
+    bytes: 361370,
     summary:
-      'LowCore Client branding, deep low-RAM optimization (fixed 64-bit Windows working-set/heap trimming ctypes signatures, lazy Settings subpage construction, lazy AuthService imports, 48h Mojang version disk cache, compact 2-widget header brand labels, capped 256 KB QPixmapCache/LRU caches, dialog deleteLater cleanup), Play↔Content Browser instance sync, Settings cards, and 3D block showcase.',
+      'LowCore Client branding, deep low-RAM optimization (x64 working-set trimming, lazy Settings/AuthService, 48h Mojang cache), per-version Modrinth Sodium & Fabric API auto-pairing (1.21.1–26.3), Play↔Content Browser instance sync, Settings cards, and 3D block showcase.',
+  },
+  {
+    id: 'game_launcher',
+    path: 'core/game_launcher.py',
+    filename: 'game_launcher.py',
+    downloadUrl: '/downloads/core/game_launcher.py',
+    bytes: 10614,
+    summary:
+      'PyInstaller/Nuitka-safe launcher execution, _ensure_launcher_lib_data fallback, short-lived HMAC launch handshake (LOWCORE_LAUNCH_SIG) locking the mod to LowCore Client, and bundled/ mod injection for all 8 Fabric MC targets (1.21.1–26.3) with stale LowCore jar cleanup.',
   },
   {
     id: 'avatar_service',
@@ -180,6 +189,13 @@ const RESOLVED_ISSUES: IssueFix[] = [
     details:
       'Fixed 64-bit Windows ctypes HANDLE/BOOL return types in _trim_process_memory (HeapCompact, SetProcessWorkingSetSizeEx, K32EmptyWorkingSet, ucrtbase _heapmin) so working-set trimming actually works on x64 Windows; removed startup requests/urllib3/ssl/OpenSSL loading via lazy imports (AuthService, AvatarService, InstanceManager) and a 48h local Mojang versions_cache.json; replaced 31 header letter widgets with 2 hit-tested ClickableTextLabel widgets; lazy-built all 7 Settings subpages on first visit with modal dialog deleteLater() + post-update/RPC trim; and blocked signals in refresh_instances() while updating browser_target_inst in on_instance_changed() so Play tab instance selections always sync to Content Browser.',
   },
+  {
+    id: 15,
+    title: 'Multi-version bundled LowCore mod (bundled/), launcher-only lock & Sodium/Fabric API pairing (1.21.1–26.3)',
+    files: 'core/game_launcher.py · ui/main_window.py · LauncherGuard.java',
+    details:
+      'Expanded core/game_launcher.py BUNDLED_MODS & _inject_bundled_mods() to inject bundled/ LowCore jars across all 8 Fabric targets (1.21.1–26.3) for PyInstaller/Nuitka/source runs, added a time-bounded HMAC-SHA256 launch handshake (LOWCORE_LAUNCH_TS/NONCE/SIG + LauncherGuard.java) so extracted .jar files refuse to boot in third-party launchers (Prism/Modrinth/Official), and kept LaunchWorker._prepare_sodium_for_version() for per-version Modrinth Fabric API + Sodium pairing.',
+  },
 ];
 
 function formatBytes(bytes: number): string {
@@ -284,7 +300,7 @@ export default function App() {
                   : 'text-[#9BA1AE] border-transparent hover:text-white'
               }`}
             >
-              Fabric 1.21.11 Mod
+              Fabric Mod (1.21.1–26.3)
             </button>
             <button
               type="button"
@@ -321,19 +337,27 @@ export default function App() {
             </button>
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            <a
+              href="/downloads/lowcore-multiversion-1.21.1-to-26.3.zip"
+              download="lowcore-multiversion-1.21.1-to-26.3.zip"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#FF8822] hover:bg-[#FF9940] text-[#111214] text-xs font-bold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF8822]"
+            >
+              <FolderArchive className="w-4 h-4" />
+              <span>Multi-Version 1.21.1–26.3 (.zip)</span>
+            </a>
             <a
               href="/downloads/lowcore-1.21.11-upgraded.zip"
               download="lowcore-1.21.11-upgraded.zip"
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#FF8822] hover:bg-[#FF9940] text-[#111214] text-xs font-bold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF8822]"
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-[#2C2F37] bg-[#1E2026] hover:border-[#FF8822] text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
             >
-              <FolderArchive className="w-4 h-4" />
-              <span>Download 1.21.11 Mod (.zip)</span>
+              <FolderArchive className="w-4 h-4 text-[#FF8822]" />
+              <span>1.21.11 Only (.zip)</span>
             </a>
             <a
               href="/downloads/lowcore_fixed.zip"
               download="lowcore_fixed.zip"
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#2C2F37] bg-[#1E2026] hover:border-[#FF8822] text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-[#2C2F37] bg-[#1E2026] hover:border-[#FF8822] text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
             >
               <FolderArchive className="w-4 h-4 text-[#9BA1AE]" />
               <span>Launcher (.zip)</span>
@@ -349,54 +373,69 @@ export default function App() {
             <div className="border border-[#26282E] bg-[#16171A] rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h1 className="text-lg font-bold text-white">
-                  LowCore 2.0 — Fabric 1.21.11 Mod Project
+                  LowCore 2.0 — Multi-Version Fabric Mod (1.21.1 – 26.3)
                 </h1>
                 <p className="mt-1 text-sm text-[#9BA1AE] max-w-2xl">
-                  Standalone Java 21 + Gradle 9.8.2 Fabric project (36 Java classes, 14 mixins, 30 audited modules, 14 themes, embedded fonts &amp; shaders) with full FPS optimization engine and redesigned glass UI.
+                  Unified multi-version Gradle project supporting Minecraft 1.21.1 through 26.3 (Yarn Java 21 adapters for 1.21.x + official unobfuscated Mojang mappings Java 25 source set for 26.1.2–26.3), with crisp text rendering, fullscreen DPI normalization, and GPU-textured logo.
                 </p>
               </div>
-              <a
-                href="/downloads/lowcore-1.21.11-upgraded.zip"
-                download="lowcore-1.21.11-upgraded.zip"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#FF8822] hover:bg-[#FF9940] text-[#111214] text-sm font-bold whitespace-nowrap shrink-0 transition-colors"
-              >
-                <Download className="w-4 h-4" />
-                <span>Download Mod Project (.zip)</span>
-              </a>
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <a
+                  href="/downloads/lowcore-multiversion-1.21.1-to-26.3.zip"
+                  download="lowcore-multiversion-1.21.1-to-26.3.zip"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#FF8822] hover:bg-[#FF9940] text-[#111214] text-sm font-bold whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Multi-Version 1.21.1–26.3 (.zip)</span>
+                </a>
+                <a
+                  href="/downloads/lowcore-1.21.11-upgraded.zip"
+                  download="lowcore-1.21.11-upgraded.zip"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#2C2F37] bg-[#1E2026] hover:border-[#FF8822] text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Download className="w-4 h-4 text-[#FF8822]" />
+                  <span>1.21.11 Standalone (.zip)</span>
+                </a>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="border border-[#26282E] bg-[#16171A] rounded-xl p-5 space-y-2.5">
-                <h2 className="text-sm font-bold text-white">FPS &amp; Engine Optimizations</h2>
+                <h2 className="text-sm font-bold text-white">Fixed Critical UI Bugs</h2>
                 <ul className="space-y-1.5 text-xs text-[#C7CCD6] list-disc list-inside">
-                  <li><strong className="text-white">FastMath LUT:</strong> Compact 16 KB L1-cached 4096-entry sin/cos lookup table via <code className="text-[#FF8822]">MathHelperMixin</code>.</li>
-                  <li><strong className="text-white">Entity Culling:</strong> Distance + frustum culling (<code className="text-[#FF8822]">EntityRendererMixin</code>), keeping players, bosses, glowing &amp; named entities visible.</li>
-                  <li><strong className="text-white">Particle Cap:</strong> Rolling 250ms burst limiter (<code className="text-[#FF8822]">ParticleManagerMixin</code>).</li>
-                  <li><strong className="text-white">Render Optimizer &amp; Vignette Skip:</strong> Disables vignette overdraw, entity shadows, and optional distance fog.</li>
-                  <li><strong className="text-white">Unfocused FPS Cap + MemOpt:</strong> Cuts background FPS cleanly via <code className="text-[#FF8822]">InactivityFpsLimiterMixin</code> &amp; cooldown-guarded heap trims, plus 1-click <strong className="text-white">Max FPS</strong> preset.</li>
-                </ul>
-              </div>
-
-              <div className="border border-[#26282E] bg-[#16171A] rounded-xl p-5 space-y-2.5">
-                <h2 className="text-sm font-bold text-white">100% Redesigned Glass UI</h2>
-                <ul className="space-y-1.5 text-xs text-[#C7CCD6] list-disc list-inside">
-                  <li>Clean dark/light glass cards, animated hover &amp; toggle switches, live FPS readout, and module search + favorites pinning.</li>
-                  <li>Redesigned HUD cards with soft corners and vertical accent stripe indicator.</li>
-                  <li>Interactive HSV + Alpha color picker with live hex input &amp; preset swatches.</li>
-                  <li>Snap-to-grid HUD Layout Editor (scroll to resize, right-click to toggle, center crosshair guides).</li>
-                  <li>Local PNG/GIF animated Capes view with drag-and-drop import &amp; 14 selectable themes.</li>
-                </ul>
-              </div>
-
-              <div className="border border-[#26282E] bg-[#16171A] rounded-xl p-5 space-y-2.5">
-                <h2 className="text-sm font-bold text-white">How to Compile the .jar</h2>
-                <ol className="space-y-2 text-xs text-[#C7CCD6] list-decimal list-inside">
-                  <li>Extract <code className="text-[#FF8822]">lowcore-1.21.11-upgraded.zip</code>.</li>
                   <li>
-                    <strong className="text-white">Zero-install GitHub Build:</strong> Push the folder to GitHub, open the <strong className="text-white">Actions</strong> tab, run <strong className="text-white">Build LowCore 1.21.11 Jar</strong>, and download the compiled <code className="text-[#FF8822]">lowcore-2.0.0.jar</code> artifact.
+                    <strong className="text-white">No More White Square Text:</strong> Moved <code className="text-[#FF8822]">Inter-Regular.ttf</code> &amp; <code className="text-[#FF8822]">Inter-Bold.ttf</code> into <code className="text-[#FF8822]">assets/lowcore/font/</code>, wired fallback to <code className="text-[#FF8822]">minecraft:default</code>, and added a <strong className="text-white">Font</strong> toggle in Themes.
                   </li>
                   <li>
-                    <strong className="text-white">Local Build:</strong> With JDK 21 + Gradle 9.8.2 installed, run <code className="px-1.5 py-0.5 rounded bg-[#111214] text-white">gradle build</code> and grab <code className="text-[#FF8822]">build/libs/lowcore-2.0.0.jar</code>.
+                    <strong className="text-white">Fullscreen Scaling Fixed:</strong> Normalized ClickGUI scaling relative to viewport dimensions so fullscreen windows never blow up or clip, plus a <strong className="text-white">Scale</strong> preset toggle in Themes.
+                  </li>
+                  <li>
+                    <strong className="text-white">Crisp 500×500 Logo &amp; 28 Vector PNG Icons:</strong> Replaced all blocky pixel-loop graphics with smooth 64×64 anti-aliased vector PNG icons that dynamically tint to match every theme&apos;s accent &amp; muted colors.
+                  </li>
+                </ul>
+              </div>
+
+              <div className="border border-[#26282E] bg-[#16171A] rounded-xl p-5 space-y-2.5">
+                <h2 className="text-sm font-bold text-white">FPS Engine &amp; Sodium Pairing</h2>
+                <ul className="space-y-1.5 text-xs text-[#C7CCD6] list-disc list-inside">
+                  <li><strong className="text-white">FastMath + Texture Skip:</strong> 16 KB L1 trig LUT + optional animated block/fluid texture pause.</li>
+                  <li><strong className="text-white">Entity, Item &amp; Block Entity Culling:</strong> Shorter-range culling for dropped items, XP orbs, frames, armor stands, chests, signs &amp; banners.</li>
+                  <li><strong className="text-white">Pre-Alloc Particle Cull + Menu/Idle Caps:</strong> Skips distant particles before allocation &amp; caps title-screen/alt-tabbed FPS.</li>
+                  <li><strong className="text-white">Launcher Sodium Auto-Pairing:</strong> Pairs version-matched Sodium &amp; Fabric API per MC version (<code className="text-[#FF8822]">1.21.1–26.3</code>) + bundled LowCore mod.</li>
+                </ul>
+              </div>
+
+              <div className="border border-[#26282E] bg-[#16171A] rounded-xl p-5 space-y-2.5">
+                <h2 className="text-sm font-bold text-white">Supported Versions &amp; .jar Build</h2>
+                <p className="text-xs text-[#9BA1AE]">
+                  Targets: <code className="text-[#FF8822]">1.21.1</code> · <code className="text-[#FF8822]">1.21.4</code> · <code className="text-[#FF8822]">1.21.5</code> · <code className="text-[#FF8822]">1.21.8</code> · <code className="text-[#FF8822]">1.21.11</code> · <code className="text-[#FF8822]">26.1.2</code> · <code className="text-[#FF8822]">26.2</code> · <code className="text-[#FF8822]">26.3</code>
+                </p>
+                <ol className="space-y-1.5 text-xs text-[#C7CCD6] list-decimal list-inside">
+                  <li>
+                    <strong className="text-white">1-Click GitHub Actions:</strong> Extract <code className="text-[#FF8822]">lowcore-multiversion-1.21.1-to-26.3.zip</code>, push to GitHub, open <strong className="text-white">Actions</strong>, run <strong className="text-white">Build LowCore Multi-Version Jars</strong>, and download <code className="text-[#FF8822]">lowcore-all-versions-jars</code> (all 8 <code className="text-[#FF8822]">.jar</code>s).
+                  </li>
+                  <li>
+                    <strong className="text-white">Local Gradle:</strong> Run <code className="px-1.5 py-0.5 rounded bg-[#111214] text-white">gradle build -PmcTarget=1.21.11</code> (JDK 21 for 1.21.x, JDK 25 for 26.x).
                   </li>
                 </ol>
               </div>
@@ -614,12 +653,13 @@ export default function App() {
             </h1>
             <ol className="space-y-4 text-sm text-[#D1D5DB] leading-relaxed list-decimal list-inside">
               <li>
-                Click <strong className="text-white">Download All (.zip)</strong> in the top bar (or download the six `.py` files individually from the Fixed Files tab).
+                Click <strong className="text-white">Launcher (.zip)</strong> in the top bar (or download the seven <code className="text-[#FF8822]">.py</code> files individually from the Fixed Files tab).
               </li>
               <li>
-                Extract and overwrite the six matching files inside your LowCore Client project folder:
+                Extract and overwrite the seven matching files inside your LowCore Client project folder:
                 <ul className="mt-2 ml-5 space-y-1 font-mono text-xs text-[#FF8822] list-disc">
                   <li>ui/main_window.py</li>
+                  <li>core/game_launcher.py</li>
                   <li>core/avatar_service.py</li>
                   <li>core/instance_manager.py</li>
                   <li>core/theme_manager.py</li>
@@ -628,7 +668,7 @@ export default function App() {
                 </ul>
               </li>
               <li>
-                Keep all existing files (`main.py`, `core/auth_service.py`, `core/config.py`, `core/horizon_bridge.py`, `assets/`, etc.) unchanged and launch with <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">python main.py</code>.
+                Drop your built LowCore mod jars into your existing <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">bundled/</code> folder (either <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">lowcore-mc&lt;ver&gt;-2.0.0.jar</code> from GitHub Actions or <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">LowCore-1_21_11.jar</code>), keep all other files unchanged, and launch with <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">python main.py</code>.
               </li>
             </ol>
           </div>

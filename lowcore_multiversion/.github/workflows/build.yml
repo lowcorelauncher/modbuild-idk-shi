@@ -1,0 +1,87 @@
+name: Build LowCore (.jar) for MC 1.21.1 – 26.3
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build MC ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: "1.21.1"
+            java: "21"
+          - target: "1.21.4"
+            java: "21"
+          - target: "1.21.5"
+            java: "21"
+          - target: "1.21.8"
+            java: "21"
+          - target: "1.21.11"
+            java: "21"
+          - target: "26.1.2"
+            java: "25"
+          - target: "26.2"
+            java: "25"
+          - target: "26.3"
+            java: "25"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ matrix.java }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+
+      - name: Set up Gradle 9.8.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.8.2'
+
+      - name: Build LowCore for MC ${{ matrix.target }}
+        run: gradle build --no-daemon -PmcTarget=${{ matrix.target }}
+
+      - name: Collect runnable jar
+        shell: bash
+        run: |
+          mkdir -p dist-jars
+          for jar in build/libs/*.jar; do
+            case "$jar" in
+              *-sources.jar|*-dev.jar) ;;
+              *) cp "$jar" dist-jars/ ;;
+            esac
+          done
+          ls -la dist-jars/
+
+      - name: Upload jar for MC ${{ matrix.target }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: lowcore-mc${{ matrix.target }}
+          path: dist-jars/*.jar
+
+  bundle-all-jars:
+    name: Bundle All Versions (.jar pack)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all built jars
+        uses: actions/download-artifact@v4
+        with:
+          path: all-jars
+          merge-multiple: true
+
+      - name: List bundled jars
+        run: ls -la all-jars
+
+      - name: Upload LowCore All-Versions Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: lowcore-all-versions-jars
+          path: all-jars/*.jar

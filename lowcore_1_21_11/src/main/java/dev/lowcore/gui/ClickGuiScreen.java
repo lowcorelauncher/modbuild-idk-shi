@@ -1,8 +1,9 @@
 package dev.lowcore.gui;
 
-import dev.lowcore.BrandLogo;
+import dev.lowcore.client.VersionTextureBackend;
 import dev.lowcore.core.Category;
 import dev.lowcore.core.ConfigManager;
+import dev.lowcore.core.LauncherGuard;
 import dev.lowcore.core.Module;
 import dev.lowcore.core.ModuleManager;
 import dev.lowcore.core.OptimizationEngine;
@@ -12,6 +13,7 @@ import dev.lowcore.cosmetic.CapeManager;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.math.MathHelper;
 import org.lwjgl.glfw.GLFW;
 
@@ -66,11 +68,9 @@ public class ClickGuiScreen extends LowCoreScreen {
     private int sliderDragX;
     private int sliderDragW;
 
-    // Macro editing state
     private int bindingMacroIdx = -1;
     private int editingMacroIdx = -1;
 
-    // Color picker popover state
     private Setting pickerSetting;
     private int pickerX;
     private int pickerY;
@@ -80,15 +80,17 @@ public class ClickGuiScreen extends LowCoreScreen {
     private int pickerAlpha = 255;
     private String pickerHex = "";
     private boolean pickerHexFocused;
-    private int pickerDragMode; // 1 = sv, 2 = hue, 3 = alpha
+    private int pickerDragMode;
 
-    // HUD dragging state
     private Module draggingHud;
     private Module selectedHud;
     private int dragStartMouseX;
     private int dragStartMouseY;
     private int dragStartOffsetX;
     private int dragStartOffsetY;
+
+    private BufferedImage lastPreviewRef;
+    private Identifier previewTexId;
 
     private long openedAtMs = System.currentTimeMillis();
     private long lastFrameMs = System.currentTimeMillis();
@@ -103,6 +105,7 @@ public class ClickGuiScreen extends LowCoreScreen {
 
     public ClickGuiScreen(boolean hudEditor) {
         super(Text.literal("LowCore"));
+        LauncherGuard.verifyOrThrow();
         this.hudEditor = hudEditor;
         if (selectedModule == null && !ModuleManager.modules().isEmpty()) {
             selectedModule = ModuleManager.modules().get(0);
@@ -134,27 +137,60 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     // -------------------------------------------------------------------------
-    // LAYOUT GEOMETRY
+    // ADAPTIVE FULLSCREEN & DPI SCALE NORMALIZATION
+    // -------------------------------------------------------------------------
+    private float computeUiScale() {
+        if (hudEditor) return 1.0f;
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc == null || mc.getWindow() == null) return 1.0f;
+        int fbH = Math.max(240, mc.getWindow().getFramebufferHeight());
+        double mcScale = Math.max(1.0, mc.getWindow().getScaleFactor());
+        float pref = ConfigManager.menuScale();
+        double targetPhysical = pref > 0.05f
+                ? (pref * MathHelper.clamp(fbH / 520.0, 1.15, 2.75))
+                : MathHelper.clamp(fbH / 520.0, 1.15, 2.75);
+        float rel = (float) (targetPhysical / mcScale);
+        if (Math.abs(rel - 1.0f) < 0.06f) rel = 1.0f;
+        return MathHelper.clamp(rel, 0.42f, 1.45f);
+    }
+
+    private int virtualW(float uiScale) {
+        return Math.max(320, Math.round(width / uiScale));
+    }
+
+    private int virtualH(float uiScale) {
+        return Math.max(220, Math.round(height / uiScale));
+    }
+
+    // -------------------------------------------------------------------------
+    // RESPONSIVE LAYOUT GEOMETRY
     // -------------------------------------------------------------------------
     private static final class Layout {
+        final int vw, vh;
         final int wx, wy, ww, wh;
         final int headerH = 44;
-        final int navW = 122;
-        final int inspectorW = 228;
+        final int navW;
+        final int inspectorW;
         final int bodyY, bodyH;
         final int gridX, gridW;
         final int inspX;
 
-        Layout(int sw, int sh) {
-            ww = MathHelper.clamp((int) Math.round(sw * 0.78), 540, 860);
-            wh = MathHelper.clamp((int) Math.round(sh * 0.80), 320, 540);
-            wx = (sw - ww) / 2;
-            wy = (sh - wh) / 2;
+        Layout(int vw, int vh) {
+            this.vw = vw;
+            this.vh = vh;
+            int maxW = Math.max(320, vw - 20);
+            int maxH = Math.max(200, vh - 20);
+            ww = Math.min(maxW, MathHelper.clamp((int) Math.round(vw * 0.78), 440, 820));
+            wh = Math.min(maxH, MathHelper.clamp((int) Math.round(vh * 0.80), 260, 500));
+            wx = Math.max(8, (vw - ww) / 2);
+            wy = Math.max(8, (vh - wh) / 2);
+            navW = ww < 600 ? 98 : 118;
+            inspectorW = ww < 600 ? 186 : 224;
             bodyY = wy + headerH;
             bodyH = wh - headerH;
             gridX = wx + navW + 10;
             inspX = wx + ww - inspectorW - 8;
-            gridW = Math.max(180, inspX - gridX - 10);
+            gridW = Math.max(150, inspX - gridX - 10);
         }
     }
 
@@ -174,14 +210,26 @@ public class ClickGuiScreen extends LowCoreScreen {
             return;
         }
 
-        // Animated entrance
         float openT = MathHelper.clamp((now - openedAtMs) / 140f, 0f, 1f);
         float ease = 1f - (1f - openT) * (1f - openT);
 
         ctx.fill(0, 0, width, height, GuiUtil.alpha(t.overlay, Math.round(((t.overlay >>> 24) & 0xFF) * ease)));
 
-        Layout l = new Layout(width, height);
+        float uiScale = computeUiScale();
+        int vw = virtualW(uiScale);
+        int vh = virtualH(uiScale);
+        int vmx = Math.round(mouseX / uiScale);
+        int vmy = Math.round(mouseY / uiScale);
+        Layout l = new Layout(vw, vh);
+
+        MinecraftClient mc = MinecraftClient.getInstance();
+        float mcScale = mc != null && mc.getWindow() != null ? (float) mc.getWindow().getScaleFactor() : 1.0f;
+        float physicalScale = uiScale * mcScale;
+
         GuiUtil.push(ctx);
+        if (Math.abs(uiScale - 1.0f) > 0.001f) {
+            GuiUtil.scale(ctx, uiScale, uiScale);
+        }
         if (ease < 0.999f) {
             float sc = 0.95f + 0.05f * ease;
             float cx = l.wx + l.ww / 2f;
@@ -191,49 +239,46 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.translate(ctx, -cx, -cy);
         }
 
-        // Main Window Shell
         int shellFill = GuiUtil.alpha(t.bg, t.light ? 248 : 238);
         int shellBorder = GuiUtil.alpha(t.border, t.light ? 220 : 190);
         GuiUtil.glassCard(ctx, l.wx, l.wy, l.ww, l.wh, 9, shellFill, shellBorder, true);
 
-        renderHeader(ctx, t, l, mouseX, mouseY);
-        renderNav(ctx, t, l, mouseX, mouseY);
+        renderHeader(ctx, t, l, vmx, vmy, physicalScale);
+        renderNav(ctx, t, l, vmx, vmy);
 
         if (activeTab == Tab.THEMES) {
-            renderThemesView(ctx, t, l, mouseX, mouseY);
+            renderThemesView(ctx, t, l, vmx, vmy);
         } else if (activeTab == Tab.COSMETICS) {
-            renderCosmeticsView(ctx, t, l, mouseX, mouseY);
+            renderCosmeticsView(ctx, t, l, vmx, vmy);
         } else {
-            renderModulesGrid(ctx, t, l, mouseX, mouseY, dt);
+            renderModulesGrid(ctx, t, l, vmx, vmy, dt);
         }
 
-        renderInspector(ctx, t, l, mouseX, mouseY);
+        renderInspector(ctx, t, l, vmx, vmy);
 
         if (pickerSetting != null) {
-            drawPicker(ctx, t, mouseX, mouseY);
+            drawPicker(ctx, t, vmx, vmy);
+        }
+
+        if (pendingTooltip != null && !pendingTooltip.isEmpty()) {
+            GuiUtil.tooltip(ctx, pendingTooltip, vmx, vmy, vw, vh, t);
         }
 
         GuiUtil.pop(ctx);
-
-        if (pendingTooltip != null && !pendingTooltip.isEmpty()) {
-            GuiUtil.tooltip(ctx, pendingTooltip, tooltipX, tooltipY, width, height, t);
-        }
     }
 
-    private void renderHeader(DrawContext ctx, Theme t, Layout l, int mx, int my) {
+    private void renderHeader(DrawContext ctx, Theme t, Layout l, int mx, int my, float physicalScale) {
         int hy = l.wy;
         GuiUtil.fillRounded(ctx, l.wx + 1, hy + 1, l.ww - 2, l.headerH - 2, 8, GuiUtil.alpha(t.header, 240));
         ctx.fill(l.wx + 1, hy + l.headerH - 1, l.wx + l.ww - 1, hy + l.headerH, GuiUtil.alpha(t.border, 180));
 
-        // Brand emblem + title
-        drawBrandLogo(ctx, l.wx + 12, hy + 13, 18, t.accent);
-        GuiUtil.heading(ctx, "LOWCORE", l.wx + 36, hy + 12, t.text);
-        GuiUtil.small(ctx, "1.21.11", l.wx + 36, hy + 24, t.accent);
+        GuiUtil.drawLogo(ctx, l.wx + 11, hy + 11, 22, physicalScale, t.accent);
+        GuiUtil.heading(ctx, "LOWCORE", l.wx + 39, hy + 12, t.text);
+        GuiUtil.small(ctx, "1.21.11", l.wx + 39, hy + 24, t.accent);
 
-        // Search Box
         int sx = l.wx + l.navW + 10;
         int sy = hy + 10;
-        int sw = Math.min(185, Math.max(110, l.gridW - 10));
+        int sw = Math.min(185, Math.max(96, l.gridW - 10));
         int sh = 24;
         boolean sHover = GuiUtil.hover(mx, my, sx, sy, sw, sh);
         GuiUtil.fillRounded(ctx, sx, sy, sw, sh, 6, GuiUtil.alpha(t.surface, 230));
@@ -246,7 +291,6 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.small(ctx, "x", sx + sw - 13, sy + 8, t.muted);
         }
 
-        // Top-right action buttons: [Max FPS Preset] [HUD Layout] [Close]
         int closeX = l.wx + l.ww - 30;
         int btnY = hy + 10;
         boolean closeHover = GuiUtil.hover(mx, my, closeX, btnY, 22, 24);
@@ -270,7 +314,6 @@ public class ClickGuiScreen extends LowCoreScreen {
         GuiUtil.drawRoundedBorder(ctx, optBtnX, btnY, optBtnW, 24, 5, GuiUtil.alpha(t.success, 180));
         GuiUtil.centeredSmall(ctx, "Max FPS", optBtnX + optBtnW / 2, btnY + 8, optHover ? 0xFF0A1014 : t.success);
 
-        // Live FPS pill
         int fps = MinecraftClient.getInstance().getCurrentFps();
         String fpsStr = fps + " FPS";
         int fpsW = GuiUtil.smallWidth(fpsStr) + 14;
@@ -312,9 +355,10 @@ public class ClickGuiScreen extends LowCoreScreen {
             iy += 28;
         }
 
-        // Bottom hint
-        GuiUtil.small(ctx, "RShift  Menu", nx + 14, l.wy + l.wh - 28, GuiUtil.alpha(t.muted, 170));
-        GuiUtil.small(ctx, "RCtrl   HUD", nx + 14, l.wy + l.wh - 16, GuiUtil.alpha(t.muted, 170));
+        if (l.bodyH >= 280) {
+            GuiUtil.small(ctx, "RShift  Menu", nx + 14, l.wy + l.wh - 28, GuiUtil.alpha(t.muted, 170));
+            GuiUtil.small(ctx, "RCtrl   HUD", nx + 14, l.wy + l.wh - 16, GuiUtil.alpha(t.muted, 170));
+        }
     }
 
     private void renderModulesGrid(DrawContext ctx, Theme t, Layout l, int mx, int my, float dt) {
@@ -324,11 +368,11 @@ public class ClickGuiScreen extends LowCoreScreen {
         int gw = l.gridW - 6;
         int gh = l.bodyH - 16;
 
-        ctx.enableScissor(gx, gy, gx + gw, gy + gh);
+        GuiUtil.enableScissor(ctx, gx, gy, gx + gw, gy + gh);
         if (list.isEmpty()) {
             GuiUtil.centered(ctx, "No modules match \"" + searchQuery + "\"", gx + gw / 2, gy + 44, t.muted);
             maxGridScroll = 0;
-            ctx.disableScissor();
+            GuiUtil.disableScissor(ctx);
             return;
         }
 
@@ -361,27 +405,25 @@ public class ClickGuiScreen extends LowCoreScreen {
                     : (m.enabled ? GuiUtil.alpha(t.accent, 155) : GuiUtil.alpha(t.border, 165));
             GuiUtil.glassCard(ctx, cx, cy, cardW, cardH, 6, fill, brd, true);
 
-            // Icon pill
             int iconBg = m.enabled ? GuiUtil.alpha(t.accent, 34) : GuiUtil.alpha(t.surface, 210);
+            int iconFg = m.enabled ? t.accent : t.muted;
             GuiUtil.fillRounded(ctx, cx + 8, cy + 8, 22, 22, 5, iconBg);
-            drawBits(ctx, ModuleIcons.forModule(m.id), cx + 11, cy + 11, 2, m.enabled ? t.accent : t.muted);
+            if (!GuiUtil.drawModuleIcon(ctx, m.id, cx + 10, cy + 10, 18, iconFg)) {
+                drawBits(ctx, ModuleIcons.forModule(m.id), cx + 11, cy + 11, 2, iconFg);
+            }
 
-            // Title & category badge
             GuiUtil.heading(ctx, GuiUtil.trimHeading(m.name, cardW - 92), cx + 36, cy + 9, t.text);
             String meta = m.category.label + (m.key >= 0 ? " · " + m.keyName() : "");
             GuiUtil.small(ctx, GuiUtil.trim(meta, cardW - 92), cx + 36, cy + 21, t.muted);
 
-            // Favorite star
             int starX = cx + cardW - 50;
             int starY = cy + 10;
             boolean starHover = GuiUtil.hover(mx, my, starX - 2, starY - 2, 14, 14);
             GuiUtil.small(ctx, m.favorite ? "*" : ".", starX + 2, starY + 1,
                     m.favorite ? t.warning : (starHover ? t.text : GuiUtil.alpha(t.muted, 140)));
 
-            // Animated pill toggle switch (top-right)
             drawToggleSwitch(ctx, t, cx + cardW - 34, cy + 9, m.toggleAnim);
 
-            // Two-line description
             List<String> wrapped = wrap(m.description, cardW - 16, 2);
             int dy = cy + 37;
             for (String line : wrapped) {
@@ -389,7 +431,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                 dy += 11;
             }
         }
-        ctx.disableScissor();
+        GuiUtil.disableScissor(ctx);
         GuiUtil.drawScrollbar(ctx, t, gx + gw + 2, gy, gh, gridScroll, totalH, gh);
     }
 
@@ -399,13 +441,26 @@ public class ClickGuiScreen extends LowCoreScreen {
         int gw = l.gridW - 6;
         int gh = l.bodyH - 16;
 
-        ctx.enableScissor(gx, gy, gx + gw, gy + gh);
+        GuiUtil.enableScissor(ctx, gx, gy, gx + gw, gy + gh);
+        int barH = 34;
+        GuiUtil.glassCard(ctx, gx, gy - themeScroll, gw, barH, 6, GuiUtil.alpha(t.panel, 235), GuiUtil.alpha(t.border, 180), true);
+        int halfW = (gw - 18) / 2;
+        String fontLabel = "Font: " + (ConfigManager.useCustomFont() ? "Inter Sans" : "Minecraft");
+        cardButton(ctx, gx + 6, gy - themeScroll + 6, halfW, 22, fontLabel,
+                GuiUtil.alpha(t.surface, 230), ConfigManager.useCustomFont() ? t.accent : t.text,
+                GuiUtil.hover(mx, my, gx + 6, gy - themeScroll + 6, halfW, 22));
+        String scaleLabel = "Scale: " + menuScaleLabel();
+        cardButton(ctx, gx + 12 + halfW, gy - themeScroll + 6, halfW, 22, scaleLabel,
+                GuiUtil.alpha(t.surface, 230), t.text,
+                GuiUtil.hover(mx, my, gx + 12 + halfW, gy - themeScroll + 6, halfW, 22));
+
+        int startY = gy + barH + 8;
         int cols = gw >= 280 ? 2 : 1;
         int gap = 8;
         int cardW = cols == 2 ? (gw - gap) / 2 : gw;
         int cardH = 54;
         int rows = (Theme.ALL.size() + cols - 1) / cols;
-        int totalH = rows * (cardH + gap);
+        int totalH = barH + 8 + rows * (cardH + gap);
         maxThemeScroll = Math.max(0, totalH - gh);
         themeScroll = MathHelper.clamp(themeScroll, 0, maxThemeScroll);
 
@@ -414,7 +469,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             int col = i % cols;
             int row = i / cols;
             int cx = gx + col * (cardW + gap);
-            int cy = gy + row * (cardH + gap) - themeScroll;
+            int cy = startY + row * (cardH + gap) - themeScroll;
             if (cy + cardH < gy || cy > gy + gh) continue;
 
             boolean active = th.id.equals(t.id);
@@ -422,7 +477,6 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.glassCard(ctx, cx, cy, cardW, cardH, 6,
                     GuiUtil.alpha(th.panel, 240), active ? th.accent : (hovered ? th.muted : th.border), true);
 
-            // Color preview strip
             GuiUtil.fillRounded(ctx, cx + 8, cy + 8, 14, 14, 3, th.bg);
             GuiUtil.fillRounded(ctx, cx + 24, cy + 8, 14, 14, 3, th.surface);
             GuiUtil.fillRounded(ctx, cx + 40, cy + 8, 14, 14, 3, th.accent);
@@ -432,8 +486,16 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.small(ctx, active ? "ACTIVE" : (th.light ? "Light theme" : "Dark theme"),
                     cx + 8, cy + 40, active ? th.accent : th.muted);
         }
-        ctx.disableScissor();
+        GuiUtil.disableScissor(ctx);
         GuiUtil.drawScrollbar(ctx, t, gx + gw + 2, gy, gh, themeScroll, totalH, gh);
+    }
+
+    private static String menuScaleLabel() {
+        float s = ConfigManager.menuScale();
+        if (s <= 0.05f) return "Auto";
+        if (s < 0.92f) return "Compact";
+        if (s > 1.08f) return "Large";
+        return "1.0x";
     }
 
     private void renderCosmeticsView(DrawContext ctx, Theme t, Layout l, int mx, int my) {
@@ -442,22 +504,19 @@ public class ClickGuiScreen extends LowCoreScreen {
         int gw = l.gridW - 6;
         int gh = l.bodyH - 16;
 
-        ctx.enableScissor(gx, gy, gx + gw, gy + gh);
+        GuiUtil.enableScissor(ctx, gx, gy, gx + gw, gy + gh);
         int contentH = 264;
         maxCosmeticsScroll = Math.max(0, contentH - gh);
         cosmeticsScroll = MathHelper.clamp(cosmeticsScroll, 0, maxCosmeticsScroll);
         int cy = gy - cosmeticsScroll;
 
-        // Top policy banner
         GuiUtil.glassCard(ctx, gx, cy, gw, 44, 6, GuiUtil.alpha(t.panel, 235), GuiUtil.alpha(t.accent, 140), true);
         GuiUtil.heading(ctx, "Cosmetics · Local Capes", gx + 12, cy + 9, t.text);
         GuiUtil.small(ctx, "Free forever. Local PNG or GIF capes visible on your player.", gx + 12, cy + 24, t.muted);
         cy += 52;
 
-        // Preview + Controls Card
         GuiUtil.glassCard(ctx, gx, cy, gw, 198, 6, GuiUtil.alpha(t.panel, 235), GuiUtil.alpha(t.border, 180), true);
 
-        // Cape preview box
         int px = gx + 12;
         int py = cy + 12;
         int pw = 88;
@@ -472,18 +531,15 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.centeredSmall(ctx, "No cape", px + pw / 2, py + ph / 2 - 4, t.muted);
         }
 
-        // Right column inside cosmetics card
         int rx = px + pw + 14;
         int rw = Math.max(110, gw - pw - 38);
         GuiUtil.heading(ctx, "Local image", rx, py + 2, t.text);
         GuiUtil.small(ctx, GuiUtil.trim(CapeManager.status(), rw), rx, py + 16, t.muted);
 
-        // Enable toggle
         cardButton(ctx, rx, py + 34, rw, 22, "Cape: " + (CapeManager.enabled() ? "ON" : "OFF"),
                 CapeManager.enabled() ? GuiUtil.alpha(t.accent, 220) : GuiUtil.alpha(t.surface, 220),
                 CapeManager.enabled() ? t.accentText : t.text, GuiUtil.hover(mx, my, rx, py + 34, rw, 22));
 
-        // Fit mode pills: Fit | Fill | Stretch
         String[] fits = {"Fit", "Fill", "Stretch"};
         int fw = (rw - 8) / 3;
         for (int i = 0; i < 3; i++) {
@@ -503,7 +559,7 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         GuiUtil.small(ctx, "Tip: Drag a PNG or GIF anywhere onto this window.", gx + 12, cy + 176, t.muted);
 
-        ctx.disableScissor();
+        GuiUtil.disableScissor(ctx);
         GuiUtil.drawScrollbar(ctx, t, gx + gw + 2, gy, gh, cosmeticsScroll, contentH, gh);
     }
 
@@ -521,13 +577,12 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
 
         Module m = selectedModule;
-        ctx.enableScissor(ix + 1, iy + 1, ix + iw - 1, iy + ih - 1);
+        GuiUtil.enableScissor(ctx, ix + 1, iy + 1, ix + iw - 1, iy + ih - 1);
 
         int y = iy + 10 - inspectorScroll;
         int pad = 10;
         int cw = iw - pad * 2;
 
-        // Module header
         GuiUtil.heading(ctx, GuiUtil.trimHeading(m.name, cw - 44), ix + pad, y, t.text);
         drawToggleSwitch(ctx, t, ix + iw - pad - 28, y - 1, m.enabled ? 1f : 0f);
         y += 14;
@@ -540,14 +595,12 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
         y += 6;
 
-        // Keybind row
         String keyTxt = bindingModule == m ? "Press any key (Esc = clear)..." : "Keybind: " + m.keyName();
         cardButton(ctx, ix + pad, y, cw, 20, keyTxt,
                 bindingModule == m ? GuiUtil.alpha(t.accent, 50) : GuiUtil.alpha(t.surface, 220),
                 bindingModule == m ? t.accent : t.text, GuiUtil.hover(mx, my, ix + pad, y, cw, 20));
         y += 26;
 
-        // HUD layout section if HUD module
         if (m.hud) {
             ctx.fill(ix + pad, y, ix + iw - pad, y + 1, GuiUtil.alpha(t.border, 140));
             y += 6;
@@ -574,7 +627,6 @@ public class ClickGuiScreen extends LowCoreScreen {
             y += 24;
         }
 
-        // Settings
         if (!m.settings.isEmpty()) {
             ctx.fill(ix + pad, y, ix + iw - pad, y + 1, GuiUtil.alpha(t.border, 140));
             y += 6;
@@ -646,12 +698,10 @@ public class ClickGuiScreen extends LowCoreScreen {
             }
         }
 
-        // Inline Macro Editor for Auto Text
         if ("auto_text".equals(m.id)) {
             y = drawMacroEditor(ctx, t, ix + pad, y + 4, cw, mx, my);
         }
 
-        // Inline Waypoints Manager
         if ("waypoints".equals(m.id) && !ConfigManager.waypoints.isEmpty()) {
             ctx.fill(ix + pad, y + 2, ix + iw - pad, y + 3, GuiUtil.alpha(t.border, 140));
             y += 8;
@@ -672,7 +722,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         maxInspectorScroll = Math.max(0, totalH - ih);
         inspectorScroll = MathHelper.clamp(inspectorScroll, 0, maxInspectorScroll);
 
-        ctx.disableScissor();
+        GuiUtil.disableScissor(ctx);
         GuiUtil.drawScrollbar(ctx, t, ix + iw - 4, iy + 4, ih - 8, inspectorScroll, totalH, ih);
     }
 
@@ -714,7 +764,6 @@ public class ClickGuiScreen extends LowCoreScreen {
             int gCol = GuiUtil.alpha(t.border, 65);
             for (int gx = 0; gx < width; gx += 25) ctx.fill(gx, 0, gx + 1, height, gCol);
             for (int gy = 0; gy < height; gy += 25) ctx.fill(0, gy, width, gy + 1, gCol);
-            // Center cross guides
             ctx.fill(width / 2, 0, width / 2 + 1, height, GuiUtil.alpha(t.accent, 90));
             ctx.fill(0, height / 2, width, height / 2 + 1, GuiUtil.alpha(t.accent, 90));
         }
@@ -729,8 +778,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             ModuleManager.drawHudModule(ctx, m, rx, ry, m.scale, m.hudPanel, m == selectedHud);
         }
 
-        // Top floating toolbar
-        int tw = 420;
+        int tw = Math.min(420, Math.max(260, width - 20));
         int tx = (width - tw) / 2;
         int ty = 10;
         GuiUtil.glassCard(ctx, tx, ty, tw, 30, 7, GuiUtil.alpha(t.panel, 240), GuiUtil.alpha(t.border, 200), true);
@@ -758,46 +806,47 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     // -------------------------------------------------------------------------
-    // INPUT HANDLING
+    // INPUT HANDLING (VIRTUAL-SCALED TO MATCH SCREEN LAYOUT)
     // -------------------------------------------------------------------------
     @Override
-    protected boolean onMouseClicked(double mx, double my, int btn) {
-        Theme t = ModuleManager.theme();
+    protected boolean onMouseClicked(double rawMx, double rawMy, int btn) {
         if (hudEditor) {
-            return handleHudEditorClick(mx, my, btn);
+            return handleHudEditorClick(rawMx, rawMy, btn);
         }
 
-        if (pickerSetting != null && pickerClick(mx, my, btn)) {
+        float uiScale = computeUiScale();
+        double mx = rawMx / uiScale;
+        double my = rawMy / uiScale;
+        int vw = virtualW(uiScale);
+        int vh = virtualH(uiScale);
+
+        if (pickerSetting != null && pickerClick(mx, my, btn, vw, vh)) {
             return true;
         }
 
-        Layout l = new Layout(width, height);
+        Layout l = new Layout(vw, vh);
         int hy = l.wy;
 
-        // Close button
         int closeX = l.wx + l.ww - 30;
         if (GuiUtil.hover(mx, my, closeX, hy + 10, 22, 24)) {
             close();
             return true;
         }
 
-        // HUD layout button
         int hudBtnX = closeX - 80;
         if (GuiUtil.hover(mx, my, hudBtnX, hy + 10, 74, 24)) {
             hudEditor = true;
             return true;
         }
 
-        // Max FPS preset button
         int optBtnX = hudBtnX - 82;
         if (GuiUtil.hover(mx, my, optBtnX, hy + 10, 76, 24)) {
             OptimizationEngine.applyMaxFpsPreset();
             return true;
         }
 
-        // Search box
         int sx = l.wx + l.navW + 10;
-        int sw = Math.min(185, Math.max(110, l.gridW - 10));
+        int sw = Math.min(185, Math.max(96, l.gridW - 10));
         if (GuiUtil.hover(mx, my, sx, hy + 10, sw, 24)) {
             if (!searchQuery.isEmpty() && mx >= sx + sw - 18) {
                 searchQuery = "";
@@ -810,7 +859,6 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
         searchFocused = false;
 
-        // Nav rail
         int nx = l.wx + 1;
         int iy = l.bodyY + 10;
         for (Tab tab : Tab.values()) {
@@ -823,20 +871,32 @@ public class ClickGuiScreen extends LowCoreScreen {
             iy += 28;
         }
 
-        // Inspector clicks
         if (GuiUtil.hover(mx, my, l.inspX, l.bodyY + 8, l.inspectorW - 6, l.bodyH - 16)) {
             if (clickInspector(l, selectedModule, mx, my, btn)) return true;
         }
 
-        // Center views
         if (activeTab == Tab.THEMES) {
             int gx = l.gridX, gy = l.bodyY + 8, gw = l.gridW - 6, gh = l.bodyH - 16;
             if (GuiUtil.hover(mx, my, gx, gy, gw, gh)) {
+                int halfW = (gw - 18) / 2;
+                int barY = gy - themeScroll;
+                if (GuiUtil.hover(mx, my, gx + 6, barY + 6, halfW, 22)) {
+                    ConfigManager.setCustomFont(!ConfigManager.useCustomFont());
+                    return true;
+                }
+                if (GuiUtil.hover(mx, my, gx + 12 + halfW, barY + 6, halfW, 22)) {
+                    float cur = ConfigManager.menuScale();
+                    float next = cur <= 0.05f ? 0.85f : (cur < 0.95f ? 1.0f : (cur < 1.08f ? 1.15f : 0.0f));
+                    ConfigManager.setMenuScale(next);
+                    return true;
+                }
+
+                int startY = gy + 34 + 8;
                 int cols = gw >= 280 ? 2 : 1, gap = 8;
                 int cardW = cols == 2 ? (gw - gap) / 2 : gw, cardH = 54;
                 for (int i = 0; i < Theme.ALL.size(); i++) {
                     int cx = gx + (i % cols) * (cardW + gap);
-                    int cy = gy + (i / cols) * (cardH + gap) - themeScroll;
+                    int cy = startY + (i / cols) * (cardH + gap) - themeScroll;
                     if (GuiUtil.hover(mx, my, cx, cy, cardW, cardH)) {
                         ConfigManager.setThemeId(Theme.ALL.get(i).id);
                         return true;
@@ -874,7 +934,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                 }
             }
         }
-        return super.onMouseClicked(mx, my, btn);
+        return super.onMouseClicked(rawMx, rawMy, btn);
     }
 
     private boolean clickInspector(Layout l, Module m, double mx, double my, int btn) {
@@ -883,7 +943,6 @@ public class ClickGuiScreen extends LowCoreScreen {
         int y = iy + 10 - inspectorScroll;
         int pad = 10, cw = iw - pad * 2;
 
-        // Top enable switch
         if (GuiUtil.hover(mx, my, ix + iw - pad - 32, y - 3, 32, 18)) {
             m.toggle();
             return true;
@@ -891,7 +950,6 @@ public class ClickGuiScreen extends LowCoreScreen {
         y += 26;
         y += wrap(m.description, cw, 4).size() * 10 + 6;
 
-        // Keybind button
         if (GuiUtil.hover(mx, my, ix + pad, y, cw, 20)) {
             bindingModule = bindingModule == m ? null : m;
             return true;
@@ -965,7 +1023,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                     }
                     case COLOR -> {
                         if (GuiUtil.hover(mx, my, ix + iw - pad - 36, y, 36, 18)) {
-                            openPicker(s, ix - 166, (int) Math.min(height - 175, Math.max(40, my - 40)));
+                            openPicker(s, ix - 166, (int) Math.min(l.vh - 175, Math.max(40, my - 40)), l.vw, l.vh);
                             return true;
                         }
                         y += 22;
@@ -1071,7 +1129,8 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     private boolean handleHudEditorClick(double mx, double my, int btn) {
-        int tw = 420, tx = (width - tw) / 2, ty = 10;
+        int tw = Math.min(420, Math.max(260, width - 20));
+        int tx = (width - tw) / 2, ty = 10;
         int bx = tx + 8;
         if (GuiUtil.hover(mx, my, bx, ty + 5, 52, 20)) {
             hudEditor = false;
@@ -1121,10 +1180,10 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     @Override
-    protected boolean onMouseDragged(double mx, double my, int btn, double dx, double dy) {
+    protected boolean onMouseDragged(double rawMx, double rawMy, int btn, double dx, double dy) {
         if (hudEditor && draggingHud != null) {
-            int deltaX = (int) Math.round(mx) - dragStartMouseX;
-            int deltaY = (int) Math.round(my) - dragStartMouseY;
+            int deltaX = (int) Math.round(rawMx) - dragStartMouseX;
+            int deltaY = (int) Math.round(rawMy) - dragStartMouseY;
             boolean rightAnchor = draggingHud.anchor == Module.Anchor.TOP_RIGHT || draggingHud.anchor == Module.Anchor.BOTTOM_RIGHT;
             boolean bottomAnchor = draggingHud.anchor == Module.Anchor.BOTTOM_LEFT || draggingHud.anchor == Module.Anchor.BOTTOM_CENTER || draggingHud.anchor == Module.Anchor.BOTTOM_RIGHT;
             int nx = rightAnchor ? (dragStartOffsetX - deltaX) : (dragStartOffsetX + deltaX);
@@ -1137,6 +1196,9 @@ public class ClickGuiScreen extends LowCoreScreen {
             draggingHud.offsetY = ny;
             return true;
         }
+        float uiScale = computeUiScale();
+        double mx = rawMx / uiScale;
+        double my = rawMy / uiScale;
         if (draggingSlider != null) {
             updateSlider(mx);
             return true;
@@ -1147,7 +1209,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             else if (pickerDragMode == 3) updatePickerAlpha(mx);
             return true;
         }
-        return super.onMouseDragged(mx, my, btn, dx, dy);
+        return super.onMouseDragged(rawMx, rawMy, btn, dx, dy);
     }
 
     @Override
@@ -1162,7 +1224,7 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     @Override
-    protected boolean onMouseScrolled(double mx, double my, double vertical) {
+    protected boolean onMouseScrolled(double rawMx, double rawMy, double vertical) {
         if (hudEditor) {
             if (selectedHud != null) {
                 selectedHud.scale = MathHelper.clamp(selectedHud.scale + (vertical > 0 ? 0.1f : -0.1f), 0.5f, 2.5f);
@@ -1172,7 +1234,10 @@ public class ClickGuiScreen extends LowCoreScreen {
             return false;
         }
 
-        Layout l = new Layout(width, height);
+        float uiScale = computeUiScale();
+        double mx = rawMx / uiScale;
+        double my = rawMy / uiScale;
+        Layout l = new Layout(virtualW(uiScale), virtualH(uiScale));
         int delta = (int) Math.round(-vertical * 20);
         if (GuiUtil.hover(mx, my, l.inspX, l.bodyY + 8, l.inspectorW - 6, l.bodyH - 16)) {
             inspectorScroll = MathHelper.clamp(inspectorScroll + delta, 0, maxInspectorScroll);
@@ -1207,7 +1272,7 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         if (pickerHexFocused && pickerSetting != null) {
             if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_ESCAPE) {
-                applyHexInput();
+                applyHexInput(pickerX, pickerY);
                 pickerHexFocused = false;
                 return true;
             }
@@ -1296,7 +1361,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             String up = String.valueOf(chr).toUpperCase(Locale.ROOT);
             if ("0123456789ABCDEF".contains(up) && pickerHex.length() < 6) {
                 pickerHex += up;
-                if (pickerHex.length() == 6) applyHexInput();
+                if (pickerHex.length() == 6) applyHexInput(pickerX, pickerY);
             }
             return true;
         }
@@ -1335,10 +1400,10 @@ public class ClickGuiScreen extends LowCoreScreen {
     // -------------------------------------------------------------------------
     // COLOR PICKER POPOVER
     // -------------------------------------------------------------------------
-    private void openPicker(Setting s, int x, int y) {
+    private void openPicker(Setting s, int x, int y, int vw, int vh) {
         pickerSetting = s;
-        pickerX = MathHelper.clamp(x, 8, Math.max(8, width - 166));
-        pickerY = MathHelper.clamp(y, 8, Math.max(8, height - 170));
+        pickerX = MathHelper.clamp(x, 8, Math.max(8, vw - 166));
+        pickerY = MathHelper.clamp(y, 8, Math.max(8, vh - 170));
         int c = s.getInt();
         pickerAlpha = (c >>> 24) & 0xFF;
         if (pickerAlpha == 0) pickerAlpha = 255;
@@ -1372,7 +1437,6 @@ public class ClickGuiScreen extends LowCoreScreen {
         int cy = fy + Math.round((1f - pickerVal) * (fh - 4));
         GuiUtil.border(ctx, cx, cy, 5, 5, 0xFFFFFFFF);
 
-        // Hue vertical bar
         int hx = fx + fw + 8, hw = 16;
         for (int i = 0; i < fh; i++) {
             int rgb = java.awt.Color.HSBtoRGB((float) i / fh, 1f, 1f) | 0xFF000000;
@@ -1381,7 +1445,6 @@ public class ClickGuiScreen extends LowCoreScreen {
         int hy = fy + Math.round(pickerHue * (fh - 2));
         ctx.fill(hx - 1, hy, hx + hw + 1, hy + 2, 0xFFFFFFFF);
 
-        // Alpha bar
         int ay = fy + fh + 8, aw = pw - 20;
         GuiUtil.fillRounded(ctx, fx, ay, aw, 10, 3, GuiUtil.alpha(t.surface, 230));
         int fullRgb = java.awt.Color.HSBtoRGB(pickerHue, pickerSat, pickerVal) & 0xFFFFFF;
@@ -1392,7 +1455,6 @@ public class ClickGuiScreen extends LowCoreScreen {
         int ax = fx + Math.round((pickerAlpha / 255f) * (aw - 3));
         ctx.fill(ax, ay - 1, ax + 3, ay + 11, 0xFFFFFFFF);
 
-        // Hex box + presets
         int hby = ay + 16;
         GuiUtil.fillRounded(ctx, fx, hby, aw, 16, 4, GuiUtil.alpha(t.surface, 230));
         if (pickerHexFocused) GuiUtil.drawRoundedBorder(ctx, fx, hby, aw, 16, 4, t.accent);
@@ -1405,7 +1467,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
     }
 
-    private boolean pickerClick(double mx, double my, int btn) {
+    private boolean pickerClick(double mx, double my, int btn, int vw, int vh) {
         int pw = 156, ph = 160;
         if (!GuiUtil.hover(mx, my, pickerX, pickerY, pw, ph)) {
             pickerSetting = null;
@@ -1437,7 +1499,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         for (int i = 0; i < COLOR_PRESETS.length; i++) {
             if (GuiUtil.hover(mx, my, fx + i * 17, psy, 14, 12)) {
                 pickerSetting.setValue(COLOR_PRESETS[i]);
-                openPicker(pickerSetting, pickerX, pickerY);
+                openPicker(pickerSetting, pickerX, pickerY, vw, vh);
                 return true;
             }
         }
@@ -1471,12 +1533,13 @@ public class ClickGuiScreen extends LowCoreScreen {
         pickerSetting.setValue((pickerAlpha << 24) | rgb);
     }
 
-    private void applyHexInput() {
+    private void applyHexInput(int x, int y) {
         if (pickerSetting == null || pickerHex.length() != 6) return;
         try {
             int rgb = Integer.parseInt(pickerHex, 16) & 0xFFFFFF;
             pickerSetting.setValue((pickerAlpha << 24) | rgb);
-            openPicker(pickerSetting, pickerX, pickerY);
+            float uiScale = computeUiScale();
+            openPicker(pickerSetting, x, y, virtualW(uiScale), virtualH(uiScale));
         } catch (NumberFormatException ignored) {
         }
     }
@@ -1553,22 +1616,6 @@ public class ClickGuiScreen extends LowCoreScreen {
         GuiUtil.centeredSmall(ctx, GuiUtil.trim(label, w - 8), x + w / 2, y + (h - 7) / 2, textColor);
     }
 
-    private static void drawBrandLogo(DrawContext ctx, int x, int y, int size, int fallbackAccent) {
-        int[][] px = BrandLogo.sample(size);
-        if (px == null) {
-            GuiUtil.fillRounded(ctx, x, y, size, size, 4, fallbackAccent);
-            return;
-        }
-        for (int py = 0; py < size; py++) {
-            for (int pxX = 0; pxX < size; pxX++) {
-                int argb = px[py][pxX];
-                if ((argb >>> 24) > 24) {
-                    ctx.fill(x + pxX, y + py, x + pxX + 1, y + py + 1, argb);
-                }
-            }
-        }
-    }
-
     private static void drawBits(DrawContext ctx, String[] bits, int x, int y, int scale, int color) {
         if (bits == null) return;
         for (int row = 0; row < bits.length; row++) {
@@ -1582,12 +1629,24 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
     }
 
-    private static void drawPreviewImage(DrawContext ctx, BufferedImage img, int x, int y, int maxW, int maxH) {
+    private void drawPreviewImage(DrawContext ctx, BufferedImage img, int x, int y, int maxW, int maxH) {
         double sc = Math.min((double) maxW / img.getWidth(), (double) maxH / img.getHeight());
         int dw = Math.max(8, (int) Math.round(img.getWidth() * sc));
         int dh = Math.max(8, (int) Math.round(img.getHeight() * sc));
         int ox = x + (maxW - dw) / 2;
         int oy = y + (maxH - dh) / 2;
+        if (img != lastPreviewRef) {
+            lastPreviewRef = img;
+            try {
+                previewTexId = VersionTextureBackend.uploadBuffered(img, "lowcore", "dynamic/cape_preview");
+            } catch (Throwable ignored) {
+                previewTexId = null;
+            }
+        }
+        if (previewTexId != null) {
+            GuiUtil.drawTexture(ctx, previewTexId, ox, oy, dw, dh);
+            return;
+        }
         int cell = 2;
         for (int py = 0; py < dh; py += cell) {
             int sy = Math.min(img.getHeight() - 1, (py * img.getHeight()) / dh);

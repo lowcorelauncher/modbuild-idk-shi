@@ -27,6 +27,7 @@ public final class ClientState {
     public static float animatedTargetHp = -1f;
     public static float currentZoomFactor = 1.0f;
     public static long entitiesCulledThisFrame;
+    public static long blockEntitiesCulledThisFrame;
     public static long particlesSkippedThisSec;
 
     private static float lastHealth = -1f;

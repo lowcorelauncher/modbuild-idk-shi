@@ -1,14 +1,17 @@
 package dev.lowcore.gui;
 
+import dev.lowcore.BrandLogo;
+import dev.lowcore.client.VersionTextureBackend;
+import dev.lowcore.core.ConfigManager;
 import dev.lowcore.core.Module;
 import dev.lowcore.core.ModuleManager;
 import dev.lowcore.core.Setting;
 import dev.lowcore.core.Theme;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
+import net.minecraft.client.gl.RenderPipelines;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.util.InputUtil;
-import net.minecraft.text.Style;
 import net.minecraft.text.StyleSpriteSource;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
@@ -16,21 +19,25 @@ import net.minecraft.util.math.MathHelper;
 import org.joml.Matrix3x2fStack;
 import org.lwjgl.glfw.GLFW;
 
+import java.awt.image.BufferedImage;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Direct 1.21.11 UI rendering utilities with native Inter font styling and rounded geometry. */
+/** Direct 1.21.11 UI rendering utilities with native Inter font styling, GPU textures, and rounded geometry. */
 public final class GuiUtil {
     public static final String FONT_BODY = "inter_regular";
     public static final String FONT_HEADING = "inter_semibold";
     public static final String FONT_SMALL = "inter_medium";
 
+    public static final Identifier STATIC_LOGO = Identifier.of("lowcore", "textures/gui/logo.png");
     private static final StyleSpriteSource.Font BODY_SRC = new StyleSpriteSource.Font(Identifier.of("lowcore", FONT_BODY));
     private static final StyleSpriteSource.Font HEADING_SRC = new StyleSpriteSource.Font(Identifier.of("lowcore", FONT_HEADING));
     private static final StyleSpriteSource.Font SMALL_SRC = new StyleSpriteSource.Font(Identifier.of("lowcore", FONT_SMALL));
 
     private static final Map<String, Text> TEXT_CACHE = new HashMap<>();
+    private static final Map<Integer, Identifier> DYNAMIC_LOGOS = new HashMap<>();
+    private static final Map<String, Identifier> TINTED_ICONS = new HashMap<>();
 
     private GuiUtil() {
     }
@@ -41,19 +48,22 @@ public final class GuiUtil {
 
     public static Text styled(String s, String fontKey, boolean bold) {
         if (s == null) s = "";
+        boolean custom = ConfigManager.useCustomFont();
         if (s.length() <= 64) {
-            String key = fontKey + (bold ? ":B:" : ":R:") + s;
+            String key = (custom ? "I:" : "V:") + fontKey + (bold ? ":B:" : ":R:") + s;
             Text cached = TEXT_CACHE.get(key);
             if (cached != null) return cached;
             if (TEXT_CACHE.size() > 512) TEXT_CACHE.clear();
-            StyleSpriteSource.Font src = switch (fontKey) {
-                case FONT_HEADING -> HEADING_SRC;
-                case FONT_SMALL -> SMALL_SRC;
-                default -> BODY_SRC;
-            };
-            Text built = Text.literal(s).styled(style -> style.withFont(src).withBold(bold));
+            Text built = buildStyled(s, fontKey, bold, custom);
             TEXT_CACHE.put(key, built);
             return built;
+        }
+        return buildStyled(s, fontKey, bold, custom);
+    }
+
+    private static Text buildStyled(String s, String fontKey, boolean bold, boolean custom) {
+        if (!custom) {
+            return bold ? Text.literal(s).styled(st -> st.withBold(true)) : Text.literal(s);
         }
         StyleSpriteSource.Font src = switch (fontKey) {
             case FONT_HEADING -> HEADING_SRC;
@@ -61,6 +71,62 @@ public final class GuiUtil {
             default -> BODY_SRC;
         };
         return Text.literal(s).styled(style -> style.withFont(src).withBold(bold));
+    }
+
+    public static void drawTexture(DrawContext ctx, Identifier texture, int x, int y, int w, int h) {
+        ctx.drawTexture(RenderPipelines.GUI_TEXTURED, texture, x, y, 0.0f, 0.0f, w, h, w, h);
+    }
+
+    public static void drawLogo(DrawContext ctx, int x, int y, int size, float physicalScale, int fallbackAccent) {
+        int pixelSize = MathHelper.clamp(Math.round(size * Math.max(1.0f, physicalScale)), 20, 256);
+        Identifier tex = DYNAMIC_LOGOS.get(pixelSize);
+        if (tex == null && BrandLogo.ready()) {
+            try {
+                BufferedImage img = BrandLogo.scaledImage(pixelSize);
+                if (img != null) {
+                    tex = VersionTextureBackend.uploadBuffered(img, "lowcore", "dynamic/logo_" + pixelSize);
+                    DYNAMIC_LOGOS.put(pixelSize, tex);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (tex != null) {
+            drawTexture(ctx, tex, x, y, size, size);
+            return;
+        }
+        drawTexture(ctx, STATIC_LOGO, x, y, size, size);
+    }
+
+    public static boolean drawModuleIcon(DrawContext ctx, String moduleId, int x, int y, int size, int color) {
+        String iconKey = ModuleIcons.keyForModule(moduleId);
+        String cacheKey = iconKey + "_" + String.format(java.util.Locale.ROOT, "%08x", color);
+        Identifier tex = TINTED_ICONS.get(cacheKey);
+        if (tex == null) {
+            BufferedImage img = ModuleIcons.tintedIcon(moduleId, color);
+            if (img != null) {
+                try {
+                    tex = VersionTextureBackend.uploadBuffered(img, "lowcore", "dynamic/icon_" + cacheKey);
+                    if (TINTED_ICONS.size() > 1024) {
+                        TINTED_ICONS.clear();
+                    }
+                    TINTED_ICONS.put(cacheKey, tex);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (tex != null) {
+            drawTexture(ctx, tex, x, y, size, size);
+            return true;
+        }
+        return false;
+    }
+
+    public static void enableScissor(DrawContext ctx, int x1, int y1, int x2, int y2) {
+        ctx.enableScissor(x1, y1, x2, y2);
+    }
+
+    public static void disableScissor(DrawContext ctx) {
+        ctx.disableScissor();
     }
 
     public static Text nameTag(Text original) {
@@ -147,17 +213,13 @@ public final class GuiUtil {
             ctx.fill(x, y, x + w, y + h, color);
             return;
         }
-        // Main cross body
         ctx.fill(x + r, y, x + w - r, y + h, color);
         ctx.fill(x, y + r, x + r, y + h - r, color);
         ctx.fill(x + w - r, y + r, x + w, y + h - r, color);
-        // Clean stepped corner fills
         for (int i = 0; i < r; i++) {
             int dx = (int) Math.floor(r - Math.sqrt(Math.max(0.0, (double) r * r - (double) (r - i) * (r - i))));
-            // Top-left & top-right
             ctx.fill(x + dx, y + i, x + r, y + i + 1, color);
             ctx.fill(x + w - r, y + i, x + w - dx, y + i + 1, color);
-            // Bottom-left & bottom-right
             ctx.fill(x + dx, y + h - 1 - i, x + r, y + h - i, color);
             ctx.fill(x + w - r, y + h - 1 - i, x + w - dx, y + h - i, color);
         }

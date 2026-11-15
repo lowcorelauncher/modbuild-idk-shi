@@ -84,6 +84,8 @@ public final class ConfigManager {
     public static final List<Waypoint> waypoints = new ArrayList<>();
 
     private static String themeId = "dark";
+    private static boolean customFont = true;
+    private static float menuScale = 0.0f;
     private static String capePath = "";
     private static boolean capeEnabled = false;
     private static int capeFit = 0;
@@ -105,6 +107,24 @@ public final class ConfigManager {
 
     public static void setThemeId(String id) {
         themeId = Theme.byId(id).id;
+        save();
+    }
+
+    public static boolean useCustomFont() {
+        return customFont;
+    }
+
+    public static void setCustomFont(boolean enabled) {
+        customFont = enabled;
+        save();
+    }
+
+    public static float menuScale() {
+        return menuScale;
+    }
+
+    public static void setMenuScale(float scale) {
+        menuScale = scale <= 0.05f ? 0.0f : Math.max(0.75f, Math.min(1.30f, scale));
         save();
     }
 
@@ -136,6 +156,12 @@ public final class ConfigManager {
 
             if (root.has("theme") && root.get("theme").isJsonPrimitive()) {
                 themeId = Theme.byId(root.get("theme").getAsString()).id;
+            }
+            if (root.has("customFont") && root.get("customFont").isJsonPrimitive()) {
+                customFont = root.get("customFont").getAsBoolean();
+            }
+            if (root.has("menuScale") && root.get("menuScale").isJsonPrimitive()) {
+                menuScale = root.get("menuScale").getAsFloat();
             }
             if (root.has("cape") && root.get("cape").isJsonObject()) {
                 JsonObject c = root.getAsJsonObject("cape");
@@ -242,6 +268,8 @@ public final class ConfigManager {
             Files.createDirectories(CONFIG_DIR);
             JsonObject root = new JsonObject();
             root.addProperty("theme", themeId);
+            root.addProperty("customFont", customFont);
+            root.addProperty("menuScale", menuScale);
 
             JsonObject cape = new JsonObject();
             cape.addProperty("path", capePath);

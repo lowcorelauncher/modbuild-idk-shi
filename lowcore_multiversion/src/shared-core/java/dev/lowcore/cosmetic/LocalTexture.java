@@ -1,0 +1,397 @@
+package dev.lowcore.cosmetic;
+
+import net.fabricmc.loader.api.FabricLoader;
+
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.metadata.IIOMetadata;
+import javax.imageio.metadata.IIOMetadataNode;
+import javax.imageio.stream.ImageInputStream;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+public final class LocalTexture {
+    public static final int MAX_FRAMES = 64;
+    public static final long MAX_BYTES = 16L * 1024L * 1024L;
+
+    @FunctionalInterface
+    public interface SizeCheck {
+        boolean valid(int w, int h);
+    }
+
+    @FunctionalInterface
+    public interface FrameTransform {
+        BufferedImage transform(BufferedImage raw);
+    }
+
+    @FunctionalInterface
+    public interface TextureTransform {
+        BufferedImage transform(BufferedImage frame);
+    }
+
+    private final String folderName;
+    private final String label;
+    private final String emptyHint;
+    private final String invalidHint;
+    private final String texturePrefix;
+    private final SizeCheck sizeCheck;
+
+    private FrameTransform frameTransform;
+    private TextureTransform textureTransform;
+    private TextureBackend backend;
+
+    private final List<BufferedImage> frames = new ArrayList<>();
+    private final List<Integer> delays = new ArrayList<>();
+    private final Map<Integer, Object> textures = new HashMap<>();
+    private final Set<Integer> failedFrames = new HashSet<>();
+
+    private String status;
+    private String loadedName = "";
+    private int width;
+    private int height;
+    private long animationStart = System.currentTimeMillis();
+
+    public LocalTexture(String folderName, String label, String emptyHint, String invalidHint,
+                        String texturePrefix, SizeCheck sizeCheck) {
+        this.folderName = folderName;
+        this.label = label;
+        this.emptyHint = emptyHint;
+        this.invalidHint = invalidHint;
+        this.texturePrefix = texturePrefix;
+        this.sizeCheck = sizeCheck;
+        this.status = emptyHint;
+    }
+
+    public boolean hasTexture() {
+        return !frames.isEmpty();
+    }
+
+    public void setFrameTransform(FrameTransform ft) {
+        this.frameTransform = ft;
+    }
+
+    public void setTextureTransform(TextureTransform tt) {
+        this.textureTransform = tt;
+    }
+
+    public void setBackend(TextureBackend backend) {
+        this.backend = backend;
+    }
+
+    public String status() {
+        return status;
+    }
+
+    public void setStatus(String status) {
+        this.status = status;
+    }
+
+    public String loadedName() {
+        return loadedName;
+    }
+
+    public boolean animated() {
+        return frames.size() > 1;
+    }
+
+    public int frameCount() {
+        return frames.size();
+    }
+
+    public int imageWidth() {
+        return width;
+    }
+
+    public int imageHeight() {
+        return height;
+    }
+
+    public int currentFrame() {
+        if (frames.size() <= 1) return 0;
+        long total = 0;
+        for (int d : delays) total += Math.max(20, d);
+        if (total <= 0) return 0;
+        long elapsed = (System.currentTimeMillis() - animationStart) % total;
+        long acc = 0;
+        for (int i = 0; i < frames.size(); i++) {
+            acc += Math.max(20, delays.get(i));
+            if (elapsed < acc) return i;
+        }
+        return 0;
+    }
+
+    public BufferedImage previewFrame() {
+        if (frames.isEmpty()) return null;
+        return frames.get(Math.min(frames.size() - 1, currentFrame()));
+    }
+
+    public Object activeIdentifier() {
+        if (frames.isEmpty() || backend == null) return null;
+        int idx = currentFrame();
+        if (textures.containsKey(idx)) return textures.get(idx);
+        if (failedFrames.contains(idx)) return null;
+        return registerFrame(idx);
+    }
+
+    private Object registerFrame(int idx) {
+        try {
+            BufferedImage raw = frames.get(idx);
+            BufferedImage ready = textureTransform != null ? textureTransform.transform(raw) : raw;
+            String safeName = texturePrefix + "_" + System.nanoTime() + "_" + idx;
+            Object id = backend.upload(ready, "lowcore", safeName);
+            textures.put(idx, id);
+            return id;
+        } catch (Throwable t) {
+            failedFrames.add(idx);
+            status = "Upload failed: " + t.getMessage();
+            return null;
+        }
+    }
+
+    public File folder() {
+        Path p = FabricLoader.getInstance().getConfigDir().resolve("lowcore").resolve(folderName);
+        try {
+            Files.createDirectories(p);
+        } catch (Throwable ignored) {
+        }
+        return p.toFile();
+    }
+
+    public void loadConfigured(String path) {
+        if (path == null || path.isBlank()) {
+            clear();
+            return;
+        }
+        File f = new File(path);
+        if (!f.isFile()) {
+            f = new File(folder(), path);
+        }
+        if (f.isFile()) load(f);
+        else clear();
+    }
+
+    public void reload(String path) {
+        textures.clear();
+        failedFrames.clear();
+        loadConfigured(path);
+    }
+
+    public void load(File file) {
+        if (file == null || !file.isFile()) {
+            fail("File not found");
+            return;
+        }
+        if (file.length() > MAX_BYTES) {
+            fail("Image exceeds 16 MB limit");
+            return;
+        }
+        clearFrames();
+        try {
+            String ext = extension(file.getName());
+            if ("gif".equals(ext)) {
+                readGif(file);
+            } else {
+                BufferedImage img = ImageIO.read(file);
+                if (img == null) {
+                    fail(invalidHint);
+                    return;
+                }
+                addFrame(img, 100);
+            }
+            if (frames.isEmpty()) {
+                fail(invalidHint);
+                return;
+            }
+            BufferedImage first = frames.get(0);
+            if (sizeCheck != null && !sizeCheck.valid(first.getWidth(), first.getHeight())) {
+                clearFrames();
+                fail(invalidHint);
+                return;
+            }
+            this.width = first.getWidth();
+            this.height = first.getHeight();
+            this.loadedName = file.getName();
+            this.animationStart = System.currentTimeMillis();
+            this.status = label + ": " + loadedName + (animated() ? " (" + frames.size() + " frames)" : "");
+        } catch (Throwable t) {
+            clearFrames();
+            fail(describe(t));
+        }
+    }
+
+    public File copyIntoFolder(File source, String name) throws Exception {
+        File dir = folder();
+        File target = new File(dir, name == null || name.isBlank() ? source.getName() : name);
+        if (!source.getCanonicalFile().equals(target.getCanonicalFile())) {
+            Files.copy(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+        return target;
+    }
+
+    public File browse() {
+        return SystemFilePicker.pickImage("Choose " + label, folder());
+    }
+
+    public void clear() {
+        clearFrames();
+        loadedName = "";
+        width = 0;
+        height = 0;
+        status = emptyHint;
+    }
+
+    public void openFolder() {
+        File dir = folder();
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        try {
+            if (os.contains("win")) {
+                new ProcessBuilder("explorer.exe", dir.getAbsolutePath()).start();
+            } else if (os.contains("mac") || os.contains("darwin")) {
+                new ProcessBuilder("open", dir.getAbsolutePath()).start();
+            } else {
+                new ProcessBuilder("xdg-open", dir.getAbsolutePath()).start();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void clearFrames() {
+        frames.clear();
+        delays.clear();
+        textures.clear();
+        failedFrames.clear();
+    }
+
+    private void addFrame(BufferedImage raw, int delayMs) {
+        if (frames.size() >= MAX_FRAMES) return;
+        BufferedImage processed = frameTransform != null ? frameTransform.transform(raw) : raw;
+        frames.add(processed);
+        delays.add(Math.max(20, delayMs));
+    }
+
+    private void readGif(File file) throws Exception {
+        try (ImageInputStream stream = ImageIO.createImageInputStream(file)) {
+            Iterator<ImageReader> readers = ImageIO.getImageReadersByFormatName("gif");
+            if (!readers.hasNext()) {
+                BufferedImage fallback = ImageIO.read(file);
+                if (fallback != null) addFrame(fallback, 100);
+                return;
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(stream);
+                int count = Math.min(MAX_FRAMES, reader.getNumImages(true));
+                BufferedImage canvas = null;
+                for (int i = 0; i < count; i++) {
+                    BufferedImage frame = reader.read(i);
+                    int delay = 100;
+                    int x = 0;
+                    int y = 0;
+                    String disposal = "none";
+                    try {
+                        IIOMetadata meta = reader.getImageMetadata(i);
+                        IIOMetadataNode root = (IIOMetadataNode) meta.getAsTree("javax_imageio_gif_image_1.0");
+                        var gceList = root.getElementsByTagName("GraphicControlExtension");
+                        if (gceList.getLength() > 0) {
+                            IIOMetadataNode gce = (IIOMetadataNode) gceList.item(0);
+                            delay = Math.max(20, Integer.parseInt(gce.getAttribute("delayTime")) * 10);
+                            disposal = gce.getAttribute("disposalMethod");
+                        }
+                        var descList = root.getElementsByTagName("ImageDescriptor");
+                        if (descList.getLength() > 0) {
+                            IIOMetadataNode desc = (IIOMetadataNode) descList.item(0);
+                            x = Integer.parseInt(desc.getAttribute("imageLeftPosition"));
+                            y = Integer.parseInt(desc.getAttribute("imageTopPosition"));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (canvas == null) {
+                        canvas = new BufferedImage(frame.getWidth(), frame.getHeight(), BufferedImage.TYPE_INT_ARGB);
+                    }
+                    BufferedImage snapshot = new BufferedImage(canvas.getWidth(), canvas.getHeight(), BufferedImage.TYPE_INT_ARGB);
+                    Graphics2D g = snapshot.createGraphics();
+                    g.drawImage(canvas, 0, 0, null);
+                    g.drawImage(frame, x, y, null);
+                    g.dispose();
+                    addFrame(snapshot, delay);
+
+                    if ("restoreToBackgroundColor".equals(disposal)) {
+                        Graphics2D cg = canvas.createGraphics();
+                        cg.setBackground(new Color(0, 0, 0, 0));
+                        cg.clearRect(x, y, frame.getWidth(), frame.getHeight());
+                        cg.dispose();
+                    } else if (!"restoreToPrevious".equals(disposal)) {
+                        canvas = snapshot;
+                    }
+                }
+            } finally {
+                reader.dispose();
+            }
+        }
+    }
+
+    private void fail(String msg) {
+        status = msg == null || msg.isBlank() ? invalidHint : msg;
+    }
+
+    private static String extension(String name) {
+        int idx = name.lastIndexOf('.');
+        return idx < 0 ? "" : name.substring(idx + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private static String describe(Throwable t) {
+        return t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+    }
+
+    public static BufferedImage cover(BufferedImage src, int targetW, int targetH) {
+        BufferedImage out = new BufferedImage(targetW, targetH, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = out.createGraphics();
+        prepare(g);
+        double scale = Math.max((double) targetW / src.getWidth(), (double) targetH / src.getHeight());
+        int dw = (int) Math.round(src.getWidth() * scale);
+        int dh = (int) Math.round(src.getHeight() * scale);
+        g.drawImage(src, (targetW - dw) / 2, (targetH - dh) / 2, dw, dh, null);
+        g.dispose();
+        return out;
+    }
+
+    public static BufferedImage contain(BufferedImage src, int targetW, int targetH) {
+        BufferedImage out = new BufferedImage(targetW, targetH, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = out.createGraphics();
+        prepare(g);
+        double scale = Math.min((double) targetW / src.getWidth(), (double) targetH / src.getHeight());
+        int dw = Math.max(1, (int) Math.round(src.getWidth() * scale));
+        int dh = Math.max(1, (int) Math.round(src.getHeight() * scale));
+        g.drawImage(src, (targetW - dw) / 2, (targetH - dh) / 2, dw, dh, null);
+        g.dispose();
+        return out;
+    }
+
+    public static BufferedImage resize(BufferedImage src, int targetW, int targetH) {
+        BufferedImage out = new BufferedImage(targetW, targetH, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = out.createGraphics();
+        prepare(g);
+        g.drawImage(src, 0, 0, targetW, targetH, null);
+        g.dispose();
+        return out;
+    }
+
+    private static void prepare(Graphics2D g) {
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+    }
+}

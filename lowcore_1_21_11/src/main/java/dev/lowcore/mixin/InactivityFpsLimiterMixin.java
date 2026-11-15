@@ -13,10 +13,18 @@ public class InactivityFpsLimiterMixin {
     @Inject(method = "update()I", at = @At("RETURN"), cancellable = true, require = 0)
     private void lowcore$unfocusedFps(CallbackInfoReturnable<Integer> cir) {
         MinecraftClient client = MinecraftClient.getInstance();
-        if (client != null && !client.isWindowFocused()) {
-            int limit = OptimizationEngine.getUnfocusedFpsLimit();
-            if (limit > 0) {
-                cir.setReturnValue(Math.min(cir.getReturnValue(), limit));
+        if (client != null) {
+            if (!client.isWindowFocused()) {
+                int limit = OptimizationEngine.getUnfocusedFpsLimit();
+                if (limit > 0) {
+                    cir.setReturnValue(Math.min(cir.getReturnValue(), limit));
+                }
+            }
+            if (client.world == null) {
+                int menuLimit = OptimizationEngine.getMenuFpsLimit();
+                if (menuLimit > 0) {
+                    cir.setReturnValue(Math.min(cir.getReturnValue(), menuLimit));
+                }
             }
         }
     }

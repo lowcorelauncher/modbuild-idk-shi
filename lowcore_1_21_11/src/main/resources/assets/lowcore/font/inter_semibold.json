@@ -3,10 +3,13 @@
     {
       "type": "ttf",
       "file": "lowcore:inter_semibold.ttf",
-      "size": 9.0,
-      "oversample": 4.0,
-      "shift": [0, 0],
-      "skip": ""
+      "shift": [0.0, 0.0],
+      "size": 10.0,
+      "oversample": 4.0
+    },
+    {
+      "type": "reference",
+      "id": "minecraft:default"
     }
   ]
 }

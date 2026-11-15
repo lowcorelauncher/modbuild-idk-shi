@@ -1,0 +1,30 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.lowcore.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "refmap": "lowcore.refmap.json",
+  "mixins": [
+    "MathHelperMixin"
+  ],
+  "client": [
+    "BlockEntityRenderDispatcherMixin",
+    "EntityRendererMixin",
+    "FogRendererMixin",
+    "GameRendererMixin",
+    "InGameHudMixin",
+    "InactivityFpsLimiterMixin",
+    "LightmapTextureManagerMixin",
+    "MinecraftClientMixin",
+    "MouseMixin",
+    "NameTagMixin",
+    "ParticleManagerMixin",
+    "PlayerCapeMixin",
+    "ScreenshotRecorderMixin",
+    "SpriteAtlasTextureMixin",
+    "WorldMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

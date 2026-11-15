@@ -11,10 +11,14 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 
-/** Uploads cosmetic frames with direct 1.21.11 texture calls. */
+/** Uploads cosmetic and UI frames with direct 1.21.11 texture calls. */
 public final class VersionTextureBackend implements TextureBackend {
     @Override
     public Object upload(BufferedImage image, String namespace, String path) throws Exception {
+        return uploadBuffered(image, namespace, path);
+    }
+
+    public static Identifier uploadBuffered(BufferedImage image, String namespace, String path) throws Exception {
         Identifier id = Identifier.of(namespace, path);
         NativeImage pixels;
         try (ByteArrayInputStream input = new ByteArrayInputStream(png(image))) {

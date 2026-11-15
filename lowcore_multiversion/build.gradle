@@ -1,0 +1,160 @@
+buildscript {
+    repositories {
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.guardsquare:proguard-gradle:7.9.1'
+    }
+}
+
+plugins {
+    id 'java'
+    id 'net.fabricmc.fabric-loom-remap' version '1.19.3' apply false
+    id 'net.fabricmc.fabric-loom' version '1.19.3' apply false
+}
+
+def mcTarget = (findProperty('mcTarget') ?: '1.21.11').toString()
+def propsFile = file("versions/${mcTarget}.properties")
+if (!propsFile.exists()) {
+    def available = file('versions').listFiles()?.collect { it.name.replace('.properties', '') }?.sort()
+    throw new GradleException("Unknown mcTarget '${mcTarget}'. Available targets: ${available}")
+}
+
+def targetProps = new Properties()
+propsFile.withInputStream { targetProps.load(it) }
+
+def isObfuscated = Boolean.parseBoolean(targetProps.getProperty('obfuscated', 'true'))
+def javaVer = Integer.parseInt(targetProps.getProperty('java_version', '21'))
+def apiEra = targetProps.getProperty('api_era')
+def mcVersion = targetProps.getProperty('minecraft_version')
+def mcDep = targetProps.getProperty('minecraft_dep')
+def loaderVersion = targetProps.getProperty('loader_version')
+def fabricVersion = targetProps.getProperty('fabric_version')
+def archivesNameVal = targetProps.getProperty('archives_base_name', "lowcore-mc${mcTarget}")
+
+apply plugin: (isObfuscated ? 'net.fabricmc.fabric-loom-remap' : 'net.fabricmc.fabric-loom')
+
+version = "${project.property('mod_version')}+mc${mcTarget}"
+group = project.property('maven_group').toString()
+
+base {
+    archivesName = archivesNameVal
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.fabricmc.net/' }
+}
+
+sourceSets {
+    main {
+        if (isObfuscated) {
+            java.srcDirs = [
+                    'src/shared-core/java',
+                    'src/shared-yarn/java',
+                    "src/adapters/${apiEra}/java"
+            ]
+            resources.srcDirs = [
+                    'src/shared-core/resources',
+                    'src/shared-yarn/resources'
+            ]
+        } else {
+            java.srcDirs = [
+                    'src/shared-core/java',
+                    "src/${apiEra}/java"
+            ]
+            resources.srcDirs = [
+                    'src/shared-core/resources',
+                    "src/${apiEra}/resources"
+            ]
+        }
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${mcVersion}"
+    if (isObfuscated) {
+        mappings "net.fabricmc:yarn:${targetProps.getProperty('yarn_mappings')}"
+        modImplementation "net.fabricmc:fabric-loader:${loaderVersion}"
+        modImplementation "net.fabricmc.fabric-api:fabric-api:${fabricVersion}"
+    } else {
+        implementation "net.fabricmc:fabric-loader:${loaderVersion}"
+        implementation "net.fabricmc.fabric-api:fabric-api:${fabricVersion}"
+    }
+}
+
+def targetJava = JavaVersion.toVersion(javaVer)
+java {
+    sourceCompatibility = targetJava
+    targetCompatibility = targetJava
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release.set(javaVer)
+    options.encoding = 'UTF-8'
+}
+
+if (isObfuscated) {
+    loom {
+        mixin {
+            useLegacyMixinAp = true
+            defaultRefmapName = 'lowcore.refmap.json'
+        }
+    }
+}
+
+tasks.named('processResources') {
+    inputs.property('version', project.version)
+    inputs.property('mc_dep', mcDep)
+    inputs.property('loader_version', loaderVersion)
+    inputs.property('java_version', javaVer)
+    inputs.property('mc_version', mcVersion)
+
+    filesMatching('fabric.mod.json') {
+        expand(
+                version: project.version,
+                mc_dep: mcDep,
+                loader_version: loaderVersion,
+                java_version: javaVer,
+                mc_version: mcVersion
+        )
+    }
+}
+
+def proguardOutJar = isObfuscated
+        ? layout.buildDirectory.file('tmp/proguard/obfuscated-dev.jar')
+        : layout.buildDirectory.file("libs/${archivesNameVal}-${version}.jar")
+
+if (!isObfuscated) {
+    tasks.named('jar').configure {
+        destinationDirectory.set(layout.buildDirectory.dir('tmp/rawlibs'))
+    }
+}
+
+tasks.register('proguardObfuscate', proguard.gradle.ProGuardTask) {
+    dependsOn tasks.named('jar')
+    configuration file('proguard-rules.pro')
+
+    injars tasks.named('jar').flatMap { it.archiveFile }
+    outjars proguardOutJar
+
+    def jmodsDir = file("${System.getProperty('java.home')}/jmods")
+    if (jmodsDir.exists()) {
+        jmodsDir.listFiles()?.findAll { it.name.endsWith('.jmod') }?.sort()?.each { jmod ->
+            libraryjars([jarfilter: '!**.jar', filter: '!module-info.class'], jmod)
+        }
+    }
+    libraryjars sourceSets.main.compileClasspath
+}
+
+if (isObfuscated) {
+    tasks.named('remapJar').configure {
+        dependsOn tasks.named('proguardObfuscate')
+        inputFile.set(proguardOutJar)
+    }
+} else {
+    tasks.named('assemble').configure {
+        dependsOn tasks.named('proguardObfuscate')
+    }
+}
