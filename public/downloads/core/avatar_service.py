@@ -22,7 +22,7 @@ def _get_avatar_session():
         sess = requests.Session()
         sess.trust_env = False
         sess.headers.update({
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LowCoreClient/1.0"
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LowCoreClient/1.2"
         })
         _AVATAR_SESSION = sess
     return _AVATAR_SESSION

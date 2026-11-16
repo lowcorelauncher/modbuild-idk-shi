@@ -103,6 +103,14 @@ public final class Modules {
         memOpt.add(Setting.number("threshold", "Trim threshold (%)", 84, 70, 95, 2));
         memOpt.add(Setting.number("cooldownSec", "Min cooldown (sec)", 25, 10, 120, 5));
         memOpt.add(Setting.action("trimNow", "Trim memory now").onChange(s -> System.gc()));
+
+        Module multiCore = make("multi_core", "Multi-Core Engine",
+                "Scales LowCore background worker threads across CPU cores for smooth HD capes, textures, and async tasks.",
+                Category.PERFORMANCE, true);
+        multiCore.add(Setting.number("threads", "Worker threads (0=Auto)", 0, 0, 16, 1)
+                .describe("0 automatically uses available CPU cores minus 1."));
+        multiCore.add(Setting.bool("asyncCosmetics", "Async HD Capes & Textures", true)
+                .describe("Prepares HD cape and animated GIF frames on worker threads to avoid frame drops."));
     }
 
     // -------------------------------------------------------------------------

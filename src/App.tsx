@@ -30,18 +30,63 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'ui/main_window.py',
     filename: 'main_window.py',
     downloadUrl: '/downloads/ui/main_window.py',
-    bytes: 361370,
+    bytes: 432780,
     summary:
-      'LowCore Client branding, deep low-RAM optimization (x64 working-set trimming, lazy Settings/AuthService, 48h Mojang cache), per-version Modrinth Sodium & Fabric API auto-pairing (1.21.1–26.3), Play↔Content Browser instance sync, Settings cards, and 3D block showcase.',
+      'LowCore Client v1.2 UI: persistent Play-tab Update Banner + header Updates notification dot (12h snooze, checks on every launch), Premium Features + Donations Settings tabs, 1-2-3 Discord (#paid-donations) & Instant Patreon steps, Join Discord Dashboard action, in-place delta self-updater (Install Update + Restart Now), permanent 1-use access code lock, full 10-language live retranslation, Active CPU Cores + GC Threads Multicore controls, M/B Content Browser counts & "( Already installed )" guard, ToS/Disclaimer, What’s New, x64 RAM trimming, and 3D block showcase.',
+  },
+  {
+    id: 'updater',
+    path: 'core/updater.py',
+    filename: 'updater.py',
+    downloadUrl: '/downloads/core/updater.py',
+    bytes: 19346,
+    summary:
+      'OS-aware in-place & delta launcher updater: skips cross-OS archives (blocks *linux*/*mac* on Windows and *.exe/*win* on Linux), compares SHA-1 / SHA-256 checksums for changed files, preserves +x permissions on Linux binaries/scripts, and hot-swaps frozen builds cleanly.',
+  },
+  {
+    id: 'license',
+    path: 'core/license.py',
+    filename: 'license.py',
+    downloadUrl: '/downloads/core/license.py',
+    bytes: 12977,
+    summary:
+      '1-use-only Premium access code enforcement preserving all 50 CODE_HASHES: permanent local ledger (config + ~/.lowcorelauncher/.consumed_codes.json + Windows Registry) plus atomic cross-PC claiming via Firebase Firestore REST or custom HTTPS endpoint.',
+  },
+  {
+    id: 'optimization',
+    path: 'core/optimization.py',
+    filename: 'optimization.py',
+    downloadUrl: '/downloads/core/optimization.py',
+    bytes: 7089,
+    summary:
+      'True Multicore CPU engine setting -XX:ActiveProcessorCount, physical/logical core detection, G1GC/ZGC/JIT thread scaling, and OS process CPU core affinity + priority via Windows SetProcessAffinityMask / Linux sched_setaffinity.',
   },
   {
     id: 'game_launcher',
     path: 'core/game_launcher.py',
     filename: 'game_launcher.py',
     downloadUrl: '/downloads/core/game_launcher.py',
-    bytes: 10614,
+    bytes: 12569,
     summary:
-      'PyInstaller/Nuitka-safe launcher execution, _ensure_launcher_lib_data fallback, short-lived HMAC launch handshake (LOWCORE_LAUNCH_SIG) locking the mod to LowCore Client, and bundled/ mod injection for all 8 Fabric MC targets (1.21.1–26.3) with stale LowCore jar cleanup.',
+      'PyInstaller/Nuitka-safe launcher execution, OS CPU core affinity injection on the launched JVM PID, HMAC launch handshake (LOWCORE_LAUNCH_SIG), and bundled/ mod injection for all 8 Fabric MC targets (1.21.1–26.3).',
+  },
+  {
+    id: 'i18n',
+    path: 'core/i18n.py',
+    filename: 'i18n.py',
+    downloadUrl: '/downloads/core/i18n.py',
+    bytes: 125437,
+    summary:
+      '10-language localization (English, Spanish, Russian, Lithuanian, German, French, Portuguese, Polish, Ukrainian, Arabic) with 176 verified keys per language covering persistent update banners & tooltips, Premium Features, Donations, Discord quick-action, 1-2-3 payment steps, and every tab, card, Settings subpage, filter, tip, updater button, and dialog.',
+  },
+  {
+    id: 'version',
+    path: 'core/version.py',
+    filename: 'version.py',
+    downloadUrl: '/downloads/core/version.py',
+    bytes: 517,
+    summary:
+      'Centralized LowCore Client version constants (APP_VERSION = "1.2") and UPDATE_MANIFEST_URL pointing to lowcorelauncher/LowCore-Launcher-WEBSITE-/releases/latest.',
   },
   {
     id: 'avatar_service',
@@ -80,13 +125,22 @@ const FIXED_FILES: FixedFileMeta[] = [
       'Updated Discord Rich Presence status tooltips to display LowCore Client.',
   },
   {
-    id: 'i18n',
-    path: 'core/i18n.py',
-    filename: 'i18n.py',
-    downloadUrl: '/downloads/core/i18n.py',
-    bytes: 3871,
+    id: 'linux_install',
+    path: 'linux/install.sh',
+    filename: 'install.sh',
+    downloadUrl: '/downloads/linux/install.sh',
+    bytes: 2985,
     summary:
-      'Updated English, Arabic, and German localization strings from Launcher to Client.',
+      'Linux installer bundled inside LowCoreClient-Linux.zip: auto-installs libxcb-cursor0/xcb-util-cursor if missing, installs to ~/.local/share/lowcoreclient, and creates desktop menu shortcut + lowcoreclient CLI command.',
+  },
+  {
+    id: 'linux_workflow',
+    path: 'linux/build-linux.yml',
+    filename: 'build-linux.yml',
+    downloadUrl: '/downloads/linux/build-linux.yml',
+    bytes: 4645,
+    summary:
+      'GitHub Actions workflow (.github/workflows/build-linux.yml) that compiles the standalone PyQt6 Linux binary via Nuitka on ubuntu-latest, packs LowCoreClient-Linux.zip with install.sh, and auto-attaches it to tag releases.',
   },
 ];
 
@@ -195,6 +249,62 @@ const RESOLVED_ISSUES: IssueFix[] = [
     files: 'core/game_launcher.py · ui/main_window.py · LauncherGuard.java',
     details:
       'Expanded core/game_launcher.py BUNDLED_MODS & _inject_bundled_mods() to inject bundled/ LowCore jars across all 8 Fabric targets (1.21.1–26.3) for PyInstaller/Nuitka/source runs, added a time-bounded HMAC-SHA256 launch handshake (LOWCORE_LAUNCH_TS/NONCE/SIG + LauncherGuard.java) so extracted .jar files refuse to boot in third-party launchers (Prism/Modrinth/Official), and kept LaunchWorker._prepare_sodium_for_version() for per-version Modrinth Fabric API + Sodium pairing.',
+  },
+  {
+    id: 16,
+    title: 'LowCore v1.1: Multicore Engine, Updates Tab, ToS & lowcore.jar Disclaimer, and First-Launch What’s New',
+    files: 'core/version.py · core/optimization.py · core/game_launcher.py · ui/main_window.py',
+    details:
+      'Added core/optimization.py (CPU-aware G1GC/ZGC thread count & presets wired into GameLauncher and Settings -> General), elevated APP_VERSION to 1.1, added a top-level Updates tab (release check, changelog, supported MC versions 1.21.1–26.3, quick ToS/What’s New access), enforced an interactive TermsOfServiceDialog (plus lowcore.jar Disclaimer), and added a one-time First-Launch WhatsNewDialog showcasing the RShift ClickGUI preview (assets/rshift.png).',
+  },
+  {
+    id: 17,
+    title: '10 Languages (Spanish, Russian, Lithuanian, Polish, Ukrainian, French, Portuguese, German, Arabic, English) across ALL UI',
+    files: 'core/i18n.py · ui/main_window.py',
+    details:
+      'Removed the stale embedded 27-key TRANSLATIONS dict inside ui/main_window.py that had shadowed core/i18n.py, expanded core/i18n.py to 10 languages × 157 verified keys each, added dynamic scrollable Language cards from LANGUAGE_META (fixing row-index signal lookup), and implemented full retranslate_ui() propagation across SideNavDrawer, SettingsTabBar, ContentTypeBar, InstanceShowcaseCard, Console Log controls, SettingsInstanceCard/AccountCard, and every Settings subpage & modal.',
+  },
+  {
+    id: 18,
+    title: 'Multicore performance tip, Million (M) download counts & "( Already installed )" badge + duplicate-install error',
+    files: 'ui/main_window.py · core/i18n.py',
+    details:
+      'Added the single-core vs. multicore FPS/workload guidance tip inside Settings -> General (translated in all 10 languages); updated ModItemCard download formatting from raw thousands (e.g. 281823k) to M/B notation (281.8M) with exact comma-formatted hover tooltips; and added disk + manifest scanning (fabric.mod.json IDs, filename stems, and .lowcore_content_manifest.json) to show "( Already installed )" next to the author and block duplicate installs with an error dialog.',
+  },
+  {
+    id: 19,
+    title: '1-Use-Only Access Codes (local ledger + cross-PC claim) & True Multicore CPU Affinity',
+    files: 'core/license.py · core/optimization.py · core/game_launcher.py · ui/main_window.py · core/i18n.py',
+    details:
+      'Upgraded core/license.py so redeemed LCX codes are permanently marked consumed in launcher_config.json, ~/.lowcorelauncher/.consumed_codes.json, and Windows Registry (blocking reuse after removal), plus atomic cross-PC 1-use claiming via FIREBASE_PROJECT_ID (Firestore REST API createDocument 409 check) or LICENSE_API_URL. Upgraded OptimizationEngine and GameLauncher to add Active CPU Cores selection in Settings, inject -XX:ActiveProcessorCount, and enforce OS-level CPU core affinity (SetProcessAffinityMask / sched_setaffinity) + process priority on Minecraft.',
+  },
+  {
+    id: 20,
+    title: 'Removed access-code removal button & added in-place delta launcher self-updater',
+    files: 'core/updater.py · ui/main_window.py · core/i18n.py',
+    details:
+      'Removed the "Remove code" button (btn_remove_license / remove_experimental_license) from Settings -> Experimental so redeemed access codes remain permanently locked once claimed. Added an incremental self-updater (core/updater.py + UpdateInstallWorker) supporting custom SHA-256 delta manifests, GitHub Release Git-tree SHA-1 diffs, Zip-Slip-guarded patch ZIPs, and frozen .exe self-swapping with clean single-instance Restart Now relaunching—so users never have to redownload the entire launcher.',
+  },
+  {
+    id: 21,
+    title: 'Renamed Experimental to Premium Features, added Donations tab & Join Discord Dashboard option',
+    files: 'ui/main_window.py · core/i18n.py · core/license.py',
+    details:
+      'Renamed Experimental Features to Premium Features across all 10 languages (174 keys each) with crown/heart/Discord vector icons; added the 1-2-3 Discord (#paid-donations -> Patreon) steps plus the instant Patreon redirect option (skip Discord) inside both Settings -> Premium Features and the new Settings -> Donations tab; added Donations to the left Dashboard drawer; and added a Join Discord quick-action button in the left Dashboard.',
+  },
+  {
+    id: 22,
+    title: 'Impossible-to-miss update reminders (every-launch check, Play banner, header badge dot & 12h snooze)',
+    files: 'ui/main_window.py · core/i18n.py',
+    details:
+      'Removed the 6-hour startup update check skip so LowCore v1.2+ checks GitHub Releases on every launch; replaced permanent "Later" dismissal with a 12-hour snooze (update_snoozed_version / update_snoozed_until); added a glowing accent notification dot + version tooltip on the top-right Updates icon button; and added a persistent Update Available banner with an Install Update button right at the top of the Play tab (localized in all 10 languages) that stays visible even after clicking Later.',
+  },
+  {
+    id: 23,
+    title: 'Linux & Windows GitHub Actions release pipeline (.github/workflows/build-clients.yml) & OS-filtered updater',
+    files: 'core/version.py · core/updater.py · linux/install.sh · .github/workflows/build-clients.yml',
+    details:
+      'Updated UPDATE_MANIFEST_URL to lowcorelauncher/LowCore-Launcher-WEBSITE-; hardened _pick_github_assets() to ignore cross-OS archives (*linux*/*mac* on Windows, *win*/.exe on Linux) and preserve ELF/script +x permissions on extraction; added install.sh (auto libxcb-cursor0 + desktop shortcut); and added .github/workflows/build-clients.yml to automatically overlay public/downloads patches onto launcher/ (or root), compile LowCoreClient-Linux.zip + LowCoreClientSetup.exe, and attach both to v* releases.',
   },
 ];
 
@@ -361,6 +471,14 @@ export default function App() {
             >
               <FolderArchive className="w-4 h-4 text-[#9BA1AE]" />
               <span>Launcher (.zip)</span>
+            </a>
+            <a
+              href="/downloads/lowcore_linux_kit.zip"
+              download="lowcore_linux_kit.zip"
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-[#2C2F37] bg-[#1E2026] hover:border-[#FF8822] text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+            >
+              <FolderArchive className="w-4 h-4 text-[#9BA1AE]" />
+              <span>Linux Kit (.zip)</span>
             </a>
           </div>
         </div>
@@ -653,22 +771,32 @@ export default function App() {
             </h1>
             <ol className="space-y-4 text-sm text-[#D1D5DB] leading-relaxed list-decimal list-inside">
               <li>
-                Click <strong className="text-white">Launcher (.zip)</strong> in the top bar (or download the seven <code className="text-[#FF8822]">.py</code> files individually from the Fixed Files tab).
+                Click <strong className="text-white">Launcher (.zip)</strong> in the top bar (or download the eleven <code className="text-[#FF8822]">.py</code> files individually from the Fixed Files tab).
               </li>
               <li>
-                Extract and overwrite the seven matching files inside your LowCore Client project folder:
+                Extract and overwrite the eleven matching files inside your LowCore Client project folder:
                 <ul className="mt-2 ml-5 space-y-1 font-mono text-xs text-[#FF8822] list-disc">
                   <li>ui/main_window.py</li>
+                  <li>core/updater.py</li>
+                  <li>core/license.py</li>
+                  <li>core/optimization.py</li>
                   <li>core/game_launcher.py</li>
+                  <li>core/i18n.py</li>
+                  <li>core/version.py</li>
                   <li>core/avatar_service.py</li>
                   <li>core/instance_manager.py</li>
                   <li>core/theme_manager.py</li>
                   <li>core/discord_rpc.py</li>
-                  <li>core/i18n.py</li>
                 </ul>
               </li>
               <li>
-                Drop your built LowCore mod jars into your existing <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">bundled/</code> folder (either <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">lowcore-mc&lt;ver&gt;-2.0.0.jar</code> from GitHub Actions or <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">LowCore-1_21_11.jar</code>), keep all other files unchanged, and launch with <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">python main.py</code>.
+                <strong className="text-white">Optional (Cross-PC 1-Use Codes):</strong> To prevent friends on different PCs from reusing the same <code className="text-[#FF8822]">LCX-</code> code, create a free Firebase Firestore project, set <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">FIREBASE_PROJECT_ID</code> inside <code className="text-[#FF8822]">core/license.py</code>, and paste the 1-use Firestore rule (<code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">allow create: if !exists(...)</code>; no update/delete). Same-PC 1-use blocking works automatically offline too.
+              </li>
+              <li>
+                Drop your built LowCore mod jars into your existing <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">bundled/</code> folder (either <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">lowcore-mc&lt;ver&gt;-2.0.0.jar</code> from GitHub Actions or <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">LowCore-1_21_11.jar</code>), place your screenshot at <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">assets/rshift.png</code> for the first-launch What&apos;s New modal, keep all other files unchanged, and launch with <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">python main.py</code>.
+              </li>
+              <li>
+                <strong className="text-white">Linux Build Kit (optional):</strong> Download <code className="text-[#FF8822]">Linux Kit (.zip)</code> from the header and extract <code className="text-[#FF8822]">install.sh</code> + <code className="text-[#FF8822]">.github/workflows/build-linux.yml</code> into the root of your launcher repository so GitHub Actions builds <code className="text-[#FF8822]">LowCoreClient-Linux.zip</code> automatically on tag pushes.
               </li>
             </ol>
           </div>

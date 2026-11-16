@@ -16,6 +16,10 @@ import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
  * High-performance client optimization engine:
  * - Compact L1-cache-friendly 4096-entry FastMath sin/cos lookup table (~16 KB vs vanilla 256 KB)
@@ -24,6 +28,7 @@ import net.minecraft.util.math.Box;
  * - Particle spawn distance culling (pre-allocation) + 250ms rolling burst limiter
  * - Unfocused + idle main-menu FPS limiting
  * - Optional animated texture tick skipping
+ * - Multi-core background worker pool for async HD cape & cosmetic preparation
  * - Smart heap memory trimming with cooldown to avoid GC stutters
  * - Sodium load awareness
  */
@@ -42,8 +47,69 @@ public final class OptimizationEngine {
     }
 
     private static long lastGcAt;
+    private static final AtomicInteger WORKER_IDS = new AtomicInteger(1);
+    private static volatile ExecutorService workerPool;
+    private static volatile int workerPoolSize;
 
     private OptimizationEngine() {
+    }
+
+    public static boolean isMulticoreEnabled() {
+        if (!LauncherGuard.isAuthorized()) return false;
+        String prop = System.getProperty("lowcore.multicore");
+        if ("false".equalsIgnoreCase(prop)) return false;
+        Module multiCore = ModuleManager.get("multi_core");
+        return multiCore == null || multiCore.enabled;
+    }
+
+    public static boolean isMulticoreCosmeticsEnabled() {
+        if (!isMulticoreEnabled()) return false;
+        Module multiCore = ModuleManager.get("multi_core");
+        return multiCore == null || multiCore.bool("asyncCosmetics");
+    }
+
+    public static int workerThreads() {
+        if (!isMulticoreEnabled()) return 1;
+        int requested = 0;
+        Module multiCore = ModuleManager.get("multi_core");
+        if (multiCore != null) {
+            requested = (int) Math.round(multiCore.number("threads"));
+        }
+        if (requested <= 0) {
+            try {
+                requested = Integer.parseInt(System.getProperty("lowcore.threads", "0"));
+            } catch (NumberFormatException ignored) {
+                requested = 0;
+            }
+        }
+        if (requested > 0) {
+            return Math.max(1, Math.min(16, requested));
+        }
+        int cpus = Runtime.getRuntime().availableProcessors();
+        return Math.max(2, Math.min(16, cpus > 2 ? cpus - 1 : cpus));
+    }
+
+    public static void submitBackground(Runnable task) {
+        if (task == null) return;
+        int desired = workerThreads();
+        ExecutorService pool = ensureWorkerPool(desired);
+        pool.execute(task);
+    }
+
+    private static synchronized ExecutorService ensureWorkerPool(int desired) {
+        if (workerPool == null || workerPool.isShutdown() || workerPoolSize != desired) {
+            if (workerPool != null && !workerPool.isShutdown()) {
+                workerPool.shutdown();
+            }
+            workerPoolSize = desired;
+            workerPool = Executors.newFixedThreadPool(desired, r -> {
+                Thread t = new Thread(r, "LowCore-Worker-" + WORKER_IDS.getAndIncrement());
+                t.setDaemon(true);
+                t.setPriority(Math.max(Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 1));
+                return t;
+            });
+        }
+        return workerPool;
     }
 
     public static float fastSin(float rad) {
@@ -266,6 +332,11 @@ public final class OptimizationEngine {
         if (memOpt != null) {
             memOpt.setEnabled(true);
             memOpt.setting("threshold").setValue(82.0);
+        }
+        Module multiCore = ModuleManager.get("multi_core");
+        if (multiCore != null) {
+            multiCore.setEnabled(true);
+            multiCore.setting("asyncCosmetics").setValue(true);
         }
         ConfigManager.save();
     }

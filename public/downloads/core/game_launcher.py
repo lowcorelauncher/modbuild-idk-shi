@@ -217,7 +217,9 @@ class GameLauncher:
         jvm_args: list,
         instance_dir: str,
         java_bin: str = "java",
-        custom_res: dict = None
+        custom_res: dict = None,
+        multicore_enabled: bool = None,
+        cpu_cores: int = 0,
     ):
         clean_uuid = self.sanitize_uuid(account)
         access_token = account.get("access_token")
@@ -231,6 +233,23 @@ class GameLauncher:
             if not str(a).startswith("-Dlowcore.launch.")
         ]
         cleaned_jvm_args.extend(guard_jvm_props)
+
+        # Infer multicore/cores from JVM flags if caller didn't pass explicit arguments
+        if multicore_enabled is None:
+            multicore_enabled = True
+            for arg in cleaned_jvm_args:
+                s = str(arg)
+                if s == "-Dlowcore.multicore=false":
+                    multicore_enabled = False
+                    break
+        if not cpu_cores:
+            for arg in cleaned_jvm_args:
+                s = str(arg)
+                if s.startswith("-XX:ActiveProcessorCount="):
+                    try:
+                        cpu_cores = int(s.split("=", 1)[1])
+                    except ValueError:
+                        pass
 
         options = {
             "username": account.get("name", "Player"),
@@ -283,6 +302,19 @@ class GameLauncher:
             env=launch_env,
             creationflags=NO_WINDOW
         )
+
+        try:
+            from core.optimization import OptimizationEngine
+            aff_cores = OptimizationEngine.apply_process_core_affinity(
+                process.pid,
+                multicore_enabled=bool(multicore_enabled),
+                cpu_cores=int(cpu_cores or 0),
+            )
+            if self.log_callback and aff_cores:
+                mode_lbl = "MULTICORE" if multicore_enabled else "SINGLE-CORE"
+                self.log_callback(f"[OPT] OS CPU Core Affinity ({mode_lbl}): {aff_cores} core(s) active")
+        except Exception:
+            pass
 
         def stream_logs():
             for line in iter(process.stdout.readline, ''):
