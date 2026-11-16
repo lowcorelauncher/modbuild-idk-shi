@@ -357,41 +357,83 @@ public final class LocalTexture {
         return t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
     }
 
+    public static BufferedImage toArgb(BufferedImage src) {
+        if (src.getType() == BufferedImage.TYPE_INT_ARGB) return src;
+        BufferedImage copy = new BufferedImage(src.getWidth(), src.getHeight(), BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = copy.createGraphics();
+        g.drawImage(src, 0, 0, null);
+        g.dispose();
+        return copy;
+    }
+
     public static BufferedImage cover(BufferedImage src, int targetW, int targetH) {
+        double scale = Math.max((double) targetW / src.getWidth(), (double) targetH / src.getHeight());
+        int dw = Math.max(1, (int) Math.round(src.getWidth() * scale));
+        int dh = Math.max(1, (int) Math.round(src.getHeight() * scale));
+        BufferedImage scaled = resize(src, dw, dh);
         BufferedImage out = new BufferedImage(targetW, targetH, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = out.createGraphics();
-        prepare(g);
-        double scale = Math.max((double) targetW / src.getWidth(), (double) targetH / src.getHeight());
-        int dw = (int) Math.round(src.getWidth() * scale);
-        int dh = (int) Math.round(src.getHeight() * scale);
-        g.drawImage(src, (targetW - dw) / 2, (targetH - dh) / 2, dw, dh, null);
+        prepare(g, true);
+        g.drawImage(scaled, (targetW - dw) / 2, (targetH - dh) / 2, null);
         g.dispose();
         return out;
     }
 
     public static BufferedImage contain(BufferedImage src, int targetW, int targetH) {
-        BufferedImage out = new BufferedImage(targetW, targetH, BufferedImage.TYPE_INT_ARGB);
-        Graphics2D g = out.createGraphics();
-        prepare(g);
         double scale = Math.min((double) targetW / src.getWidth(), (double) targetH / src.getHeight());
         int dw = Math.max(1, (int) Math.round(src.getWidth() * scale));
         int dh = Math.max(1, (int) Math.round(src.getHeight() * scale));
-        g.drawImage(src, (targetW - dw) / 2, (targetH - dh) / 2, dw, dh, null);
+        BufferedImage scaled = resize(src, dw, dh);
+        BufferedImage out = new BufferedImage(targetW, targetH, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = out.createGraphics();
+        prepare(g, true);
+        g.drawImage(scaled, (targetW - dw) / 2, (targetH - dh) / 2, null);
         g.dispose();
         return out;
     }
 
     public static BufferedImage resize(BufferedImage src, int targetW, int targetH) {
-        BufferedImage out = new BufferedImage(targetW, targetH, BufferedImage.TYPE_INT_ARGB);
+        int w = Math.max(1, targetW);
+        int h = Math.max(1, targetH);
+        if (src.getWidth() == w && src.getHeight() == h) {
+            return toArgb(src);
+        }
+
+        BufferedImage current = src;
+        int curW = src.getWidth();
+        int curH = src.getHeight();
+
+        // Progressive 2x halving prevents jagged aliasing when shrinking high-res photos/art
+        while (curW / 2 > w || curH / 2 > h) {
+            int nextW = Math.max(w, curW / 2);
+            int nextH = Math.max(h, curH / 2);
+            if (nextW == curW && nextH == curH) break;
+            BufferedImage step = new BufferedImage(nextW, nextH, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = step.createGraphics();
+            prepare(g, false);
+            g.drawImage(current, 0, 0, nextW, nextH, null);
+            g.dispose();
+            current = step;
+            curW = nextW;
+            curH = nextH;
+        }
+
+        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = out.createGraphics();
-        prepare(g);
-        g.drawImage(src, 0, 0, targetW, targetH, null);
+        prepare(g, true);
+        g.drawImage(current, 0, 0, w, h, null);
         g.dispose();
         return out;
     }
 
-    private static void prepare(Graphics2D g) {
-        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+    private static void prepare(Graphics2D g, boolean bicubic) {
+        g.setRenderingHint(
+                RenderingHints.KEY_INTERPOLATION,
+                bicubic ? RenderingHints.VALUE_INTERPOLATION_BICUBIC : RenderingHints.VALUE_INTERPOLATION_BILINEAR
+        );
         g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_ALPHA_INTERPOLATION, RenderingHints.VALUE_ALPHA_INTERPOLATION_QUALITY);
+        g.setRenderingHint(RenderingHints.KEY_COLOR_RENDERING, RenderingHints.VALUE_COLOR_RENDER_QUALITY);
     }
 }

@@ -1,6 +1,6 @@
 package dev.lowcore.core;
 
-import com.mojang.blaze3d.platform.InputConstants;
+import dev.lowcore.client.VersionInputBridge;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
@@ -220,7 +220,7 @@ public final class Module {
     public String keyName() {
         if (key < 0) return "NONE";
         try {
-            return InputConstants.Type.KEYSYM.getOrCreate(key).getDisplayName().getString().toUpperCase();
+            return VersionInputBridge.keyboardType().getOrCreate(key).getDisplayName().getString().toUpperCase();
         } catch (Throwable ignored) {
             return "KEY " + key;
         }

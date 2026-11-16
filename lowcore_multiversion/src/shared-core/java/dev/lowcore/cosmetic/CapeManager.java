@@ -20,7 +20,7 @@ public final class CapeManager {
                 "capes",
                 "Cape",
                 "No image",
-                "Select a valid PNG or GIF image",
+                "Select a valid PNG, JPG, or GIF image",
                 "cape",
                 (w, h) -> w > 0 && h > 0
         );
@@ -130,28 +130,44 @@ public final class CapeManager {
     }
 
     private static BufferedImage toCapeTexture(BufferedImage src) {
-        // If already standard 2:1 cape sheet aspect ratio (64x32, 128x64, etc.)
+        int scaleUnit = animated() ? (frameCount() > 12 ? 16 : 24) : 32;
+        int maxSheetW = CAPE_W * scaleUnit;
+
+        // Preserve native resolution on standard 2:1 cape sheets (64x32, 512x256, 1024x512, 2048x1024, etc.)
         if (src.getWidth() == src.getHeight() * 2 && src.getWidth() >= 64) {
-            int w = 128;
-            int h = 64;
-            return LocalTexture.resize(src, w, h);
+            if (src.getWidth() <= maxSheetW) {
+                return LocalTexture.toArgb(src);
+            }
+            return LocalTexture.resize(src, maxSheetW, maxSheetW / 2);
         }
-        // Fit arbitrary art cleanly onto the 10x16 cape front + back UVs of a 128x64 cape sheet
-        int sheetW = 128;
-        int sheetH = 64;
+
+        // Fit arbitrary images at crisp HD resolution onto the 10:16 cape UVs (e.g. 320x512 inside 2048x1024)
+        int sheetW = CAPE_W * scaleUnit;
+        int sheetH = CAPE_H * scaleUnit;
+        int panelW = 10 * scaleUnit;
+        int panelH = 16 * scaleUnit;
+
         BufferedImage sheet = new BufferedImage(sheetW, sheetH, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = sheet.createGraphics();
         g.setColor(new Color(0x16, 0x18, 0x20, 0xFF));
         g.fillRect(0, 0, sheetW, sheetH);
 
-        // Front panel on 2x sheet is x=2..22, y=2..34 (20x32); back is x=24..44, y=2..34
         BufferedImage fitted = switch (fitMode()) {
-            case 1 -> LocalTexture.cover(src, 20, 32);
-            case 2 -> LocalTexture.resize(src, 20, 32);
-            default -> LocalTexture.contain(src, 20, 32);
+            case 1 -> LocalTexture.cover(src, panelW, panelH);
+            case 2 -> LocalTexture.resize(src, panelW, panelH);
+            default -> LocalTexture.contain(src, panelW, panelH);
         };
-        g.drawImage(fitted, 2, 2, null);
-        g.drawImage(fitted, 24, 2, null);
+
+        // Front panel (s, s) and inner back panel (12s, s)
+        g.drawImage(fitted, scaleUnit, scaleUnit, null);
+        g.drawImage(fitted, 12 * scaleUnit, scaleUnit, null);
+
+        // Extend 1px outer border strips onto left/right/top/bottom 3D cape edges
+        g.drawImage(fitted, 0, scaleUnit, scaleUnit, scaleUnit + panelH, 0, 0, 1, panelH, null);
+        g.drawImage(fitted, 11 * scaleUnit, scaleUnit, 12 * scaleUnit, scaleUnit + panelH, panelW - 1, 0, panelW, panelH, null);
+        g.drawImage(fitted, scaleUnit, 0, scaleUnit + panelW, scaleUnit, 0, 0, panelW, 1, null);
+        g.drawImage(fitted, 11 * scaleUnit, 0, 11 * scaleUnit + panelW, scaleUnit, 0, panelH - 1, panelW, panelH, null);
+
         g.dispose();
         return sheet;
     }

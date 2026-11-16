@@ -1,5 +1,6 @@
 package dev.lowcore.core;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import dev.lowcore.client.VersionScreenBridge;
 import dev.lowcore.gui.GuiUtil;
 import net.minecraft.client.Minecraft;
@@ -17,7 +18,6 @@ import net.minecraft.world.scores.DisplaySlot;
 import net.minecraft.world.scores.Objective;
 import net.minecraft.world.scores.PlayerScoreEntry;
 import net.minecraft.world.scores.Scoreboard;
-import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -112,7 +112,7 @@ public final class Modules {
 
         Module zoom = make("zoom", "Zoom",
                 "Hold to zoom with smooth interpolation and scroll wheel fine-tuning.",
-                Category.VISUALS, false).key(GLFW.GLFW_KEY_V);
+                Category.VISUALS, false).key(InputConstants.KEY_V);
         zoom.momentary = true;
         zoom.add(Setting.number("level", "Zoom level", 4.0, 1.5, 16.0, 0.5)
                 .describe("Target zoom multiplier. Scroll while zooming to adjust live."));

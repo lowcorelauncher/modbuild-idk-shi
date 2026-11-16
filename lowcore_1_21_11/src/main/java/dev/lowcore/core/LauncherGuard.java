@@ -48,7 +48,14 @@ public final class LauncherGuard {
     public static void verifyOrThrow() {
         if (isAuthorized()) return;
 
-        if (FabricLoader.getInstance().isDevelopmentEnvironment() || verifyEnvHandshake()) {
+        if (FabricLoader.getInstance().isDevelopmentEnvironment()) {
+            gateState = SEAL_EXPECT ^ SEAL_MASK;
+            gateEpoch = EPOCH_EXPECT;
+            return;
+        }
+
+        String failure = verifyLaunchHandshake();
+        if (failure == null) {
             gateState = SEAL_EXPECT ^ SEAL_MASK;
             gateEpoch = EPOCH_EXPECT;
             return;
@@ -56,23 +63,37 @@ public final class LauncherGuard {
 
         gateState = 0L;
         gateEpoch = -1;
+        System.err.println("[LowCore/LauncherGuard] Launch verification failed (" + failure
+                + "). Make sure you launch with the latest LowCore Client (updated core/game_launcher.py).");
         throw new IllegalStateException(
-                "LowCore Mod can only run when launched through LowCore Client."
+                "LowCore Mod can only run when launched through LowCore Client (" + failure + ")."
         );
     }
 
-    private static boolean verifyEnvHandshake() {
-        try {
-            String tsStr = System.getenv("LOWCORE_LAUNCH_TS");
-            String nonce = System.getenv("LOWCORE_LAUNCH_NONCE");
-            String sigHex = System.getenv("LOWCORE_LAUNCH_SIG");
-            if (tsStr == null || nonce == null || sigHex == null) return false;
-            if (nonce.length() < 16 || nonce.length() > 64 || sigHex.length() != 64) return false;
+    private static String readParam(String envKey, String propKey) {
+        String val = System.getenv(envKey);
+        if (val == null || val.isBlank()) {
+            val = System.getProperty(propKey);
+        }
+        return (val == null || val.isBlank()) ? null : val.trim();
+    }
 
-            long ts = Long.parseLong(tsStr.trim());
+    private static String verifyLaunchHandshake() {
+        try {
+            String tsStr = readParam("LOWCORE_LAUNCH_TS", "lowcore.launch.ts");
+            String nonce = readParam("LOWCORE_LAUNCH_NONCE", "lowcore.launch.nonce");
+            String sigHex = readParam("LOWCORE_LAUNCH_SIG", "lowcore.launch.sig");
+            if (tsStr == null || nonce == null || sigHex == null) {
+                return "missing launch token";
+            }
+            if (nonce.length() < 16 || nonce.length() > 64 || sigHex.length() != 64) {
+                return "malformed launch token";
+            }
+
+            long ts = Long.parseLong(tsStr);
             long now = System.currentTimeMillis() / 1000L;
-            if (now - ts > 600L || ts - now > 120L) {
-                return false;
+            if (now - ts > 600L || ts - now > 300L) {
+                return "expired launch token";
             }
 
             byte[] key = new byte[A.length];
@@ -82,11 +103,14 @@ public final class LauncherGuard {
 
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(key, "HmacSHA256"));
-            byte[] expected = mac.doFinal((tsStr.trim() + ":" + nonce.trim()).getBytes(StandardCharsets.UTF_8));
-            byte[] provided = hexToBytes(sigHex.trim());
-            return provided != null && MessageDigest.isEqual(expected, provided);
-        } catch (Throwable ignored) {
-            return false;
+            byte[] expected = mac.doFinal((tsStr + ":" + nonce).getBytes(StandardCharsets.UTF_8));
+            byte[] provided = hexToBytes(sigHex);
+            if (provided != null && MessageDigest.isEqual(expected, provided)) {
+                return null;
+            }
+            return "signature mismatch";
+        } catch (Throwable t) {
+            return "verification error: " + t.getClass().getSimpleName();
         }
     }
 

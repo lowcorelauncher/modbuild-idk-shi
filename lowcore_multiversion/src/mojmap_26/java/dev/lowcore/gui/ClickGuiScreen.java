@@ -1,5 +1,6 @@
 package dev.lowcore.gui;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import dev.lowcore.client.VersionTextureBackend;
 import dev.lowcore.core.Category;
 import dev.lowcore.core.ConfigManager;
@@ -15,7 +16,6 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
-import org.lwjgl.glfw.GLFW;
 
 import java.awt.image.BufferedImage;
 import java.io.File;
@@ -1241,41 +1241,41 @@ public class ClickGuiScreen extends LowCoreScreen {
     @Override
     protected boolean onKeyPressed(int keyCode, int scanCode, int modifiers) {
         if (bindingModule != null) {
-            bindingModule.key = keyCode == GLFW.GLFW_KEY_ESCAPE ? -1 : keyCode;
+            bindingModule.key = keyCode == InputConstants.KEY_ESCAPE ? -1 : keyCode;
             bindingModule = null;
             ConfigManager.save();
             return true;
         }
         if (bindingMacroIdx >= 0 && bindingMacroIdx < ConfigManager.macros.size()) {
-            ConfigManager.macros.get(bindingMacroIdx).key = keyCode == GLFW.GLFW_KEY_ESCAPE ? -1 : keyCode;
+            ConfigManager.macros.get(bindingMacroIdx).key = keyCode == InputConstants.KEY_ESCAPE ? -1 : keyCode;
             bindingMacroIdx = -1;
             ConfigManager.save();
             return true;
         }
 
         if (pickerHexFocused && pickerSetting != null) {
-            if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            if (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_ESCAPE) {
                 applyHexInput(pickerX, pickerY);
                 pickerHexFocused = false;
                 return true;
             }
-            if (keyCode == GLFW.GLFW_KEY_BACKSPACE && !pickerHex.isEmpty()) {
+            if (keyCode == InputConstants.KEY_BACKSPACE && !pickerHex.isEmpty()) {
                 pickerHex = pickerHex.substring(0, pickerHex.length() - 1);
                 return true;
             }
         }
 
         if (editingTextSetting != null) {
-            if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            if (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_ESCAPE) {
                 editingTextSetting = null;
                 return true;
             }
-            if (keyCode == GLFW.GLFW_KEY_BACKSPACE) {
+            if (keyCode == InputConstants.KEY_BACKSPACE) {
                 String cur = editingTextSetting.getText();
                 if (!cur.isEmpty()) editingTextSetting.setValue(cur.substring(0, cur.length() - 1));
                 return true;
             }
-            if (keyCode == GLFW.GLFW_KEY_V && GuiUtil.controlDown()) {
+            if (keyCode == InputConstants.KEY_V && GuiUtil.controlDown()) {
                 var kb = Minecraft.getInstance().keyboardHandler;
                 String clip = kb != null ? kb.getClipboard() : null;
                 if (clip != null) editingTextSetting.setValue(editingTextSetting.getText() + clip);
@@ -1286,17 +1286,17 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         if (editingMacroIdx >= 0 && editingMacroIdx < ConfigManager.macros.size()) {
             ConfigManager.Macro mac = ConfigManager.macros.get(editingMacroIdx);
-            if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            if (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_ESCAPE) {
                 editingMacroIdx = -1;
                 ConfigManager.save();
                 return true;
             }
-            if (keyCode == GLFW.GLFW_KEY_BACKSPACE && !mac.text.isEmpty()) {
+            if (keyCode == InputConstants.KEY_BACKSPACE && !mac.text.isEmpty()) {
                 mac.text = mac.text.substring(0, mac.text.length() - 1);
                 ConfigManager.save();
                 return true;
             }
-            if (keyCode == GLFW.GLFW_KEY_V && GuiUtil.controlDown()) {
+            if (keyCode == InputConstants.KEY_V && GuiUtil.controlDown()) {
                 var kb = Minecraft.getInstance().keyboardHandler;
                 String clip = kb != null ? kb.getClipboard() : null;
                 if (clip != null) {
@@ -1309,11 +1309,11 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
 
         if (searchFocused) {
-            if (keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_ENTER) {
+            if (keyCode == InputConstants.KEY_ESCAPE || keyCode == InputConstants.KEY_RETURN) {
                 searchFocused = false;
                 return true;
             }
-            if (keyCode == GLFW.GLFW_KEY_BACKSPACE && !searchQuery.isEmpty()) {
+            if (keyCode == InputConstants.KEY_BACKSPACE && !searchQuery.isEmpty()) {
                 searchQuery = searchQuery.substring(0, searchQuery.length() - 1);
                 gridScroll = 0;
                 return true;
@@ -1321,7 +1321,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             return true;
         }
 
-        if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+        if (keyCode == InputConstants.KEY_ESCAPE) {
             if (pickerSetting != null) {
                 pickerSetting = null;
                 return true;

@@ -169,8 +169,8 @@ _GUARD_A = b'\xd0\t\xc3\x1a\x81W\x80\xbf\xf5\xeai\xc3"\x15\\\xa1\x8b\xc7\'\x84\x
 _GUARD_B = b'\xd5-nq\x0e>\x89\x16/\xa8v,\xfd\xec_\xe1YK \x87\xdd\xba\xd5\xa3\x92\x008\xba\xbb\x86JZ'
 
 
-def _build_launch_env() -> dict:
-    """Attach a short-lived HMAC launch token so the bundled LowCore mod verifies this process came from LowCore Client."""
+def _build_launch_handshake() -> tuple:
+    """Create a short-lived HMAC launch token passed via both env vars and JVM properties."""
     env = os.environ.copy()
     key = bytes(a ^ b for a, b in zip(_GUARD_A, _GUARD_B))
     ts = str(int(time.time()))
@@ -179,7 +179,17 @@ def _build_launch_env() -> dict:
     env["LOWCORE_LAUNCH_TS"] = ts
     env["LOWCORE_LAUNCH_NONCE"] = nonce
     env["LOWCORE_LAUNCH_SIG"] = sig
-    return env
+    jvm_props = [
+        f"-Dlowcore.launch.ts={ts}",
+        f"-Dlowcore.launch.nonce={nonce}",
+        f"-Dlowcore.launch.sig={sig}",
+    ]
+    return env, jvm_props
+
+
+def _build_launch_env() -> dict:
+    """Backward-compatible wrapper returning only the signed process environment."""
+    return _build_launch_handshake()[0]
 
 
 class GameLauncher:
@@ -215,12 +225,19 @@ class GameLauncher:
         if account.get("type") == "offline" or not access_token:
             access_token = "0"
 
+        launch_env, guard_jvm_props = _build_launch_handshake()
+        cleaned_jvm_args = [
+            a for a in (jvm_args or [])
+            if not str(a).startswith("-Dlowcore.launch.")
+        ]
+        cleaned_jvm_args.extend(guard_jvm_props)
+
         options = {
             "username": account.get("name", "Player"),
             "uuid": clean_uuid,
             "token": access_token,
             "gameDirectory": instance_dir,
-            "jvmArguments": jvm_args
+            "jvmArguments": cleaned_jvm_args
         }
 
         # Window size from Settings (main_window passes {"width": .., "height": ..})
@@ -250,6 +267,7 @@ class GameLauncher:
             self.log_callback(f"[CLIENT] Instance Isolated Dir: {instance_dir}")
             self.log_callback(f"[CLIENT] Shared Assets/Libs Dir: {self.base_dir}")
             self.log_callback(f"[CLIENT] Normalized Player UUID: {clean_uuid}")
+            self.log_callback("[CLIENT] Attached LowCore launch verification token (env + JVM props)")
             self.log_callback(f"[CLIENT] Starting process with {len(cmd)} arguments...")
 
         process = subprocess.Popen(
@@ -262,7 +280,7 @@ class GameLauncher:
             errors="replace",
             bufsize=1,
             cwd=instance_dir,
-            env=_build_launch_env(),
+            env=launch_env,
             creationflags=NO_WINDOW
         )
 

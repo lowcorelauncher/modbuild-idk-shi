@@ -2,6 +2,7 @@ package dev.lowcore.gui;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.lowcore.BrandLogo;
+import dev.lowcore.client.VersionInputBridge;
 import dev.lowcore.client.VersionTextureBackend;
 import dev.lowcore.core.ConfigManager;
 import dev.lowcore.core.Module;
@@ -16,7 +17,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.FontDescription;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
-import org.lwjgl.glfw.GLFW;
 
 import java.awt.image.BufferedImage;
 import java.util.HashMap;
@@ -255,17 +255,15 @@ public final class GuiUtil {
     }
 
     public static boolean isKeyDown(int key) {
-        if (key < 0) return false;
-        long handle = Minecraft.getInstance().getWindow().handle();
-        return GLFW.glfwGetKey(handle, key) == GLFW.GLFW_PRESS;
+        return VersionInputBridge.isKeyDown(Minecraft.getInstance(), key);
     }
 
     public static boolean shiftDown() {
-        return isKeyDown(GLFW.GLFW_KEY_LEFT_SHIFT) || isKeyDown(GLFW.GLFW_KEY_RIGHT_SHIFT);
+        return isKeyDown(InputConstants.KEY_LSHIFT) || isKeyDown(InputConstants.KEY_RSHIFT);
     }
 
     public static boolean controlDown() {
-        return isKeyDown(GLFW.GLFW_KEY_LEFT_CONTROL) || isKeyDown(GLFW.GLFW_KEY_RIGHT_CONTROL);
+        return isKeyDown(InputConstants.KEY_LCONTROL) || isKeyDown(InputConstants.KEY_RCONTROL);
     }
 
     public static String trim(String s, int maxW) {
@@ -319,7 +317,7 @@ public final class GuiUtil {
     public static String keyName(int key) {
         if (key < 0) return "NONE";
         try {
-            return InputConstants.Type.KEYSYM.getOrCreate(key).getDisplayName().getString().toUpperCase();
+            return VersionInputBridge.keyboardType().getOrCreate(key).getDisplayName().getString().toUpperCase();
         } catch (Throwable ignored) {
             return "KEY " + key;
         }
