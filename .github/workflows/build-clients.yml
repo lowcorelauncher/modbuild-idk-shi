@@ -34,11 +34,18 @@ jobs:
         run: |
           if [ -f "launcher/main.py" ]; then
             LAUNCHER_DIR="launcher"
+          elif [ -f "lowcorelauncher_LINUX/main.py" ]; then
+            LAUNCHER_DIR="lowcorelauncher_LINUX"
           elif [ -f "main.py" ]; then
             LAUNCHER_DIR="."
           else
-            echo "::error::Missing main.py! Copy main.py, requirements.txt, assets/, bundled/, and the remaining core/*.py files from D:\\lowcorelauncher into ./launcher/ (or repo root), then push via GitHub Sync."
-            exit 1
+            FOUND_MAIN="$(find . -maxdepth 2 -name main.py -not -path '*/.*' | head -n 1)"
+            if [ -n "$FOUND_MAIN" ]; then
+              LAUNCHER_DIR="$(dirname "$FOUND_MAIN" | sed 's|^\./||')"
+            else
+              echo "::error::Missing main.py! Copy main.py, requirements.txt, assets/, bundled/, and core/ into ./launcher/ or ./lowcorelauncher_LINUX/."
+              exit 1
+            fi
           fi
 
           echo "dir=$LAUNCHER_DIR" >> "$GITHUB_OUTPUT"
@@ -131,11 +138,18 @@ jobs:
         run: |
           if (Test-Path "launcher/main.py") {
             $dir = "launcher"
+          } elseif (Test-Path "lowcorelauncher_LINUX/main.py") {
+            $dir = "lowcorelauncher_LINUX"
           } elseif (Test-Path "main.py") {
             $dir = "."
           } else {
-            Write-Error "Missing main.py! Copy main.py, requirements.txt, assets/, bundled/, and the remaining core/*.py files from D:\lowcorelauncher into ./launcher/ (or repo root), then push via GitHub Sync."
-            exit 1
+            $found = Get-ChildItem -Path . -Filter "main.py" -Depth 1 -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) {
+              $dir = Split-Path -Parent $found.FullName | Resolve-Path -Relative
+            } else {
+              Write-Error "Missing main.py! Copy main.py, requirements.txt, assets/, bundled/, and core/ into ./launcher/ or ./lowcorelauncher_LINUX/."
+              exit 1
+            }
           }
           "dir=$dir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 

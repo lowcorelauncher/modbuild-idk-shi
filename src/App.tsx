@@ -138,7 +138,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'linux/build-linux.yml',
     filename: 'build-linux.yml',
     downloadUrl: '/downloads/linux/build-linux.yml',
-    bytes: 4645,
+    bytes: 4931,
     summary:
       'GitHub Actions workflow (.github/workflows/build-linux.yml) that compiles the standalone PyQt6 Linux binary via Nuitka on ubuntu-latest, packs LowCoreClient-Linux.zip with install.sh, and auto-attaches it to tag releases.',
   },
