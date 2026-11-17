@@ -29,13 +29,47 @@ public final class LauncherGuard {
     private static final long SEAL_MASK = 0x19B42E71C308A54FL;
     private static final int EPOCH_EXPECT = 0x5F3A9C12 ^ 0x4A29E1C7;
 
+    private static final long PREM_EXPECT = 0x7E4B2D91C6038A51L;
+    private static final long PREM_MASK = 0x3A81E5F092476D1BL;
+    private static final int PREM_EPOCH_EXPECT = 0x7E4B2D91 ^ 0x519A3C24;
+
     private static volatile long gateState = 0x2849103A5C7E9012L;
     private static volatile int gateEpoch = 0;
+    private static volatile long premState = 0x1122334455667788L;
+    private static volatile int premEpoch = 0;
+    private static volatile String signedUser = "";
 
     private LauncherGuard() {}
 
     public static boolean isAuthorized() {
         return (gateState ^ SEAL_MASK) == SEAL_EXPECT && gateEpoch == EPOCH_EXPECT;
+    }
+
+    public static boolean isPremium() {
+        return isAuthorized()
+                && (premState ^ PREM_MASK) == PREM_EXPECT
+                && premEpoch == PREM_EPOCH_EXPECT;
+    }
+
+    public static boolean checkPremiumGate(int salt) {
+        if (!isAuthorized()) {
+            verifyOrThrow();
+        }
+        if (!isPremium()) return false;
+        return ((int) ((premState ^ PREM_MASK) >>> (salt & 15)) ^ salt) == ((int) (PREM_EXPECT >>> (salt & 15)) ^ salt);
+    }
+
+    public static String signedUsername() {
+        return signedUser == null ? "" : signedUser;
+    }
+
+    public static boolean isPremiumForPlayer(String playerName) {
+        if (!isPremium()) return false;
+        String su = signedUser;
+        if (su == null || su.isBlank() || playerName == null || playerName.isBlank()) {
+            return true;
+        }
+        return su.equalsIgnoreCase(playerName.trim());
     }
 
     public static boolean checkGate(int salt) {
@@ -51,6 +85,17 @@ public final class LauncherGuard {
         if (FabricLoader.getInstance().isDevelopmentEnvironment()) {
             gateState = SEAL_EXPECT ^ SEAL_MASK;
             gateEpoch = EPOCH_EXPECT;
+            String devTier = readParam("LOWCORE_LAUNCH_TIER", "lowcore.launch.tier");
+            String devUser = readParam("LOWCORE_LAUNCH_USER", "lowcore.launch.user");
+            if ("1".equals(devTier)) {
+                premState = PREM_EXPECT ^ PREM_MASK;
+                premEpoch = PREM_EPOCH_EXPECT;
+                signedUser = devUser != null ? devUser : "";
+            } else {
+                premState = 0L;
+                premEpoch = 0;
+                signedUser = "";
+            }
             return;
         }
 
@@ -63,6 +108,9 @@ public final class LauncherGuard {
 
         gateState = 0L;
         gateEpoch = -1;
+        premState = 0L;
+        premEpoch = 0;
+        signedUser = "";
         System.err.println("[LowCore/LauncherGuard] Launch verification failed (" + failure
                 + "). Make sure you launch with the latest LowCore Client (updated core/game_launcher.py).");
         throw new IllegalStateException(
@@ -83,6 +131,9 @@ public final class LauncherGuard {
             String tsStr = readParam("LOWCORE_LAUNCH_TS", "lowcore.launch.ts");
             String nonce = readParam("LOWCORE_LAUNCH_NONCE", "lowcore.launch.nonce");
             String sigHex = readParam("LOWCORE_LAUNCH_SIG", "lowcore.launch.sig");
+            String tierStr = readParam("LOWCORE_LAUNCH_TIER", "lowcore.launch.tier");
+            String userStr = readParam("LOWCORE_LAUNCH_USER", "lowcore.launch.user");
+
             if (tsStr == null || nonce == null || sigHex == null) {
                 return "missing launch token";
             }
@@ -103,9 +154,33 @@ public final class LauncherGuard {
 
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(key, "HmacSHA256"));
-            byte[] expected = mac.doFinal((tsStr + ":" + nonce).getBytes(StandardCharsets.UTF_8));
             byte[] provided = hexToBytes(sigHex);
-            if (provided != null && MessageDigest.isEqual(expected, provided)) {
+            if (provided == null) {
+                return "malformed launch signature";
+            }
+
+            if (tierStr != null && userStr != null) {
+                if ((!"0".equals(tierStr) && !"1".equals(tierStr)) || userStr.length() > 64) {
+                    return "malformed tier claim";
+                }
+                String payload = tsStr + ":" + nonce + ":" + tierStr + ":" + userStr;
+                byte[] expected = mac.doFinal(payload.getBytes(StandardCharsets.UTF_8));
+                if (MessageDigest.isEqual(expected, provided)) {
+                    boolean wantPrem = "1".equals(tierStr);
+                    premState = wantPrem ? (PREM_EXPECT ^ PREM_MASK) : 0L;
+                    premEpoch = wantPrem ? PREM_EPOCH_EXPECT : 0;
+                    signedUser = userStr;
+                    return null;
+                }
+                return "signature mismatch";
+            }
+
+            // Legacy 2-part launch token fallback (Free tier only)
+            byte[] expected = mac.doFinal((tsStr + ":" + nonce).getBytes(StandardCharsets.UTF_8));
+            if (MessageDigest.isEqual(expected, provided)) {
+                premState = 0L;
+                premEpoch = 0;
+                signedUser = "";
                 return null;
             }
             return "signature mismatch";

@@ -14,7 +14,38 @@ class OptimizationEngine:
             vm = psutil.virtual_memory()
             return vm.total // (1024 * 1024), vm.available // (1024 * 1024)
         except Exception:
-            return None, None
+            pass
+        if sys.platform == "win32":
+            try:
+                class _MEMSTAT(ctypes.Structure):
+                    _fields_ = [
+                        ("dwLength", ctypes.c_uint32),
+                        ("dwMemoryLoad", ctypes.c_uint32),
+                        ("ullTotalPhys", ctypes.c_uint64),
+                        ("ullAvailPhys", ctypes.c_uint64),
+                        ("ullTotalPageFile", ctypes.c_uint64),
+                        ("ullAvailPageFile", ctypes.c_uint64),
+                        ("ullTotalVirtual", ctypes.c_uint64),
+                        ("ullAvailVirtual", ctypes.c_uint64),
+                        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+                    ]
+
+                st = _MEMSTAT()
+                st.dwLength = ctypes.sizeof(_MEMSTAT)
+                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                    return int(st.ullTotalPhys // (1024 * 1024)), int(st.ullAvailPhys // (1024 * 1024))
+            except Exception:
+                pass
+        elif hasattr(os, "sysconf"):
+            try:
+                pages = os.sysconf("SC_PHYS_PAGES")
+                page_size = os.sysconf("SC_PAGE_SIZE")
+                if pages > 0 and page_size > 0:
+                    total_mb = int((pages * page_size) // (1024 * 1024))
+                    return total_mb, total_mb // 2
+            except Exception:
+                pass
+        return None, None
 
     @staticmethod
     def detect_cpu_count() -> int:
@@ -65,6 +96,41 @@ class OptimizationEngine:
         if requested > 0:
             return max(2, min(total_cores, requested))
         return max(2, active_cores) if total_cores > 1 else 1
+
+    @staticmethod
+    def recommend_hardware_profile() -> dict:
+        """Analyze system RAM and CPU topology to recommend optimal LowCore allocation & multicore settings."""
+        total_mb, _ = OptimizationEngine._memory_info()
+        if not total_mb or total_mb < 1024:
+            total_mb = 8192
+        logical_cores = OptimizationEngine.detect_cpu_count()
+        physical_cores = OptimizationEngine.detect_physical_cores()
+
+        if total_mb >= 28000:
+            rec_ram = 12288
+        elif total_mb >= 16000:
+            rec_ram = 8192
+        elif total_mb >= 12000:
+            rec_ram = 6144
+        elif total_mb >= 7800:
+            rec_ram = 4096
+        elif total_mb >= 5800:
+            rec_ram = 3072
+        else:
+            rec_ram = 2048
+
+        multicore_on = logical_cores >= 4
+        rec_cores = OptimizationEngine.resolve_core_count(multicore_on, 0)
+        rec_threads = OptimizationEngine.resolve_thread_count(multicore_on, 0, 0)
+        return {
+            "total_ram_mb": int(total_mb),
+            "physical_cores": int(physical_cores),
+            "logical_cores": int(logical_cores),
+            "recommended_ram_mb": int(rec_ram),
+            "recommended_cores": int(rec_cores),
+            "recommended_threads": int(rec_threads),
+            "multicore_enabled": bool(multicore_on),
+        }
 
     @staticmethod
     def build_high_tier_jvm_args(

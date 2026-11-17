@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -84,6 +85,7 @@ public final class ConfigManager {
     public static final List<Waypoint> waypoints = new ArrayList<>();
 
     private static String themeId = "dark";
+    private static boolean chroma = false;
     private static boolean customFont = true;
     private static float menuScale = 0.0f;
     private static String capePath = "";
@@ -106,7 +108,19 @@ public final class ConfigManager {
     }
 
     public static void setThemeId(String id) {
-        themeId = Theme.byId(id).id;
+        Theme resolved = Theme.byId(id);
+        if (resolved.premium && !LauncherGuard.isPremium()) return;
+        themeId = resolved.id;
+        save();
+    }
+
+    public static boolean isChroma() {
+        return chroma && LauncherGuard.isPremium();
+    }
+
+    public static void setChroma(boolean enabled) {
+        if (enabled && !LauncherGuard.isPremium()) return;
+        chroma = enabled;
         save();
     }
 
@@ -155,7 +169,11 @@ public final class ConfigManager {
             JsonObject root = JsonParser.parseString(raw).getAsJsonObject();
 
             if (root.has("theme") && root.get("theme").isJsonPrimitive()) {
-                themeId = Theme.byId(root.get("theme").getAsString()).id;
+                Theme t = Theme.byId(root.get("theme").getAsString());
+                themeId = (t.premium && !LauncherGuard.isPremium()) ? "dark" : t.id;
+            }
+            if (root.has("chroma") && root.get("chroma").isJsonPrimitive()) {
+                chroma = LauncherGuard.isPremium() && root.get("chroma").getAsBoolean();
             }
             if (root.has("customFont") && root.get("customFont").isJsonPrimitive()) {
                 customFont = root.get("customFont").getAsBoolean();
@@ -174,7 +192,10 @@ public final class ConfigManager {
                 for (Module m : ModuleManager.modules()) {
                     if (!mods.has(m.id) || !mods.get(m.id).isJsonObject()) continue;
                     JsonObject mo = mods.getAsJsonObject(m.id);
-                    if (mo.has("enabled")) m.setEnabled(mo.get("enabled").getAsBoolean());
+                    if (mo.has("enabled")) {
+                        boolean want = mo.get("enabled").getAsBoolean();
+                        m.setEnabled(want && (!m.premium || LauncherGuard.isPremium()));
+                    }
                     if (mo.has("favorite")) m.favorite = mo.get("favorite").getAsBoolean();
                     if (mo.has("key")) m.key = mo.get("key").getAsInt();
                     if (mo.has("hudPanel")) m.hudPanel = mo.get("hudPanel").getAsBoolean();
@@ -268,6 +289,7 @@ public final class ConfigManager {
             Files.createDirectories(CONFIG_DIR);
             JsonObject root = new JsonObject();
             root.addProperty("theme", themeId);
+            root.addProperty("chroma", chroma);
             root.addProperty("customFont", customFont);
             root.addProperty("menuScale", menuScale);
 
@@ -342,6 +364,98 @@ public final class ConfigManager {
                 if (Files.exists(tmp)) Files.move(tmp, CONFIG_FILE, StandardCopyOption.REPLACE_EXISTING);
             } catch (IOException ignored2) {
             }
+        }
+    }
+
+    public static String exportProfileCode() {
+        if (!LauncherGuard.isPremium()) return "";
+        try {
+            JsonObject root = new JsonObject();
+            root.addProperty("theme", themeId);
+            root.addProperty("chroma", chroma);
+            root.addProperty("customFont", customFont);
+            root.addProperty("menuScale", menuScale);
+            JsonObject mods = new JsonObject();
+            for (Module m : ModuleManager.modules()) {
+                JsonObject mo = new JsonObject();
+                mo.addProperty("enabled", m.enabled);
+                mo.addProperty("favorite", m.favorite);
+                mo.addProperty("hudPanel", m.hudPanel);
+                mo.addProperty("anchor", m.anchor.name());
+                mo.addProperty("offsetX", m.offsetX);
+                mo.addProperty("offsetY", m.offsetY);
+                mo.addProperty("scale", m.scale);
+                JsonObject so = new JsonObject();
+                for (Setting s : m.settings) {
+                    if (s.type != Setting.Type.ACTION) so.add(s.id, s.toJson());
+                }
+                mo.add("settings", so);
+                mods.add(m.id, mo);
+            }
+            root.add("modules", mods);
+            byte[] bytes = root.toString().getBytes(StandardCharsets.UTF_8);
+            return "LC1:" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    public static boolean importProfileCode(String raw) {
+        if (!LauncherGuard.isPremium() || raw == null) return false;
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("LC1:")) return false;
+        try {
+            byte[] decoded = Base64.getUrlDecoder().decode(trimmed.substring(4));
+            String jsonStr = new String(decoded, StandardCharsets.UTF_8);
+            JsonObject root = JsonParser.parseString(jsonStr).getAsJsonObject();
+            loading = true;
+            try {
+                if (root.has("theme") && root.get("theme").isJsonPrimitive()) {
+                    themeId = Theme.byId(root.get("theme").getAsString()).id;
+                }
+                if (root.has("chroma") && root.get("chroma").isJsonPrimitive()) {
+                    chroma = root.get("chroma").getAsBoolean();
+                }
+                if (root.has("customFont") && root.get("customFont").isJsonPrimitive()) {
+                    customFont = root.get("customFont").getAsBoolean();
+                }
+                if (root.has("menuScale") && root.get("menuScale").isJsonPrimitive()) {
+                    setMenuScale(root.get("menuScale").getAsFloat());
+                }
+                if (root.has("modules") && root.get("modules").isJsonObject()) {
+                    JsonObject mods = root.getAsJsonObject("modules");
+                    for (Module m : ModuleManager.modules()) {
+                        if (!mods.has(m.id) || !mods.get(m.id).isJsonObject()) continue;
+                        JsonObject mo = mods.getAsJsonObject(m.id);
+                        if (mo.has("enabled")) m.setEnabled(mo.get("enabled").getAsBoolean());
+                        if (mo.has("favorite")) m.favorite = mo.get("favorite").getAsBoolean();
+                        if (mo.has("hudPanel")) m.hudPanel = mo.get("hudPanel").getAsBoolean();
+                        if (mo.has("offsetX")) m.offsetX = mo.get("offsetX").getAsInt();
+                        if (mo.has("offsetY")) m.offsetY = mo.get("offsetY").getAsInt();
+                        if (mo.has("scale")) m.scale = Math.max(0.5f, Math.min(2.5f, mo.get("scale").getAsFloat()));
+                        if (mo.has("anchor")) {
+                            try {
+                                m.anchor = Module.Anchor.valueOf(mo.get("anchor").getAsString());
+                            } catch (IllegalArgumentException ignored) {
+                            }
+                        }
+                        if (mo.has("settings") && mo.get("settings").isJsonObject()) {
+                            JsonObject so = mo.getAsJsonObject("settings");
+                            for (Map.Entry<String, JsonElement> e : so.entrySet()) {
+                                Setting s = m.setting(e.getKey());
+                                if (s != null) s.fromJson(e.getValue());
+                            }
+                        }
+                    }
+                }
+            } finally {
+                loading = false;
+            }
+            save();
+            flushImmediate();
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 }

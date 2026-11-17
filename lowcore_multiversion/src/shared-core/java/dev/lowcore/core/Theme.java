@@ -6,6 +6,7 @@ public final class Theme {
     public final String id;
     public final String name;
     public final boolean light;
+    public final boolean premium;
     public final int bg;
     public final int panel;
     public final int surface;
@@ -76,16 +77,40 @@ public final class Theme {
             new Theme("dracula", "Dracula", false,
                     0xFF1E1F29, 0xFF282A36, 0xFF343746, 0xFF191A22, 0xFF44475A,
                     0xFFF8F8F2, 0xFF9BA4C4, 0xFFBD93F9, 0xFF1E1F29,
-                    0xFF50FA7B, 0xFFF1FA8C, 0xFFFF5555, 0x9913141B)
+                    0xFF50FA7B, 0xFFF1FA8C, 0xFFFF5555, 0x9913141B),
+            new Theme("crimson_pro", "Crimson Pro", false, true,
+                    0xFF11080B, 0xFF1A0D12, 0xFF26141B, 0xFF0D0609, 0xFF42212D,
+                    0xFFFFF1F2, 0xFFB88894, 0xFFEF4444, 0xFFFFFFFF,
+                    0xFF34D399, 0xFFFBBF24, 0xFFFB7185, 0xA8090406),
+            new Theme("royal_gold", "Royal Gold", false, true,
+                    0xFF0F0D08, 0xFF18150E, 0xFF241F15, 0xFF0C0A06, 0xFF3F3624,
+                    0xFFFEFCE8, 0xFFB0A07C, 0xFFF59E0B, 0xFF120E05,
+                    0xFF34D399, 0xFFFCD34D, 0xFFF87171, 0xA8080704),
+            new Theme("cyber_emerald", "Cyber Emerald", false, true,
+                    0xFF07110D, 0xFF0D1B15, 0xFF13261E, 0xFF050D0A, 0xFF1E3E30,
+                    0xFFECFDF5, 0xFF7CA895, 0xFF10B981, 0xFF04140D,
+                    0xFF34D399, 0xFFFBBF24, 0xFFF87171, 0xA8030A07),
+            new Theme("amethyst_glow", "Amethyst Glow", false, true,
+                    0xFF0F0A18, 0xFF171024, 0xFF211734, 0xFF0B0712, 0xFF392859,
+                    0xFFFAF5FF, 0xFFA28EC4, 0xFFA855F7, 0xFFFFFFFF,
+                    0xFF34D399, 0xFFFBBF24, 0xFFF472B6, 0xA807040C)
     );
 
     public Theme(String id, String name, boolean light,
                  int bg, int panel, int surface, int header, int border,
                  int text, int muted, int accent, int accentText,
                  int success, int warning, int danger, int overlay) {
+        this(id, name, light, false, bg, panel, surface, header, border, text, muted, accent, accentText, success, warning, danger, overlay);
+    }
+
+    public Theme(String id, String name, boolean light, boolean premium,
+                 int bg, int panel, int surface, int header, int border,
+                 int text, int muted, int accent, int accentText,
+                 int success, int warning, int danger, int overlay) {
         this.id = id;
         this.name = name;
         this.light = light;
+        this.premium = premium;
         this.bg = bg;
         this.panel = panel;
         this.surface = surface;
@@ -107,6 +132,41 @@ public final class Theme {
 
     public static int alpha(int color, int a) {
         return ((a & 0xFF) << 24) | (color & 0x00FFFFFF);
+    }
+
+    public static int hsvToRgb(float hue, float sat, float val) {
+        float h = (hue % 1.0f + 1.0f) % 1.0f * 6.0f;
+        int sector = (int) Math.floor(h);
+        float f = h - sector;
+        float p = val * (1.0f - sat);
+        float q = val * (1.0f - sat * f);
+        float t = val * (1.0f - sat * (1.0f - f));
+        float r, g, b;
+        switch (sector % 6) {
+            case 0 -> { r = val; g = t; b = p; }
+            case 1 -> { r = q; g = val; b = p; }
+            case 2 -> { r = p; g = val; b = t; }
+            case 3 -> { r = p; g = q; b = val; }
+            case 4 -> { r = t; g = p; b = val; }
+            default -> { r = val; g = p; b = q; }
+        }
+        int ri = Math.max(0, Math.min(255, Math.round(r * 255.0f)));
+        int gi = Math.max(0, Math.min(255, Math.round(g * 255.0f)));
+        int bi = Math.max(0, Math.min(255, Math.round(b * 255.0f)));
+        return 0xFF000000 | (ri << 16) | (gi << 8) | bi;
+    }
+
+    public static int chromaRgb(long offsetMs) {
+        long ms = System.currentTimeMillis() + offsetMs;
+        float hue = (float) ((ms % 4500L) / 4500.0);
+        return hsvToRgb(hue, 0.78f, 1.0f);
+    }
+
+    public static int effectiveAccent(Theme t, long offsetMs) {
+        if (ConfigManager.isChroma() && LauncherGuard.isPremium()) {
+            return chromaRgb(offsetMs);
+        }
+        return t != null ? t.accent : 0xFFFF6B35;
     }
 
     public static Theme byId(String id) {

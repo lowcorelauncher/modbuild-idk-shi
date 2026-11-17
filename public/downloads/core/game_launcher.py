@@ -1,8 +1,11 @@
 import os
 import sys
+import json
 import uuid
 import time
 import hmac
+import struct
+import socket
 import hashlib
 import shutil
 import subprocess
@@ -169,27 +172,111 @@ _GUARD_A = b'\xd0\t\xc3\x1a\x81W\x80\xbf\xf5\xeai\xc3"\x15\\\xa1\x8b\xc7\'\x84\x
 _GUARD_B = b'\xd5-nq\x0e>\x89\x16/\xa8v,\xfd\xec_\xe1YK \x87\xdd\xba\xd5\xa3\x92\x008\xba\xbb\x86JZ'
 
 
-def _build_launch_handshake() -> tuple:
-    """Create a short-lived HMAC launch token passed via both env vars and JVM properties."""
+def _build_launch_handshake(is_premium: bool = False, username: str = "Player") -> tuple:
+    """Create a short-lived HMAC launch token (tier + username bound) passed via env vars and JVM properties."""
     env = os.environ.copy()
     key = bytes(a ^ b for a, b in zip(_GUARD_A, _GUARD_B))
     ts = str(int(time.time()))
     nonce = os.urandom(16).hex()
-    sig = hmac.new(key, f"{ts}:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()
+    tier = "1" if is_premium else "0"
+    uname = (str(username or "Player")).strip()[:64] or "Player"
+    payload = f"{ts}:{nonce}:{tier}:{uname}"
+    sig = hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
     env["LOWCORE_LAUNCH_TS"] = ts
     env["LOWCORE_LAUNCH_NONCE"] = nonce
     env["LOWCORE_LAUNCH_SIG"] = sig
+    env["LOWCORE_LAUNCH_TIER"] = tier
+    env["LOWCORE_LAUNCH_USER"] = uname
     jvm_props = [
         f"-Dlowcore.launch.ts={ts}",
         f"-Dlowcore.launch.nonce={nonce}",
         f"-Dlowcore.launch.sig={sig}",
+        f"-Dlowcore.launch.tier={tier}",
+        f"-Dlowcore.launch.user={uname}",
     ]
     return env, jvm_props
 
 
-def _build_launch_env() -> dict:
+def _build_launch_env(is_premium: bool = False, username: str = "Player") -> dict:
     """Backward-compatible wrapper returning only the signed process environment."""
-    return _build_launch_handshake()[0]
+    return _build_launch_handshake(is_premium=is_premium, username=username)[0]
+
+
+def _pack_varint(val: int) -> bytes:
+    out = bytearray()
+    v = val & 0xFFFFFFFF
+    while True:
+        b = v & 0x7F
+        v >>= 7
+        out.append(b | (0x80 if v else 0))
+        if not v:
+            break
+    return bytes(out)
+
+
+def _read_varint(sock: socket.socket) -> int:
+    num = 0
+    for i in range(5):
+        raw = sock.recv(1)
+        if not raw:
+            raise ConnectionError("Unexpected EOF while reading VarInt")
+        b = raw[0]
+        num |= (b & 0x7F) << (7 * i)
+        if not (b & 0x80):
+            return num
+    raise ValueError("VarInt too large")
+
+
+def ping_minecraft_server(address: str, timeout: float = 3.0) -> dict:
+    """Ping a Java Edition server via Server List Ping (SLP) and return player counts + latency."""
+    raw = (address or "").strip()
+    if not raw:
+        return {"online": False, "error": "empty address"}
+    host = raw
+    port = 25565
+    if ":" in raw and not raw.startswith("["):
+        h, p_str = raw.rsplit(":", 1)
+        if p_str.isdigit():
+            host = h.strip()
+            port = max(1, min(65535, int(p_str)))
+
+    t0 = time.perf_counter()
+    with socket.create_connection((host, port), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        host_b = host.encode("utf-8")
+        hs = (
+            _pack_varint(0)
+            + _pack_varint(767)
+            + _pack_varint(len(host_b))
+            + host_b
+            + struct.pack(">H", port)
+            + _pack_varint(1)
+        )
+        sock.sendall(_pack_varint(len(hs)) + hs)
+        req = _pack_varint(0)
+        sock.sendall(_pack_varint(len(req)) + req)
+
+        _pkt_len = _read_varint(sock)
+        pkt_id = _read_varint(sock)
+        if pkt_id != 0:
+            return {"online": False, "error": f"unexpected packet id {pkt_id}"}
+        str_len = _read_varint(sock)
+        chunks = bytearray()
+        while len(chunks) < str_len:
+            part = sock.recv(min(4096, str_len - len(chunks)))
+            if not part:
+                break
+            chunks.extend(part)
+        latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
+        data = json.loads(chunks.decode("utf-8", errors="replace"))
+        players = data.get("players") or {}
+        return {
+            "online": True,
+            "host": f"{host}:{port}" if port != 25565 else host,
+            "players_online": int(players.get("online", 0)),
+            "players_max": int(players.get("max", 0)),
+            "latency_ms": latency_ms,
+        }
 
 
 class GameLauncher:
@@ -220,14 +307,20 @@ class GameLauncher:
         custom_res: dict = None,
         multicore_enabled: bool = None,
         cpu_cores: int = 0,
+        is_premium: bool = False,
+        quickplay_server: str = None,
     ):
         clean_uuid = self.sanitize_uuid(account)
         access_token = account.get("access_token")
+        player_name = account.get("name", "Player")
 
         if account.get("type") == "offline" or not access_token:
             access_token = "0"
 
-        launch_env, guard_jvm_props = _build_launch_handshake()
+        launch_env, guard_jvm_props = _build_launch_handshake(
+            is_premium=bool(is_premium),
+            username=player_name,
+        )
         cleaned_jvm_args = [
             a for a in (jvm_args or [])
             if not str(a).startswith("-Dlowcore.launch.")
@@ -252,7 +345,7 @@ class GameLauncher:
                         pass
 
         options = {
-            "username": account.get("name", "Player"),
+            "username": player_name,
             "uuid": clean_uuid,
             "token": access_token,
             "gameDirectory": instance_dir,
@@ -281,12 +374,20 @@ class GameLauncher:
         if custom_res and custom_res.get("fullscreen"):
             cmd.append("--fullscreen")
 
+        # Direct Server Quick-Launch [PRO]
+        qp_srv = (str(quickplay_server or "").strip()) if is_premium else ""
+        if qp_srv and "--quickPlayMultiplayer" not in cmd:
+            cmd.extend(["--quickPlayMultiplayer", qp_srv])
+
         if self.log_callback:
+            tier_lbl = "PRO" if is_premium else "FREE"
             self.log_callback(f"[CLIENT] Launching version: {version_id}")
             self.log_callback(f"[CLIENT] Instance Isolated Dir: {instance_dir}")
             self.log_callback(f"[CLIENT] Shared Assets/Libs Dir: {self.base_dir}")
             self.log_callback(f"[CLIENT] Normalized Player UUID: {clean_uuid}")
-            self.log_callback("[CLIENT] Attached LowCore launch verification token (env + JVM props)")
+            self.log_callback(f"[CLIENT] Attached LowCore launch verification token ({tier_lbl} · env + JVM props)")
+            if qp_srv:
+                self.log_callback(f"[CLIENT] Direct Server Quick-Launch enabled: {qp_srv}")
             self.log_callback(f"[CLIENT] Starting process with {len(cmd)} arguments...")
 
         process = subprocess.Popen(

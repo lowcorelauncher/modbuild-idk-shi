@@ -15,6 +15,7 @@
     "InGameHudMixin",
     "InactivityFpsLimiterMixin",
     "LightmapTextureManagerMixin",
+    "LivingEntityMixin",
     "MinecraftClientMixin",
     "MouseMixin",
     "NameTagMixin",

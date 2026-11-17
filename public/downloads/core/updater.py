@@ -164,10 +164,12 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
                 exe_url = ""
 
     is_frozen = bool(getattr(sys, "frozen", False))
+    frozen_dir = os.path.dirname(os.path.abspath(sys.executable)) if is_frozen else ""
+    can_write = _is_dir_writable(frozen_dir) if is_frozen else True
     if is_frozen:
-        if exe_url:
+        if exe_url and can_write:
             mode = "exe_swap"
-        elif patch_url:
+        elif patch_url and can_write:
             mode = "patch_zip"
         else:
             mode = "browser"
@@ -227,6 +229,18 @@ def _should_sync_repo_path(rel_path: str) -> bool:
     if low == "assets/rshift.png":
         return False
     return low.endswith(_ALLOWED_EXTS)
+
+
+def _is_dir_writable(path: str) -> bool:
+    if not path or not os.path.isdir(path):
+        return False
+    try:
+        fd, probe = tempfile.mkstemp(dir=path, prefix=".lc_perm_")
+        os.close(fd)
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
 
 
 def _atomic_write_bytes(dest_path: str, data: bytes):
@@ -366,48 +380,90 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
     if not patch_url:
         raise ValueError("No patch archive URL available.")
 
+    is_win_frozen = bool(getattr(sys, "frozen", False)) and sys.platform == "win32"
+    if getattr(sys, "frozen", False):
+        app_dir = os.path.dirname(os.path.abspath(sys.executable))
+
     if progress_cb:
-        progress_cb("Downloading incremental update patch...", 10, 100)
-    raw_zip = _download_bytes(patch_url, timeout=45)
+        progress_cb("Downloading update package...", 10, 100)
+    raw_zip = _download_bytes(patch_url, timeout=60)
 
     updated = []
     skipped = 0
-    with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
-        members = [m for m in zf.infolist() if not m.is_dir()]
-        # Detect single top-level wrapper directory inside zip (e.g. LowCore-Launcher/)
-        top_dirs = {m.filename.split("/", 1)[0] for m in members if "/" in m.filename}
-        strip_prefix = ""
-        if len(top_dirs) == 1 and all("/" in m.filename for m in members):
-            only_dir = next(iter(top_dirs))
-            if only_dir not in ("core", "ui", "assets", "bundled"):
-                strip_prefix = only_dir + "/"
+    stage_dir = tempfile.mkdtemp(prefix="lowcore_stage_") if is_win_frozen else ""
+    relaunch_script = ""
 
-        total = max(1, len(members))
-        for i, m in enumerate(members, start=1):
-            rel = m.filename[len(strip_prefix):] if strip_prefix and m.filename.startswith(strip_prefix) else m.filename
-            if not rel:
-                continue
-            target = _safe_target_path(app_dir, rel)
-            if not target:
-                continue
-            data = zf.read(m.filename)
-            if os.path.isfile(target):
-                try:
-                    with open(target, "rb") as f:
-                        if _sha256_bytes(f.read()) == _sha256_bytes(data):
-                            skipped += 1
-                            continue
-                except OSError:
-                    pass
-            if progress_cb:
-                progress_cb(f"Applying {i}/{len(members)}: {rel}", i, total)
-            _atomic_write_bytes(target, data)
-            if sys.platform != "win32" and (rel.endswith(".sh") or data.startswith((b"\x7fELF", b"#!"))):
-                try:
-                    os.chmod(target, 0o755)
-                except OSError:
-                    pass
-            updated.append(rel)
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+            members = [m for m in zf.infolist() if not m.is_dir()]
+            # Detect single top-level wrapper directory inside zip (e.g. LowCore-Launcher/)
+            top_dirs = {m.filename.split("/", 1)[0] for m in members if "/" in m.filename}
+            strip_prefix = ""
+            if len(top_dirs) == 1 and all("/" in m.filename for m in members):
+                only_dir = next(iter(top_dirs))
+                if only_dir not in ("core", "ui", "assets", "bundled"):
+                    strip_prefix = only_dir + "/"
+
+            total = max(1, len(members))
+            for i, m in enumerate(members, start=1):
+                rel = m.filename[len(strip_prefix):] if strip_prefix and m.filename.startswith(strip_prefix) else m.filename
+                if not rel:
+                    continue
+                target = _safe_target_path(app_dir, rel)
+                if not target:
+                    continue
+                data = zf.read(m.filename)
+                if os.path.isfile(target):
+                    try:
+                        with open(target, "rb") as f:
+                            if _sha256_bytes(f.read()) == _sha256_bytes(data):
+                                skipped += 1
+                                continue
+                    except OSError:
+                        pass
+                if progress_cb:
+                    progress_cb(f"Preparing {i}/{len(members)}: {rel}", i, total)
+                if is_win_frozen:
+                    staged_target = _safe_target_path(stage_dir, rel)
+                    if not staged_target:
+                        continue
+                    _atomic_write_bytes(staged_target, data)
+                else:
+                    _atomic_write_bytes(target, data)
+                    if sys.platform != "win32" and (rel.endswith(".sh") or data.startswith((b"\x7fELF", b"#!"))):
+                        try:
+                            os.chmod(target, 0o755)
+                        except OSError:
+                            pass
+                updated.append(rel)
+    except Exception:
+        if stage_dir and os.path.isdir(stage_dir):
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        raise
+
+    if is_win_frozen:
+        if updated:
+            pid = os.getpid()
+            current_exe = os.path.abspath(sys.executable)
+            app_abs = os.path.abspath(app_dir)
+            relaunch_script = os.path.join(tempfile.gettempdir(), f"lowcore_swap_{pid}.bat")
+            bat = (
+                "@echo off\r\n"
+                f":waitloop\r\n"
+                f"tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n"
+                f"if not errorlevel 1 (\r\n"
+                f"  ping -n 2 127.0.0.1 >nul\r\n"
+                f"  goto waitloop\r\n"
+                f")\r\n"
+                f"xcopy \"{stage_dir}\\*\" \"{app_abs}\\\" /E /H /I /Y /Q >nul\r\n"
+                f"rmdir /S /Q \"{stage_dir}\" >nul 2>&1\r\n"
+                f"start \"\" \"{current_exe}\"\r\n"
+                f"del \"%~f0\"\r\n"
+            )
+            with open(relaunch_script, "w", encoding="utf-8") as f:
+                f.write(bat)
+        elif stage_dir and os.path.isdir(stage_dir):
+            shutil.rmtree(stage_dir, ignore_errors=True)
 
     return {
         "mode": "patch_zip",
@@ -415,7 +471,7 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
         "skipped_files": skipped,
         "bytes_downloaded": len(raw_zip),
         "needs_restart": bool(updated),
-        "relaunch_script": "",
+        "relaunch_script": relaunch_script,
     }
 
 

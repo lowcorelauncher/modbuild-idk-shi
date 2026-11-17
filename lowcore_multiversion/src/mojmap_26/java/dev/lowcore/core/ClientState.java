@@ -11,7 +11,12 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Deque;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class ClientState {
     private static final Deque<Long> LEFT_CLICKS = new ArrayDeque<>();
@@ -30,6 +35,20 @@ public final class ClientState {
     public static long entitiesCulledThisFrame;
     public static long blockEntitiesCulledThisFrame;
     public static long particlesSkippedThisSec;
+
+    public static final class TotemEntry {
+        public final UUID uuid;
+        public volatile String name;
+        public volatile int pops;
+        public volatile long lastPopMs;
+
+        public TotemEntry(UUID uuid, String name) {
+            this.uuid = uuid;
+            this.name = name;
+        }
+    }
+
+    private static final ConcurrentHashMap<UUID, TotemEntry> TOTEM_POPS = new ConcurrentHashMap<>();
 
     private static float lastHealth = -1f;
     private static boolean deathRecorded;
@@ -97,7 +116,17 @@ public final class ClientState {
         if (client.player == null || client.level == null) {
             lastHealth = -1f;
             deathRecorded = false;
+            TOTEM_POPS.clear();
             return;
+        }
+
+        Module totemMod = ModuleManager.get("totem_counter");
+        if (totemMod != null && totemMod.enabled && totemMod.bool("clearOnDeath") && !TOTEM_POPS.isEmpty()) {
+            for (Player p : client.level.players()) {
+                if (p.getHealth() <= 0f || !p.isAlive()) {
+                    TOTEM_POPS.remove(p.getUUID());
+                }
+            }
         }
 
         float hp = client.player.getHealth();
@@ -134,6 +163,26 @@ public final class ClientState {
             lastTarget = null;
             animatedTargetHp = -1f;
         }
+    }
+
+    public static void recordTotemPop(LivingEntity entity) {
+        if (!(entity instanceof Player player)) return;
+        UUID id = player.getUUID();
+        String pname = player.getName() != null ? player.getName().getString() : "Player";
+        TotemEntry entry = TOTEM_POPS.computeIfAbsent(id, k -> new TotemEntry(k, pname));
+        entry.name = pname;
+        entry.pops++;
+        entry.lastPopMs = System.currentTimeMillis();
+    }
+
+    public static List<TotemEntry> getTotemPops() {
+        List<TotemEntry> out = new ArrayList<>(TOTEM_POPS.values());
+        out.sort(Comparator.comparingLong((TotemEntry e) -> e.lastPopMs).reversed());
+        return out;
+    }
+
+    public static void clearTotemPops() {
+        TOTEM_POPS.clear();
     }
 
     public static void resetReach() {

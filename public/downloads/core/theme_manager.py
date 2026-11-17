@@ -254,24 +254,86 @@ class ThemeManager:
             "status_text": "#F4DADB",
             "accent_text": "#FFFFFF",
             "is_light": False
+        },
+        "Crimson Pro": {
+            "bg": "#10080B",
+            "card_bg": "#1A0D12",
+            "border": "#42212D",
+            "text": "#FFF1F2",
+            "text_sub": "#C89CA7",
+            "accent": "#EF4444",
+            "accent_hover": "#F87171",
+            "pill_bg": "#26141B",
+            "pill_hover": "#341B25",
+            "input_bg": "#12090C",
+            "dropdown_popup_bg": "#1A0D12",
+            "item_hover": "#331A24",
+            "status_text": "#FECDD3",
+            "accent_text": "#FFFFFF",
+            "is_light": False
+        },
+        "Royal Gold": {
+            "bg": "#0E0C07",
+            "card_bg": "#17140D",
+            "border": "#3E3422",
+            "text": "#FEFCE8",
+            "text_sub": "#BAAB84",
+            "accent": "#F59E0B",
+            "accent_hover": "#FBBF24",
+            "pill_bg": "#231E14",
+            "pill_hover": "#30291B",
+            "input_bg": "#100E09",
+            "dropdown_popup_bg": "#17140D",
+            "item_hover": "#2E2719",
+            "status_text": "#FDE68A",
+            "accent_text": "#120E05",
+            "is_light": False
+        },
+        "Cyber Emerald": {
+            "bg": "#06100C",
+            "card_bg": "#0C1A14",
+            "border": "#1E3E30",
+            "text": "#ECFDF5",
+            "text_sub": "#86B5A0",
+            "accent": "#10B981",
+            "accent_hover": "#34D399",
+            "pill_bg": "#12261E",
+            "pill_hover": "#1A352A",
+            "input_bg": "#08140F",
+            "dropdown_popup_bg": "#0C1A14",
+            "item_hover": "#193328",
+            "status_text": "#A7F3D0",
+            "accent_text": "#04140D",
+            "is_light": False
         }
     }
 
     # Hidden themes: not listed in Settings until the player unlocks them (see main_window easter eggs).
     SECRET_THEMES = ("Leclerc",)
 
+    # Exclusive Pro themes unlocked when Premium is active.
+    PREMIUM_THEMES = ("Crimson Pro", "Royal Gold", "Cyber Emerald")
+
     DEFAULT_THEME = "Dark Mode"
 
     @classmethod
-    def get_theme_names(cls, unlocked=None) -> list:
+    def get_theme_names(cls, unlocked=None, include_premium: bool = False) -> list:
         """Theme names in display order (used to fill the Settings dropdown). Secret themes only
-        appear when their name is in `unlocked`."""
+        appear when their name is in `unlocked`, and Premium themes require `include_premium`."""
         unlocked = set(unlocked or [])
-        return [n for n in cls.THEMES if n not in cls.SECRET_THEMES or n in unlocked]
+        return [
+            n for n in cls.THEMES
+            if (n not in cls.SECRET_THEMES or n in unlocked)
+            and (n not in cls.PREMIUM_THEMES or include_premium)
+        ]
 
     @classmethod
     def is_secret(cls, theme_name: str) -> bool:
         return theme_name in cls.SECRET_THEMES
+
+    @classmethod
+    def is_premium(cls, theme_name: str) -> bool:
+        return theme_name in cls.PREMIUM_THEMES
 
     @classmethod
     def is_valid(cls, theme_name: str) -> bool:

@@ -16,6 +16,7 @@
     "GuiMixin",
     "LevelMixin",
     "LightTextureMixin",
+    "LivingEntityMixin",
     "MinecraftMixin",
     "MouseHandlerMixin",
     "NameTagMixin",

@@ -30,18 +30,18 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'ui/main_window.py',
     filename: 'main_window.py',
     downloadUrl: '/downloads/ui/main_window.py',
-    bytes: 432780,
+    bytes: 470512,
     summary:
-      'LowCore Client v1.2 UI: persistent Play-tab Update Banner + header Updates notification dot (12h snooze, checks on every launch), Premium Features + Donations Settings tabs, 1-2-3 Discord (#paid-donations) & Instant Patreon steps, Join Discord Dashboard action, in-place delta self-updater (Install Update + Restart Now), permanent 1-use access code lock, full 10-language live retranslation, Active CPU Cores + GC Threads Multicore controls, M/B Content Browser counts & "( Already installed )" guard, ToS/Disclaimer, What’s New, x64 RAM trimming, and 3D block showcase.',
+      'LowCore Client v1.2 UI: Play tab Client Launch Optimization Profile (Balanced / Competitive PvP / Ultra FPS / Shaders) replacing the old RAM dropdown (manual RAM override moved cleanly to Settings -> General), persistent Play-tab Update Banner + header Updates notification dot, Premium Features + Donations Settings tabs (Hardware Auto-Tuner & Multicore Optimizer, Direct Server Quick-Launch & Live Ping, 1-Click Pro Modpack Kits downloading curated Modrinth mods into mods/, Spotify Now Playing + Custom Discord RPC Status & Pro Themes), tier+username launch signing, in-place delta self-updater, 1-use access code lock, and 10-language live retranslation.',
   },
   {
     id: 'updater',
     path: 'core/updater.py',
     filename: 'updater.py',
     downloadUrl: '/downloads/core/updater.py',
-    bytes: 19346,
+    bytes: 21752,
     summary:
-      'OS-aware in-place & delta launcher updater: skips cross-OS archives (blocks *linux*/*mac* on Windows and *.exe/*win* on Linux), compares SHA-1 / SHA-256 checksums for changed files, preserves +x permissions on Linux binaries/scripts, and hot-swaps frozen builds cleanly.',
+      'OS-aware in-place & delta launcher updater: skips cross-OS archives, updates Windows standalone builds in-place via staged .bat swap on exit (never needing to re-run Setup), compares SHA-1/SHA-256 checksums, and preserves Linux +x permissions.',
   },
   {
     id: 'license',
@@ -57,27 +57,27 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/optimization.py',
     filename: 'optimization.py',
     downloadUrl: '/downloads/core/optimization.py',
-    bytes: 7089,
+    bytes: 9862,
     summary:
-      'True Multicore CPU engine setting -XX:ActiveProcessorCount, physical/logical core detection, G1GC/ZGC/JIT thread scaling, and OS process CPU core affinity + priority via Windows SetProcessAffinityMask / Linux sched_setaffinity.',
+      'True Multicore CPU engine setting -XX:ActiveProcessorCount, physical/logical core detection, G1GC/ZGC/JIT thread scaling, Hardware Auto-Tuner profile recommendation, and OS process CPU core affinity + priority via Windows SetProcessAffinityMask / Linux sched_setaffinity.',
   },
   {
     id: 'game_launcher',
     path: 'core/game_launcher.py',
     filename: 'game_launcher.py',
     downloadUrl: '/downloads/core/game_launcher.py',
-    bytes: 12569,
+    bytes: 16175,
     summary:
-      'PyInstaller/Nuitka-safe launcher execution, OS CPU core affinity injection on the launched JVM PID, HMAC launch handshake (LOWCORE_LAUNCH_SIG), and bundled/ mod injection for all 8 Fabric MC targets (1.21.1–26.3).',
+      'PyInstaller/Nuitka-safe launcher execution, OS CPU core affinity injection on the launched JVM PID, single-JAR HMAC launch handshake signing ts:nonce:tier:username (LOWCORE_LAUNCH_SIG / TIER / USER), --quickPlayMultiplayer Direct Server Quick-Launch + Java Server List Ping helper, and bundled/ mod injection for all 8 Fabric MC targets (1.21.1–26.3).',
   },
   {
     id: 'i18n',
     path: 'core/i18n.py',
     filename: 'i18n.py',
     downloadUrl: '/downloads/core/i18n.py',
-    bytes: 125437,
+    bytes: 150706,
     summary:
-      '10-language localization (English, Spanish, Russian, Lithuanian, German, French, Portuguese, Polish, Ukrainian, Arabic) with 176 verified keys per language covering persistent update banners & tooltips, Premium Features, Donations, Discord quick-action, 1-2-3 payment steps, and every tab, card, Settings subpage, filter, tip, updater button, and dialog.',
+      '10-language localization (English, Spanish, Russian, Lithuanian, German, French, Portuguese, Polish, Ukrainian, Arabic) with 205 verified keys per language covering Client Launch Optimization Profiles, Auto RAM, Pro Hardware Auto-Tuner & Multicore, Direct Server Quick-Launch, Pro Modpack Kits, Spotify + Custom Discord RPC, update banners, Donations, and every tab, card, and dialog.',
   },
   {
     id: 'version',
@@ -111,18 +111,27 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/theme_manager.py',
     filename: 'theme_manager.py',
     downloadUrl: '/downloads/core/theme_manager.py',
-    bytes: 19930,
+    bytes: 22043,
     summary:
-      'Translucent QDialog shell support, tightened QLineEdit padding, clean focusable QSpinBox rules with hidden native stepper boxes, and opaque SettingsTable / QHeaderView QSS rules across every theme.',
+      'Translucent QDialog shell support, tightened QLineEdit & QSpinBox rules, opaque SettingsTable / QHeaderView QSS rules, and Pro themes (Crimson Pro, Royal Gold, Cyber Emerald) gated until Premium is active.',
   },
   {
     id: 'discord_rpc',
     path: 'core/discord_rpc.py',
     filename: 'discord_rpc.py',
     downloadUrl: '/downloads/core/discord_rpc.py',
-    bytes: 2068,
+    bytes: 6381,
     summary:
-      'Updated Discord Rich Presence status tooltips to display LowCore Client.',
+      'Discord Rich Presence supporting LowCore Client PRO hover badge, custom supporter status lines, and live 6-second background polling for Spotify Now Playing ("Listening to <Track> by <Artist> while playing LowCore MC") while preserving game elapsed timers.',
+  },
+  {
+    id: 'spotify_presence',
+    path: 'core/spotify_presence.py',
+    filename: 'spotify_presence.py',
+    downloadUrl: '/downloads/core/spotify_presence.py',
+    bytes: 8382,
+    summary:
+      'Zero-dependency Spotify Now Playing detector for Windows (Win32 Spotify.exe + Chrome/Edge/Firefox/Brave Spotify Web Player tabs) and Linux (MPRIS via playerctl/gdbus) — no Spotify API credentials required.',
   },
   {
     id: 'linux_install',
@@ -301,10 +310,38 @@ const RESOLVED_ISSUES: IssueFix[] = [
   },
   {
     id: 23,
-    title: 'Linux & Windows GitHub Actions release pipeline (.github/workflows/build-clients.yml) & OS-filtered updater',
+    title: 'Linux & Windows GitHub Actions release pipeline (.github/workflows/build-clients.yml) & OS-filtered in-place updater',
     files: 'core/version.py · core/updater.py · linux/install.sh · .github/workflows/build-clients.yml',
     details:
-      'Updated UPDATE_MANIFEST_URL to lowcorelauncher/LowCore-Launcher-WEBSITE-; hardened _pick_github_assets() to ignore cross-OS archives (*linux*/*mac* on Windows, *win*/.exe on Linux) and preserve ELF/script +x permissions on extraction; added install.sh (auto libxcb-cursor0 + desktop shortcut); and added .github/workflows/build-clients.yml to automatically overlay public/downloads patches onto launcher/ (or root), compile LowCoreClient-Linux.zip + LowCoreClientSetup.exe, and attach both to v* releases.',
+      'Updated UPDATE_MANIFEST_URL to lowcorelauncher/LowCore-Launcher-WEBSITE-; hardened _pick_github_assets() to ignore cross-OS archives; added staged post-exit .bat swap for frozen Windows builds using LowCoreClient-win64-patch.zip so Windows users install Setup once and update inside the launcher; preserved ELF/script +x permissions on Linux; and built LowCoreClient-Linux.zip + LowCoreClientSetup.exe + LowCoreClient-win64-patch.zip in .github/workflows/build-clients.yml.',
+  },
+  {
+    id: 24,
+    title: 'Anti-leak single-JAR Premium verification & full Pro mod + launcher suite',
+    files: 'LauncherGuard.java · core/game_launcher.py · ui/main_window.py · core/theme_manager.py · core/optimization.py · core/discord_rpc.py · core/i18n.py',
+    details:
+      'Kept one unified ProGuard-obfuscated .jar per MC version instead of shipping a separate Premium .jar that buyers could extract and leak. core/game_launcher.py signs ts:nonce:tier:username with HMAC-SHA256 and LauncherGuard checks XOR-sealed runtime gates plus player-name binding. Added Pro perks across the mod (4 Pro themes, Chroma RGB accent, LC1 Profile Share Codes, HTTPS URL GIF/PNG capes, Totem Pop Counter HUD via LivingEntityMixin, Crystal Supply HUD, Pro Star/Chroma NameTag badge) and launcher (Crimson Pro / Royal Gold / Cyber Emerald themes, Hardware Auto-Tuner, 1-Click Pro Instance Kits, and Custom Discord RPC Status) while keeping all FPS optimizations, culling, multicore, and local capes 100% free.',
+  },
+  {
+    id: 25,
+    title: 'Free Keystrokes SPRINT/SPRINTING indicator & Pro Spotify Now Playing Discord Rich Presence',
+    files: 'Modules.java · core/spotify_presence.py · core/discord_rpc.py · ui/main_window.py · core/i18n.py',
+    details:
+      'Added a free SPRINT / SPRINTING bar below Keystrokes (highlights in accent color whenever the sprint key is held or player.isSprinting() is active via double-tap W or Auto Sprint) across both Yarn (1.21.1–1.21.11) and Mojmap (26.x). Added zero-config Spotify Desktop & Web Player detection for Pro users formatting Discord RPC as "🎵 Listening to <Track> by <Artist> while playing LowCore MC" with automatic 6-second live song polling.',
+  },
+  {
+    id: 26,
+    title: 'Real Modrinth downloads in 1-Click Pro Modpack Kits & Direct Server Quick-Launch replacing Premium RAM section',
+    files: 'ui/main_window.py · core/game_launcher.py · core/i18n.py',
+    details:
+      'Replaced the redundant RAM/Multicore Auto-Tuner in Settings -> Premium with Direct Server Quick-Launch & Live Ping (auto-connects via --quickPlayMultiplayer on Play and queries live player count/ping over Java Server List Ping). Upgraded all 3 Pro Modpack Kits (Crystal PvP 1.21.4, Max FPS Low-End 1.21.1, SMP Vanilla+ 1.21.11) to asynchronously download curated Fabric Modrinth mods (Sodium, Lithium, FerriteCore, Entity Culling, ImmediatelyFast, More Culling / BadOptimizations / Iris / AppleSkin, Fabric API, Mod Menu) + copy LowCore into mods/ alongside config/lowcore/config.json.',
+  },
+  {
+    id: 27,
+    title: 'Fixed Pro Kit installer crash, replaced Play-tab RAM dropdown with Client Launch Optimization Profiles, and restored Pro Hardware Auto-Tuner',
+    files: 'ui/main_window.py · core/i18n.py',
+    details:
+      'Fixed AttributeError ("MainWindow has no attribute root_dir") when clicking 1-Click Pro Modpack Kits by passing self.config.get("game_dir") cleanly to ProKitInstallerWorker. Replaced the Play-tab RAM dropdown with a new Client Launch Optimization Profile selector (Balanced Auto, Competitive PvP, Ultra FPS Low-End, Shaders & High Visuals) that dynamically tunes JVM GC pause targets and auto-calculates optimal heap when set to Auto, moved manual RAM allocation cleanly inside Settings -> General -> Multicore Engine, and kept BOTH Hardware Auto-Tuner & Multicore Optimizer AND Direct Server Quick-Launch inside Settings -> Premium.',
   },
 ];
 
@@ -534,11 +571,11 @@ export default function App() {
               </div>
 
               <div className="border border-[#26282E] bg-[#16171A] rounded-xl p-5 space-y-2.5">
-                <h2 className="text-sm font-bold text-white">FPS Engine &amp; Sodium Pairing</h2>
+                <h2 className="text-sm font-bold text-white">FPS Engine &amp; Pro Perks (100% Anti-Leak)</h2>
                 <ul className="space-y-1.5 text-xs text-[#C7CCD6] list-disc list-inside">
-                  <li><strong className="text-white">FastMath + Texture Skip:</strong> 16 KB L1 trig LUT + optional animated block/fluid texture pause.</li>
-                  <li><strong className="text-white">Entity, Item &amp; Block Entity Culling:</strong> Shorter-range culling for dropped items, XP orbs, frames, armor stands, chests, signs &amp; banners.</li>
-                  <li><strong className="text-white">Pre-Alloc Particle Cull + Menu/Idle Caps:</strong> Skips distant particles before allocation &amp; caps title-screen/alt-tabbed FPS.</li>
+                  <li><strong className="text-white">Free Forever Core FPS Engine:</strong> FastMath LUT, entity/item/block-entity culling, pre-alloc particle culling, Multi-Core engine &amp; Local PNG/GIF Capes.</li>
+                  <li><strong className="text-white">Single-JAR Anti-Leak Verification:</strong> One unified obfuscated <code className="text-[#FF8822]">.jar</code> per version verifies HMAC <code className="text-[#FF8822]">ts:nonce:tier:user</code> from LowCore Client.</li>
+                  <li><strong className="text-white">Unlocked Pro Mod &amp; Launcher Suite:</strong> 4 Pro Themes + Chroma RGB, <code className="text-[#FF8822]">LC1:</code> Profile Share Codes, URL Capes, Totem Pop Counter, Crystal Supply HUD, Pro Star NameTag, Hardware Auto-Tuner &amp; 1-Click Kits.</li>
                   <li><strong className="text-white">Launcher Sodium Auto-Pairing:</strong> Pairs version-matched Sodium &amp; Fabric API per MC version (<code className="text-[#FF8822]">1.21.1–26.3</code>) + bundled LowCore mod.</li>
                 </ul>
               </div>
@@ -787,6 +824,7 @@ export default function App() {
                   <li>core/instance_manager.py</li>
                   <li>core/theme_manager.py</li>
                   <li>core/discord_rpc.py</li>
+                  <li>core/spotify_presence.py</li>
                 </ul>
               </li>
               <li>

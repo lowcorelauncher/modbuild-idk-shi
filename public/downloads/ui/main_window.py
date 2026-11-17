@@ -2848,6 +2848,19 @@ class LaunchWorker(QRunnable):
                 except TypeError:
                     jvm_flags = OptimizationEngine.build_high_tier_jvm_args(self.ram_mb)
 
+            launch_profile = str((cfg.get("launch_profile", "balanced") if cfg else "balanced") or "balanced").lower()
+            if launch_profile == "pvp":
+                jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
+                jvm_flags.extend(["-XX:MaxGCPauseMillis=10", "-Dlowcore.profile=pvp"])
+            elif launch_profile == "fps":
+                jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
+                jvm_flags.extend(["-XX:MaxGCPauseMillis=20", "-Dlowcore.profile=fps", "-Dlowcore.aggressiveCull=true"])
+            elif launch_profile == "shaders":
+                jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
+                jvm_flags.extend(["-XX:MaxGCPauseMillis=35", "-Dlowcore.profile=shaders"])
+            else:
+                jvm_flags.append("-Dlowcore.profile=balanced")
+
             try:
                 active_cores = OptimizationEngine.resolve_core_count(multicore_on, multicore_cores)
                 resolved_threads = OptimizationEngine.resolve_thread_count(multicore_on, multicore_threads, multicore_cores)
@@ -2875,11 +2888,28 @@ class LaunchWorker(QRunnable):
             self.signals.progress.emit("Launching Minecraft Engine...", 1, 1)
             self.signals.log.emit(f"[LAUNCH] Preparation took {time.time() - t_start:.1f}s ({', '.join(timings)})")
 
+            is_prem = bool(
+                self.parent_win
+                and hasattr(self.parent_win, "experimental_active")
+                and self.parent_win.experimental_active()
+            )
+            spotify_on = bool(is_prem and cfg and cfg.get("pro_spotify_rpc_enabled", True))
+            rpc_custom = ""
+            if is_prem and cfg and bool(cfg.get("pro_rpc_enabled", False)):
+                rpc_custom = str(cfg.get("pro_rpc_text", "") or "").strip()
+
             DiscordRPCManager.get_instance().set_game_presence(
                 version=target_version,
                 loader=self.loader,
-                instance_name=os.path.basename(self.instance_dir)
+                instance_name=os.path.basename(self.instance_dir),
+                custom_state=rpc_custom,
+                is_premium=is_prem,
+                spotify_enabled=spotify_on,
             )
+
+            qp_srv = ""
+            if is_prem and cfg and bool(cfg.get("pro_quickplay_enabled", False)):
+                qp_srv = str(cfg.get("pro_quickplay_server", "") or "").strip()
 
             start_timestamp = time.time()
             proc_clock["start"] = start_timestamp
@@ -2894,6 +2924,8 @@ class LaunchWorker(QRunnable):
                     custom_res=self.custom_res,
                     multicore_enabled=multicore_on,
                     cpu_cores=multicore_cores,
+                    is_premium=is_prem,
+                    quickplay_server=qp_srv,
                 )
             except TypeError:
                 proc = launcher.launch(
@@ -2913,7 +2945,11 @@ class LaunchWorker(QRunnable):
             elapsed_seconds = int(time.time() - start_timestamp)
             self._record_playtime(elapsed_seconds)
 
-            DiscordRPCManager.get_instance().set_menu_presence()
+            DiscordRPCManager.get_instance().set_menu_presence(
+                custom_state=rpc_custom,
+                is_premium=is_prem,
+                spotify_enabled=spotify_on,
+            )
 
             if ret != 0:
                 self.signals.error.emit(f"Minecraft exited with error code {ret}. Check Console Log.")
@@ -2922,7 +2958,17 @@ class LaunchWorker(QRunnable):
         except Exception as e:
             try:
                 from core.discord_rpc import DiscordRPCManager
-                DiscordRPCManager.get_instance().set_menu_presence()
+                is_prem_err = bool(
+                    self.parent_win
+                    and hasattr(self.parent_win, "experimental_active")
+                    and self.parent_win.experimental_active()
+                )
+                cfg_err = self.parent_win.config if (self.parent_win and hasattr(self.parent_win, "config")) else None
+                spotify_err = bool(is_prem_err and cfg_err and cfg_err.get("pro_spotify_rpc_enabled", True))
+                DiscordRPCManager.get_instance().set_menu_presence(
+                    is_premium=is_prem_err,
+                    spotify_enabled=spotify_err,
+                )
             except Exception:
                 pass
             self.signals.error.emit(str(e))
@@ -3070,10 +3116,23 @@ class LaunchWorker(QRunnable):
         self.signals.progress.emit("Starting Horizon...", 0, 0)
         self.signals.log.emit(f"[HORIZON] Using {launcher}")
 
+        is_prem = bool(
+            self.parent_win
+            and hasattr(self.parent_win, "experimental_active")
+            and self.parent_win.experimental_active()
+        )
+        spotify_on = bool(is_prem and cfg and cfg.get("pro_spotify_rpc_enabled", True))
+        rpc_custom = ""
+        if is_prem and cfg and bool(cfg.get("pro_rpc_enabled", False)):
+            rpc_custom = str(cfg.get("pro_rpc_text", "") or "").strip()
+
         DiscordRPCManager.get_instance().set_game_presence(
             version=hb.HORIZON_MC_VERSION,
             loader="Horizon (Rust)",
-            instance_name=os.path.basename(self.instance_dir)
+            instance_name=os.path.basename(self.instance_dir),
+            custom_state=rpc_custom,
+            is_premium=is_prem,
+            spotify_enabled=spotify_on,
         )
 
         start_timestamp = time.time()
@@ -3085,7 +3144,11 @@ class LaunchWorker(QRunnable):
 
         ret = session.wait()
         self._record_playtime(int(time.time() - start_timestamp))
-        DiscordRPCManager.get_instance().set_menu_presence()
+        DiscordRPCManager.get_instance().set_menu_presence(
+            custom_state=rpc_custom,
+            is_premium=is_prem,
+            spotify_enabled=spotify_on,
+        )
 
         if ret != 0:
             self.signals.error.emit(f"Horizon exited with error code {ret}. Check Console Log.")
@@ -3149,6 +3212,153 @@ class HorizonSetupWorker(QRunnable):
             if not any(hb.is_horizon_instance(i) for i in self.inst_mgr.list_instances()):
                 self.inst_mgr.create_instance(hb.INSTANCE_DISPLAY_NAME, hb.HORIZON_MC_VERSION, hb.LOADER_NAME)
             self.signals.finished.emit()
+        except Exception as e:
+            self.signals.error.emit(str(e))
+
+
+class ServerPingSignals(QObject):
+    done = pyqtSignal(dict)
+
+
+class ServerPingWorker(QRunnable):
+    def __init__(self, address: str):
+        super().__init__()
+        self.address = address
+        self.signals = ServerPingSignals()
+
+    def run(self):
+        try:
+            from core.game_launcher import ping_minecraft_server
+            res = ping_minecraft_server(self.address, timeout=3.0)
+            res["address"] = self.address
+            self.signals.done.emit(res)
+        except Exception as e:
+            self.signals.done.emit({"online": False, "address": self.address, "error": str(e)})
+
+
+class ProKitInstallerSignals(QObject):
+    progress = pyqtSignal(str)
+    done = pyqtSignal(dict)
+    error = pyqtSignal(str)
+
+
+class ProKitInstallerWorker(QRunnable):
+    """Creates a Pro Kit Fabric instance and downloads its curated Modrinth mods into mods/."""
+
+    def __init__(self, root_dir: str, inst_mgr: InstanceManager, spec: dict):
+        super().__init__()
+        self.root_dir = root_dir
+        self.inst_mgr = inst_mgr
+        self.spec = spec
+        self.signals = ProKitInstallerSignals()
+
+    def run(self):
+        try:
+            import requests
+            spec = self.spec
+            mc_version = spec["version"]
+            new_inst = self.inst_mgr.create_instance(
+                name=spec["name"],
+                version=mc_version,
+                loader=spec["loader"],
+                icon=spec["icon"],
+            )
+            inst_path = new_inst["path"]
+            mods_dir = os.path.join(inst_path, "mods")
+            os.makedirs(mods_dir, exist_ok=True)
+            cfg_dir = os.path.join(inst_path, "config", "lowcore")
+            os.makedirs(cfg_dir, exist_ok=True)
+            with open(os.path.join(cfg_dir, "config.json"), "w", encoding="utf-8") as f:
+                json.dump(spec["mod_cfg"], f, indent=2)
+
+            installed_names = []
+            # Copy LowCore's own bundled mod jar immediately if available locally
+            try:
+                from core.game_launcher import BUNDLED_MODS, _find_bundled_mod_jar
+                for bmod in BUNDLED_MODS:
+                    if bmod.get("mc_version") == mc_version:
+                        bsrc = _find_bundled_mod_jar(bmod)
+                        if bsrc and os.path.isfile(bsrc):
+                            shutil.copy2(bsrc, os.path.join(mods_dir, os.path.basename(bsrc)))
+                            installed_names.append("LowCore")
+                        break
+            except Exception:
+                pass
+
+            cache_dir = os.path.join(self.root_dir, "cached_mods", mc_version)
+            os.makedirs(cache_dir, exist_ok=True)
+            mod_list = spec.get("mods", [])
+            headers = {"User-Agent": f"LowCoreClient/{APP_VERSION}"}
+            paired_meta = {"version": mc_version}
+            skipped = []
+
+            for idx, (slug, display_name) in enumerate(mod_list, start=1):
+                self.signals.progress.emit(
+                    f"Downloading kit mod {idx}/{len(mod_list)}: {display_name} (MC {mc_version})..."
+                )
+                prefix = f"{slug}-"
+                cached = [
+                    f for f in os.listdir(cache_dir)
+                    if f.lower().startswith(prefix) and f.lower().endswith(".jar")
+                ]
+                chosen_fname = None
+                if cached:
+                    chosen_fname = cached[0]
+                    shutil.copy2(os.path.join(cache_dir, chosen_fname), os.path.join(mods_dir, chosen_fname))
+                else:
+                    try:
+                        res = requests.get(
+                            f"https://api.modrinth.com/v2/project/{slug}/version",
+                            params={
+                                "loaders": json.dumps(["fabric"]),
+                                "game_versions": json.dumps([mc_version]),
+                            },
+                            headers=headers,
+                            timeout=12,
+                        )
+                        if res.status_code == 200:
+                            versions = res.json() or []
+                            if versions:
+                                chosen = next((v for v in versions if v.get("version_type") == "release"), versions[0])
+                                files = chosen.get("files") or []
+                                primary = next((f for f in files if f.get("primary")), files[0] if files else None)
+                                if primary and primary.get("url"):
+                                    orig = primary.get("filename") or f"{slug}-{mc_version}.jar"
+                                    chosen_fname = orig if orig.lower().startswith(prefix) else f"{prefix}{orig}"
+                                    cpath = os.path.join(cache_dir, chosen_fname)
+                                    tmp_path = cpath + ".tmp"
+                                    dl = requests.get(primary["url"], headers=headers, stream=True, timeout=30)
+                                    dl.raise_for_status()
+                                    with open(tmp_path, "wb") as out:
+                                        for chunk in dl.iter_content(chunk_size=65536):
+                                            if chunk:
+                                                out.write(chunk)
+                                    os.replace(tmp_path, cpath)
+                                    shutil.copy2(cpath, os.path.join(mods_dir, chosen_fname))
+                    except Exception:
+                        chosen_fname = None
+
+                if chosen_fname:
+                    installed_names.append(display_name)
+                    if slug == "fabric-api":
+                        paired_meta["fabric_api_file"] = chosen_fname
+                    elif slug == "sodium":
+                        paired_meta["sodium_file"] = chosen_fname
+                else:
+                    skipped.append(display_name)
+
+            try:
+                with open(os.path.join(inst_path, ".lowcore_paired_mods.json"), "w", encoding="utf-8") as f:
+                    json.dump(paired_meta, f, indent=2)
+            except Exception:
+                pass
+
+            self.signals.done.emit({
+                "instance": new_inst,
+                "version": mc_version,
+                "installed": installed_names,
+                "skipped": skipped,
+            })
         except Exception as e:
             self.signals.error.emit(str(e))
 
@@ -6458,6 +6668,8 @@ class MainWindow(QMainWindow):
             self.current_theme = ThemeManager.DEFAULT_THEME
         if ThemeManager.is_secret(self.current_theme) and self.current_theme not in self.unlocked_themes():
             self.current_theme = ThemeManager.DEFAULT_THEME
+        if ThemeManager.is_premium(self.current_theme) and not self.experimental_active():
+            self.current_theme = ThemeManager.DEFAULT_THEME
         if self.current_theme == "Leclerc":
             self.leclerc_images = load_leclerc_images(os.path.join(self.base_dir, "assets"), max_px=128)
 
@@ -6560,12 +6772,33 @@ class MainWindow(QMainWindow):
             if lbl is not None:
                 lbl.setText(status_txt)
 
-    def _init_discord_rpc(self):
+    def _sync_discord_rpc(self):
         try:
             from core.discord_rpc import DiscordRPCManager
-            DiscordRPCManager.get_instance()
+            is_prem = self.experimental_active()
+            spotify_on = bool(is_prem and self.config.get("pro_spotify_rpc_enabled", True))
+            rpc_custom = ""
+            if is_prem and bool(self.config.get("pro_rpc_enabled", False)):
+                rpc_custom = str(self.config.get("pro_rpc_text", "") or "").strip()
+            rpc_mgr = DiscordRPCManager.get_instance()
+            rpc_mgr.set_menu_presence(
+                custom_state=rpc_custom,
+                is_premium=is_prem,
+                spotify_enabled=spotify_on,
+            )
+            if hasattr(self, "lbl_pro_spotify_msg"):
+                song = getattr(rpc_mgr, "current_spotify_song", "")
+                if spotify_on and song:
+                    self.lbl_pro_spotify_msg.setText(f"🎵 Now playing: {song} (live on Discord RPC)")
+                elif spotify_on:
+                    self.lbl_pro_spotify_msg.setText("🎵 Waiting for Spotify playback on Desktop or Web Player…")
+                else:
+                    self.lbl_pro_spotify_msg.setText("")
         except Exception:
             pass
+
+    def _init_discord_rpc(self):
+        self._sync_discord_rpc()
         _trim_process_memory(clear_pixmap_cache=True)
 
     def _periodic_memory_trim(self):
@@ -6722,13 +6955,13 @@ class MainWindow(QMainWindow):
         return list(value) if isinstance(value, list) else []
 
     def refresh_theme_dropdown(self):
-        """Rebuilds the Settings theme list (secret themes only show once unlocked)."""
+        """Rebuilds the Settings theme list (secret and Pro themes only appear when unlocked/active)."""
         if not hasattr(self, "theme_dropdown"):
             return
         dd = self.theme_dropdown
         dd.blockSignals(True)
         dd.clear()
-        dd.addItems(ThemeManager.get_theme_names(self.unlocked_themes()))
+        dd.addItems(ThemeManager.get_theme_names(self.unlocked_themes(), include_premium=self.experimental_active()))
         dd.setCurrentText(self.current_theme)
         dd.blockSignals(False)
 
@@ -7040,14 +7273,14 @@ class MainWindow(QMainWindow):
         acc_bar.addWidget(self.btn_ms, stretch=1)
         card_layout.addLayout(acc_bar)
 
-        self.ram_title = QLabel(I18n.t("ram_alloc"))
-        self.ram_title.setObjectName("SectionLabel")
-        card_layout.addWidget(self.ram_title)
+        self.launch_profile_title = QLabel(I18n.t("launch_profile_hdr"))
+        self.launch_profile_title.setObjectName("SectionLabel")
+        card_layout.addWidget(self.launch_profile_title)
 
-        self.ram_dropdown = CustomDropdown(enable_delete=False, parent=self)
-        self._populate_ram_dropdown(target_mb=self.config.get("allocated_ram_mb", 4096))
-        self.ram_dropdown.currentIndexChanged.connect(self.on_ram_changed)
-        card_layout.addWidget(self.ram_dropdown)
+        self.launch_profile_dropdown = CustomDropdown(enable_delete=False, parent=self)
+        self._populate_launch_profile_dropdown(self.config.get("launch_profile", "balanced"))
+        self.launch_profile_dropdown.currentIndexChanged.connect(self.on_launch_profile_changed)
+        card_layout.addWidget(self.launch_profile_dropdown)
 
         dash_layout.addWidget(self.play_card)
 
@@ -7464,12 +7697,37 @@ class MainWindow(QMainWindow):
         self.btn_c_copy.setText(I18n.t("console_copied"))
         QTimer.singleShot(1500, lambda: self.btn_c_copy.setText(I18n.t("console_copy")))
 
+    def _populate_launch_profile_dropdown(self, target_profile: str = None):
+        if not hasattr(self, "launch_profile_dropdown"):
+            return
+        if target_profile is None:
+            target_profile = self.launch_profile_dropdown.currentData() or self.config.get("launch_profile", "balanced")
+        self.launch_profile_dropdown.blockSignals(True)
+        self.launch_profile_dropdown.clear()
+        profiles = [
+            (I18n.t("prof_balanced"), "balanced"),
+            (I18n.t("prof_pvp"), "pvp"),
+            (I18n.t("prof_fps"), "fps"),
+            (I18n.t("prof_shaders"), "shaders"),
+        ]
+        sel_idx = 0
+        for idx, (lbl, val) in enumerate(profiles):
+            self.launch_profile_dropdown.addItem(lbl, userData=val)
+            if val == target_profile:
+                sel_idx = idx
+        self.launch_profile_dropdown.setCurrentIndex(sel_idx)
+        self.launch_profile_dropdown.blockSignals(False)
+
     def _populate_ram_dropdown(self, target_mb: int = None):
+        if not hasattr(self, "ram_dropdown"):
+            return
         if target_mb is None:
-            target_mb = self.ram_dropdown.currentData() or self.config.get("allocated_ram_mb", 4096)
+            cur = self.ram_dropdown.currentData()
+            target_mb = cur if cur is not None else self.config.get("allocated_ram_mb", 0)
         self.ram_dropdown.blockSignals(True)
         self.ram_dropdown.clear()
         self.ram_options = [
+            (I18n.t("ram_auto_profile"), 0),
             ("2048 MB (2 GB)", 2048),
             ("3072 MB (3 GB)", 3072),
             (f"4096 MB (4 GB - {I18n.t('ram_recommended')})", 4096),
@@ -7478,7 +7736,7 @@ class MainWindow(QMainWindow):
             ("12288 MB (12 GB)", 12288),
             ("16384 MB (16 GB)", 16384),
         ]
-        sel_idx = 2
+        sel_idx = 0
         for idx, (lbl, val) in enumerate(self.ram_options):
             self.ram_dropdown.addItem(lbl, userData=val)
             if val == target_mb:
@@ -7554,7 +7812,7 @@ class MainWindow(QMainWindow):
         tc_l.addWidget(self.lbl_theme_sub)
 
         self.theme_dropdown = CustomDropdown(enable_delete=False, parent=self)
-        self.theme_dropdown.addItems(ThemeManager.get_theme_names(self.unlocked_themes()))
+        self.theme_dropdown.addItems(ThemeManager.get_theme_names(self.unlocked_themes(), include_premium=self.experimental_active()))
         self.theme_dropdown.setCurrentText(self.current_theme)
         self.theme_dropdown.currentIndexChanged.connect(
             lambda: self.on_theme_changed(self.theme_dropdown.currentText().replace("   ▾", ""))
@@ -7715,6 +7973,18 @@ class MainWindow(QMainWindow):
         self.multicore_dropdown.currentIndexChanged.connect(self._on_multicore_threads_changed)
         th_row.addWidget(self.multicore_dropdown, stretch=1)
         mc_l.addLayout(th_row)
+
+        ram_row = QHBoxLayout()
+        ram_row.setSpacing(10)
+        self.ram_title = QLabel(I18n.t("ram_alloc"))
+        self.ram_title.setObjectName("SettingsItemLabel")
+        ram_row.addWidget(self.ram_title)
+
+        self.ram_dropdown = CustomDropdown(enable_delete=False, parent=self)
+        self._populate_ram_dropdown(target_mb=self.config.get("allocated_ram_mb", 0))
+        self.ram_dropdown.currentIndexChanged.connect(self.on_ram_changed)
+        ram_row.addWidget(self.ram_dropdown, stretch=1)
+        mc_l.addLayout(ram_row)
 
         self.lbl_mc_tip = QLabel(I18n.t("multicore_tip"))
         self.lbl_mc_tip.setObjectName("MutedLabel")
@@ -8039,7 +8309,11 @@ class MainWindow(QMainWindow):
         self.inst_label.setText(I18n.t("active_inst"))
         self.btn_open_folder.setToolTip(I18n.t("inst_options_tooltip"))
         self.acc_title.setText(I18n.t("account"))
-        self.ram_title.setText(I18n.t("ram_alloc"))
+        if hasattr(self, "launch_profile_title"):
+            self.launch_profile_title.setText(I18n.t("launch_profile_hdr"))
+        self._populate_launch_profile_dropdown()
+        if hasattr(self, "ram_title"):
+            self.ram_title.setText(I18n.t("ram_alloc"))
         self.btn_new_inst.setText(I18n.t("new_instance"))
         self.btn_import_inst.setText(I18n.t("import_instance"))
         self.btn_import_inst.setToolTip(I18n.t("import_tooltip"))
@@ -8186,6 +8460,57 @@ class MainWindow(QMainWindow):
             self.btn_redeem.setText(I18n.t("exp_redeem"))
         if hasattr(self, "chk_experimental"):
             self.chk_experimental.setText(I18n.t("exp_enable"))
+        if hasattr(self, "lbl_pro_perks_hdr"):
+            self.lbl_pro_perks_hdr.setText(I18n.t("pro_perks_hdr"))
+        if hasattr(self, "lbl_pro_perks_sub"):
+            self.lbl_pro_perks_sub.setText(I18n.t("pro_perks_sub"))
+        if hasattr(self, "lbl_pro_hw_hdr"):
+            self.lbl_pro_hw_hdr.setText(I18n.t("pro_hw_hdr"))
+        if hasattr(self, "lbl_pro_hw_specs") and getattr(self, "_hw_profile_cache", None):
+            prof = self._hw_profile_cache
+            mode_txt = I18n.t("multicore_enable") if prof["multicore_enabled"] else "Single-Core"
+            self.lbl_pro_hw_specs.setText(
+                I18n.t(
+                    "pro_hw_specs",
+                    ram=prof["total_ram_mb"],
+                    phys=prof["physical_cores"],
+                    log=prof["logical_cores"],
+                    rec_ram=prof["recommended_ram_mb"],
+                    mode=mode_txt,
+                )
+            )
+        if hasattr(self, "btn_pro_hw_apply"):
+            self.btn_pro_hw_apply.setText(I18n.t("pro_hw_btn"))
+        if hasattr(self, "lbl_pro_qp_hdr"):
+            self.lbl_pro_qp_hdr.setText(I18n.t("pro_qp_hdr"))
+        if hasattr(self, "lbl_pro_qp_sub"):
+            self.lbl_pro_qp_sub.setText(I18n.t("pro_qp_sub"))
+        if hasattr(self, "chk_pro_qp"):
+            self.chk_pro_qp.setText(I18n.t("pro_qp_enable"))
+        if hasattr(self, "pro_qp_input"):
+            self.pro_qp_input.setPlaceholderText(I18n.t("pro_qp_ph"))
+        if hasattr(self, "btn_pro_qp_save"):
+            self.btn_pro_qp_save.setText(I18n.t("pro_qp_save"))
+        if hasattr(self, "lbl_pro_kits_hdr"):
+            self.lbl_pro_kits_hdr.setText(I18n.t("pro_kits_hdr"))
+        if hasattr(self, "lbl_pro_kits_sub"):
+            self.lbl_pro_kits_sub.setText(I18n.t("pro_kits_sub"))
+        if hasattr(self, "btn_kit_crystal"):
+            self.btn_kit_crystal.setText(I18n.t("pro_kit_crystal"))
+        if hasattr(self, "btn_kit_fps"):
+            self.btn_kit_fps.setText(I18n.t("pro_kit_fps"))
+        if hasattr(self, "btn_kit_smp"):
+            self.btn_kit_smp.setText(I18n.t("pro_kit_smp"))
+        if hasattr(self, "lbl_pro_rpc_hdr"):
+            self.lbl_pro_rpc_hdr.setText(I18n.t("pro_rpc_hdr"))
+        if hasattr(self, "chk_pro_spotify"):
+            self.chk_pro_spotify.setText(I18n.t("pro_spotify_enable"))
+        if hasattr(self, "chk_pro_rpc"):
+            self.chk_pro_rpc.setText(I18n.t("pro_rpc_enable"))
+        if hasattr(self, "pro_rpc_input"):
+            self.pro_rpc_input.setPlaceholderText(I18n.t("pro_rpc_ph"))
+        if hasattr(self, "btn_pro_rpc_save"):
+            self.btn_pro_rpc_save.setText(I18n.t("pro_rpc_save"))
         if hasattr(self, "lbl_horizon_title"):
             self.lbl_horizon_title.setText(I18n.t("horizon_title"))
         if hasattr(self, "lbl_horizon_desc"):
@@ -8414,10 +8739,174 @@ class MainWindow(QMainWindow):
         fl.setSpacing(10)
         self.chk_experimental = SwitchCheckBox(I18n.t("exp_enable"))
         self.chk_experimental.setChecked(bool(self.config.get("experimental_enabled", False)))
-        self.chk_experimental.toggled.connect(lambda v: self.config.set("experimental_enabled", bool(v)))
+        self.chk_experimental.toggled.connect(self._on_experimental_toggled)
         fl.addWidget(self.chk_experimental)
-        # >>> Put the switches / buttons of your premium features here (inside fl). <<<
-        # Anywhere else in the launcher, gate a feature with:  if self.experimental_active(): ...
+
+        # ---- Pro Perks Overview ----
+        fl.addSpacing(6)
+        self.lbl_pro_perks_hdr = QLabel(I18n.t("pro_perks_hdr"))
+        self.lbl_pro_perks_hdr.setObjectName("SectionLabel")
+        fl.addWidget(self.lbl_pro_perks_hdr)
+
+        self.lbl_pro_perks_sub = QLabel(I18n.t("pro_perks_sub"))
+        self.lbl_pro_perks_sub.setObjectName("MutedLabel")
+        self.lbl_pro_perks_sub.setWordWrap(True)
+        fl.addWidget(self.lbl_pro_perks_sub)
+
+        # ---- Pro Feature 1: Hardware Auto-Tuner & Multicore Optimizer ----
+        fl.addSpacing(8)
+        self.lbl_pro_hw_hdr = QLabel(I18n.t("pro_hw_hdr"))
+        self.lbl_pro_hw_hdr.setObjectName("SectionLabel")
+        fl.addWidget(self.lbl_pro_hw_hdr)
+
+        from core.optimization import OptimizationEngine
+        self._hw_profile_cache = OptimizationEngine.recommend_hardware_profile()
+        hw_mode_lbl = I18n.t("multicore_enable") if self._hw_profile_cache["multicore_enabled"] else "Single-Core"
+        self.lbl_pro_hw_specs = QLabel(
+            I18n.t(
+                "pro_hw_specs",
+                ram=self._hw_profile_cache["total_ram_mb"],
+                phys=self._hw_profile_cache["physical_cores"],
+                log=self._hw_profile_cache["logical_cores"],
+                rec_ram=self._hw_profile_cache["recommended_ram_mb"],
+                mode=hw_mode_lbl,
+            )
+        )
+        self.lbl_pro_hw_specs.setObjectName("MutedLabel")
+        self.lbl_pro_hw_specs.setWordWrap(True)
+        fl.addWidget(self.lbl_pro_hw_specs)
+
+        hw_row = QHBoxLayout()
+        hw_row.setSpacing(10)
+        self.btn_pro_hw_apply = AnimatedButton(I18n.t("pro_hw_btn"))
+        self.btn_pro_hw_apply.setObjectName("PillButton")
+        self.btn_pro_hw_apply.setFixedHeight(36)
+        self.btn_pro_hw_apply.clicked.connect(self._apply_hardware_autotune)
+        hw_row.addWidget(self.btn_pro_hw_apply)
+        hw_row.addStretch(1)
+        fl.addLayout(hw_row)
+
+        self.lbl_pro_hw_msg = QLabel("")
+        self.lbl_pro_hw_msg.setObjectName("MutedLabel")
+        self.lbl_pro_hw_msg.setWordWrap(True)
+        fl.addWidget(self.lbl_pro_hw_msg)
+
+        # ---- Pro Feature 2: Direct Server Quick-Launch & Live Ping ----
+        fl.addSpacing(8)
+        self.lbl_pro_qp_hdr = QLabel(I18n.t("pro_qp_hdr"))
+        self.lbl_pro_qp_hdr.setObjectName("SectionLabel")
+        fl.addWidget(self.lbl_pro_qp_hdr)
+
+        self.lbl_pro_qp_sub = QLabel(I18n.t("pro_qp_sub"))
+        self.lbl_pro_qp_sub.setObjectName("MutedLabel")
+        self.lbl_pro_qp_sub.setWordWrap(True)
+        fl.addWidget(self.lbl_pro_qp_sub)
+
+        self.chk_pro_qp = SwitchCheckBox(I18n.t("pro_qp_enable"))
+        self.chk_pro_qp.setChecked(bool(self.config.get("pro_quickplay_enabled", False)))
+        self.chk_pro_qp.toggled.connect(self._on_pro_qp_toggled)
+        fl.addWidget(self.chk_pro_qp)
+
+        qp_row = QHBoxLayout()
+        qp_row.setSpacing(8)
+        self.pro_qp_input = QLineEdit(str(self.config.get("pro_quickplay_server", "") or ""))
+        self.pro_qp_input.setPlaceholderText(I18n.t("pro_qp_ph"))
+        self.pro_qp_input.setMaxLength(100)
+        self.pro_qp_input.setFixedHeight(36)
+        self.pro_qp_input.returnPressed.connect(self._apply_pro_qp_server)
+        qp_row.addWidget(self.pro_qp_input, stretch=1)
+
+        self.btn_pro_qp_save = AnimatedButton(I18n.t("pro_qp_save"))
+        self.btn_pro_qp_save.setObjectName("PillButton")
+        self.btn_pro_qp_save.setFixedHeight(36)
+        self.btn_pro_qp_save.clicked.connect(self._apply_pro_qp_server)
+        qp_row.addWidget(self.btn_pro_qp_save)
+        fl.addLayout(qp_row)
+
+        self.lbl_pro_qp_msg = QLabel("")
+        self.lbl_pro_qp_msg.setObjectName("MutedLabel")
+        self.lbl_pro_qp_msg.setWordWrap(True)
+        fl.addWidget(self.lbl_pro_qp_msg)
+
+        # ---- Pro Feature 2: 1-Click Pro Instance Kits ----
+        fl.addSpacing(8)
+        self.lbl_pro_kits_hdr = QLabel(I18n.t("pro_kits_hdr"))
+        self.lbl_pro_kits_hdr.setObjectName("SectionLabel")
+        fl.addWidget(self.lbl_pro_kits_hdr)
+
+        self.lbl_pro_kits_sub = QLabel(I18n.t("pro_kits_sub"))
+        self.lbl_pro_kits_sub.setObjectName("MutedLabel")
+        self.lbl_pro_kits_sub.setWordWrap(True)
+        fl.addWidget(self.lbl_pro_kits_sub)
+
+        kits_row = QHBoxLayout()
+        kits_row.setSpacing(8)
+        self.btn_kit_crystal = AnimatedButton(I18n.t("pro_kit_crystal"))
+        self.btn_kit_crystal.setObjectName("PillButton")
+        self.btn_kit_crystal.setFixedHeight(36)
+        self.btn_kit_crystal.clicked.connect(lambda: self._create_pro_kit_instance("crystal"))
+        kits_row.addWidget(self.btn_kit_crystal, stretch=1)
+
+        self.btn_kit_fps = AnimatedButton(I18n.t("pro_kit_fps"))
+        self.btn_kit_fps.setObjectName("PillButton")
+        self.btn_kit_fps.setFixedHeight(36)
+        self.btn_kit_fps.clicked.connect(lambda: self._create_pro_kit_instance("fps"))
+        kits_row.addWidget(self.btn_kit_fps, stretch=1)
+
+        self.btn_kit_smp = AnimatedButton(I18n.t("pro_kit_smp"))
+        self.btn_kit_smp.setObjectName("PillButton")
+        self.btn_kit_smp.setFixedHeight(36)
+        self.btn_kit_smp.clicked.connect(lambda: self._create_pro_kit_instance("smp"))
+        kits_row.addWidget(self.btn_kit_smp, stretch=1)
+        fl.addLayout(kits_row)
+
+        self.lbl_pro_kits_msg = QLabel("")
+        self.lbl_pro_kits_msg.setObjectName("MutedLabel")
+        self.lbl_pro_kits_msg.setWordWrap(True)
+        fl.addWidget(self.lbl_pro_kits_msg)
+
+        # ---- Pro Feature 3: Custom Discord RPC & Spotify Now Playing ----
+        fl.addSpacing(8)
+        self.lbl_pro_rpc_hdr = QLabel(I18n.t("pro_rpc_hdr"))
+        self.lbl_pro_rpc_hdr.setObjectName("SectionLabel")
+        fl.addWidget(self.lbl_pro_rpc_hdr)
+
+        self.chk_pro_spotify = SwitchCheckBox(I18n.t("pro_spotify_enable"))
+        self.chk_pro_spotify.setChecked(bool(self.config.get("pro_spotify_rpc_enabled", True)))
+        self.chk_pro_spotify.toggled.connect(self._on_pro_spotify_toggled)
+        fl.addWidget(self.chk_pro_spotify)
+
+        self.lbl_pro_spotify_msg = QLabel("")
+        self.lbl_pro_spotify_msg.setObjectName("MutedLabel")
+        self.lbl_pro_spotify_msg.setWordWrap(True)
+        fl.addWidget(self.lbl_pro_spotify_msg)
+
+        self.chk_pro_rpc = SwitchCheckBox(I18n.t("pro_rpc_enable"))
+        self.chk_pro_rpc.setChecked(bool(self.config.get("pro_rpc_enabled", False)))
+        self.chk_pro_rpc.toggled.connect(self._on_pro_rpc_toggled)
+        fl.addWidget(self.chk_pro_rpc)
+
+        rpc_row = QHBoxLayout()
+        rpc_row.setSpacing(8)
+        self.pro_rpc_input = QLineEdit(str(self.config.get("pro_rpc_text", "") or ""))
+        self.pro_rpc_input.setPlaceholderText(I18n.t("pro_rpc_ph"))
+        self.pro_rpc_input.setMaxLength(80)
+        self.pro_rpc_input.setFixedHeight(36)
+        self.pro_rpc_input.returnPressed.connect(self._apply_custom_rpc_status)
+        rpc_row.addWidget(self.pro_rpc_input, stretch=1)
+
+        self.btn_pro_rpc_save = AnimatedButton(I18n.t("pro_rpc_save"))
+        self.btn_pro_rpc_save.setObjectName("PillButton")
+        self.btn_pro_rpc_save.setFixedHeight(36)
+        self.btn_pro_rpc_save.clicked.connect(self._apply_custom_rpc_status)
+        rpc_row.addWidget(self.btn_pro_rpc_save)
+        fl.addLayout(rpc_row)
+
+        self.lbl_pro_rpc_msg = QLabel("")
+        self.lbl_pro_rpc_msg.setObjectName("MutedLabel")
+        self.lbl_pro_rpc_msg.setWordWrap(True)
+        fl.addWidget(self.lbl_pro_rpc_msg)
+
         self._build_horizon_section(fl)
         layout.addWidget(self.exp_features_frame)
 
@@ -8617,6 +9106,286 @@ class MainWindow(QMainWindow):
         """True only with a valid access code AND the 'Enable experimental features' switch on."""
         return self.license.is_unlocked() and bool(self.config.get("experimental_enabled", False))
 
+    def _on_experimental_toggled(self, val: bool):
+        self.config.set("experimental_enabled", bool(val))
+        if not self.experimental_active() and ThemeManager.is_premium(self.current_theme):
+            self.on_theme_changed(ThemeManager.DEFAULT_THEME)
+        self.refresh_theme_dropdown()
+        self._sync_discord_rpc()
+
+    def _apply_hardware_autotune(self):
+        if not self.experimental_active():
+            return
+        from core.optimization import OptimizationEngine
+        prof = OptimizationEngine.recommend_hardware_profile()
+        self._hw_profile_cache = prof
+        rec_ram = prof["recommended_ram_mb"]
+        mc_on = prof["multicore_enabled"]
+
+        self.config.set("allocated_ram_mb", rec_ram)
+        self.config.set("multicore_enabled", mc_on)
+        self.config.set("multicore_cores", 0)
+        self.config.set("multicore_threads", 0)
+
+        if hasattr(self, "ram_dropdown"):
+            self._populate_ram_dropdown(target_mb=rec_ram)
+        if hasattr(self, "chk_multicore"):
+            self.chk_multicore.blockSignals(True)
+            self.chk_multicore.setChecked(mc_on)
+            self.chk_multicore.blockSignals(False)
+        if hasattr(self, "multicore_cores_dropdown"):
+            self.multicore_cores_dropdown.setEnabled(mc_on)
+            self._populate_multicore_cores_dropdown(target_cores=0)
+        if hasattr(self, "multicore_dropdown"):
+            self.multicore_dropdown.setEnabled(mc_on)
+            self._populate_multicore_dropdown(target_threads=0)
+        self._apply_multicore_pools()
+
+        mode_txt = I18n.t("multicore_enable") if mc_on else "Single-Core"
+        if hasattr(self, "lbl_pro_hw_msg"):
+            self.lbl_pro_hw_msg.setStyleSheet("font-size: 12px; font-weight: 600; color: #3FB950; background: transparent; border: none;")
+            self.lbl_pro_hw_msg.setText(I18n.t("pro_hw_applied", ram=rec_ram, mode=mode_txt))
+
+    def _on_pro_qp_toggled(self, val: bool):
+        self.config.set("pro_quickplay_enabled", bool(val))
+        srv = self.pro_qp_input.text().strip() if hasattr(self, "pro_qp_input") else ""
+        if val and srv:
+            self._apply_pro_qp_server()
+        elif hasattr(self, "lbl_pro_qp_msg") and not val:
+            self.lbl_pro_qp_msg.setText("")
+
+    def _apply_pro_qp_server(self):
+        if not self.experimental_active():
+            return
+        srv = self.pro_qp_input.text().strip() if hasattr(self, "pro_qp_input") else ""
+        if not srv:
+            self.config.set("pro_quickplay_server", "")
+            self.config.set("pro_quickplay_enabled", False)
+            if hasattr(self, "chk_pro_qp"):
+                self.chk_pro_qp.setChecked(False)
+            if hasattr(self, "lbl_pro_qp_msg"):
+                self.lbl_pro_qp_msg.setStyleSheet("font-size: 12px; font-weight: 600; color: #E5534B; background: transparent; border: none;")
+                self.lbl_pro_qp_msg.setText("Cleared Quick-Launch server.")
+            return
+
+        self.config.set("pro_quickplay_server", srv)
+        self.config.set("pro_quickplay_enabled", True)
+        if hasattr(self, "chk_pro_qp"):
+            self.chk_pro_qp.blockSignals(True)
+            self.chk_pro_qp.setChecked(True)
+            self.chk_pro_qp.blockSignals(False)
+        if hasattr(self, "lbl_pro_qp_msg"):
+            self.lbl_pro_qp_msg.setStyleSheet("font-size: 12px; font-weight: 600; color: #A0A8B8; background: transparent; border: none;")
+            self.lbl_pro_qp_msg.setText(f"Saved {srv} — checking live server status…")
+        if hasattr(self, "btn_pro_qp_save"):
+            self.btn_pro_qp_save.setEnabled(False)
+
+        worker = ServerPingWorker(srv)
+        worker.signals.done.connect(self._on_pro_qp_ping_done)
+        self.threadpool.start(worker)
+
+    def _on_pro_qp_ping_done(self, res: dict):
+        if hasattr(self, "btn_pro_qp_save"):
+            self.btn_pro_qp_save.setEnabled(True)
+        if not hasattr(self, "lbl_pro_qp_msg"):
+            return
+        addr = res.get("address", "")
+        if res.get("online"):
+            onl = res.get("players_online", 0)
+            mx = res.get("players_max", 0)
+            ms = res.get("latency_ms", 0)
+            self.lbl_pro_qp_msg.setStyleSheet("font-size: 12px; font-weight: 600; color: #3FB950; background: transparent; border: none;")
+            self.lbl_pro_qp_msg.setText(f"● {addr} online — {onl:,}/{mx:,} players · {ms}ms (Auto-join ready on Play!)")
+        else:
+            self.lbl_pro_qp_msg.setStyleSheet("font-size: 12px; font-weight: 600; color: #E3B341; background: transparent; border: none;")
+            self.lbl_pro_qp_msg.setText(f"Saved {addr} (ping timed out — Minecraft will still auto-join when you press PLAY).")
+
+    def _set_kit_buttons_enabled(self, enabled: bool):
+        for attr in ("btn_kit_crystal", "btn_kit_fps", "btn_kit_smp"):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setEnabled(enabled)
+
+    def _create_pro_kit_instance(self, kit_id: str):
+        if not self.experimental_active():
+            return
+        kits = {
+            "crystal": {
+                "name": "Crystal PvP Pro",
+                "version": "1.21.4",
+                "loader": "Fabric",
+                "icon": "obsidian",
+                "mods": [
+                    ("fabric-api", "Fabric API"),
+                    ("sodium", "Sodium"),
+                    ("lithium", "Lithium"),
+                    ("ferrite-core", "FerriteCore"),
+                    ("entityculling", "Entity Culling"),
+                    ("immediatelyfast", "ImmediatelyFast"),
+                    ("modmenu", "Mod Menu"),
+                    ("no-chat-reports", "No Chat Reports"),
+                ],
+                "mod_cfg": {
+                    "theme": "crimson_pro",
+                    "chroma": False,
+                    "customFont": True,
+                    "modules": {
+                        "fps_booster": {"enabled": True},
+                        "render_optimizer": {"enabled": True, "settings": {"disableShadows": True}},
+                        "memory_optimizer": {"enabled": True},
+                        "multi_core": {"enabled": True},
+                        "totem_counter": {"enabled": True},
+                        "crystal_supply": {"enabled": True},
+                        "target_hud": {"enabled": True},
+                        "armor_status": {"enabled": True},
+                        "cps": {"enabled": True},
+                        "fps": {"enabled": True},
+                        "ping": {"enabled": True},
+                        "nametag_prefix": {"enabled": True, "settings": {"crown": True}},
+                    },
+                },
+            },
+            "fps": {
+                "name": "Max FPS Low-End",
+                "version": "1.21.1",
+                "loader": "Fabric",
+                "icon": "diamond",
+                "mods": [
+                    ("fabric-api", "Fabric API"),
+                    ("sodium", "Sodium"),
+                    ("lithium", "Lithium"),
+                    ("ferrite-core", "FerriteCore"),
+                    ("entityculling", "Entity Culling"),
+                    ("moreculling", "More Culling"),
+                    ("immediatelyfast", "ImmediatelyFast"),
+                    ("badoptimizations", "BadOptimizations"),
+                ],
+                "mod_cfg": {
+                    "theme": "cyber_emerald",
+                    "chroma": False,
+                    "customFont": True,
+                    "modules": {
+                        "fps_booster": {
+                            "enabled": True,
+                            "settings": {
+                                "fastMath": True,
+                                "entityCulling": True,
+                                "entityDistance": 24,
+                                "itemCulling": True,
+                                "itemDistance": 12,
+                                "blockEntityCulling": True,
+                                "blockEntityDistance": 20,
+                                "particleLimit": True,
+                                "maxParticles": 300,
+                                "particleDistanceCull": True,
+                                "particleDistance": 16,
+                                "skipVignette": True,
+                            },
+                        },
+                        "render_optimizer": {"enabled": True, "settings": {"disableShadows": True, "skipAnimatedTextures": True}},
+                        "memory_optimizer": {"enabled": True, "settings": {"threshold": 78}},
+                        "multi_core": {"enabled": True},
+                        "fps": {"enabled": True},
+                        "cps": {"enabled": True},
+                    },
+                },
+            },
+            "smp": {
+                "name": "SMP Vanilla+ Pro",
+                "version": "1.21.11",
+                "loader": "Fabric",
+                "icon": "grass",
+                "mods": [
+                    ("fabric-api", "Fabric API"),
+                    ("sodium", "Sodium"),
+                    ("lithium", "Lithium"),
+                    ("ferrite-core", "FerriteCore"),
+                    ("entityculling", "Entity Culling"),
+                    ("iris", "Iris Shaders"),
+                    ("appleskin", "AppleSkin"),
+                    ("modmenu", "Mod Menu"),
+                ],
+                "mod_cfg": {
+                    "theme": "royal_gold",
+                    "chroma": False,
+                    "customFont": True,
+                    "modules": {
+                        "fps_booster": {"enabled": True},
+                        "memory_optimizer": {"enabled": True},
+                        "multi_core": {"enabled": True},
+                        "coordinates": {"enabled": True},
+                        "compass": {"enabled": True},
+                        "potion_effects": {"enabled": True},
+                        "armor_status": {"enabled": True},
+                        "waypoints": {"enabled": True},
+                        "fps": {"enabled": True},
+                        "ping": {"enabled": True},
+                    },
+                },
+            },
+        }
+        spec = kits.get(kit_id)
+        if not spec:
+            return
+        self._set_kit_buttons_enabled(False)
+        if hasattr(self, "lbl_pro_kits_msg"):
+            self.lbl_pro_kits_msg.setStyleSheet("font-size: 12px; font-weight: 600; color: #A0A8B8; background: transparent; border: none;")
+            self.lbl_pro_kits_msg.setText(f"Creating '{spec['name']}' (MC {spec['version']}) and downloading mods…")
+
+        worker = ProKitInstallerWorker(self.config.get("game_dir"), self.inst_mgr, spec)
+        worker.signals.progress.connect(self._on_pro_kit_progress)
+        worker.signals.done.connect(self._on_pro_kit_done)
+        worker.signals.error.connect(self._on_pro_kit_error)
+        self.threadpool.start(worker)
+
+    def _on_pro_kit_progress(self, msg: str):
+        if hasattr(self, "lbl_pro_kits_msg"):
+            self.lbl_pro_kits_msg.setText(msg)
+
+    def _on_pro_kit_done(self, payload: dict):
+        self._set_kit_buttons_enabled(True)
+        new_inst = payload["instance"]
+        mc_ver = payload["version"]
+        installed = payload.get("installed") or []
+        skipped = payload.get("skipped") or []
+        self.content_browser_user_overridden = False
+        self.config.set("active_instance", os.path.basename(new_inst["path"]))
+        self.refresh_instances()
+        if hasattr(self, "lbl_pro_kits_msg"):
+            self.lbl_pro_kits_msg.setStyleSheet("font-size: 12px; font-weight: 600; color: #3FB950; background: transparent; border: none;")
+            summary = I18n.t("pro_kit_created", name=new_inst["name"], ver=mc_ver, count=len(installed))
+            mods_preview = ", ".join(installed)
+            if skipped:
+                summary += f" ({mods_preview}; skipped unavailable on {mc_ver}: {', '.join(skipped)})"
+            elif mods_preview:
+                summary += f" ({mods_preview})"
+            self.lbl_pro_kits_msg.setText(summary)
+
+    def _on_pro_kit_error(self, err: str):
+        self._set_kit_buttons_enabled(True)
+        if hasattr(self, "lbl_pro_kits_msg"):
+            self.lbl_pro_kits_msg.setStyleSheet("font-size: 12px; font-weight: 600; color: #E5534B; background: transparent; border: none;")
+            self.lbl_pro_kits_msg.setText(f"Kit install failed: {err}")
+
+    def _on_pro_spotify_toggled(self, val: bool):
+        self.config.set("pro_spotify_rpc_enabled", bool(val))
+        self._sync_discord_rpc()
+
+    def _on_pro_rpc_toggled(self, val: bool):
+        self.config.set("pro_rpc_enabled", bool(val))
+        self._sync_discord_rpc()
+
+    def _apply_custom_rpc_status(self):
+        if hasattr(self, "pro_rpc_input"):
+            self.config.set("pro_rpc_text", self.pro_rpc_input.text().strip()[:80])
+        if hasattr(self, "chk_pro_rpc"):
+            self.chk_pro_rpc.setChecked(True)
+            self.config.set("pro_rpc_enabled", True)
+        self._sync_discord_rpc()
+        if hasattr(self, "lbl_pro_rpc_msg"):
+            self.lbl_pro_rpc_msg.setStyleSheet("font-size: 12px; font-weight: 600; color: #3FB950; background: transparent; border: none;")
+            self.lbl_pro_rpc_msg.setText(I18n.t("pro_rpc_saved"))
+
     def _set_exp_message(self, text: str, ok: bool = None):
         color = "#3FB950" if ok is True else ("#E5534B" if ok is False else None)
         base = "font-size: 12px; font-weight: 600; background: transparent; border: none;"
@@ -8655,6 +9424,13 @@ class MainWindow(QMainWindow):
         if ok:
             self._redeem_fails = 0
             self.exp_code_input.clear()
+            self.config.set("experimental_enabled", True)
+            if hasattr(self, "chk_experimental"):
+                self.chk_experimental.blockSignals(True)
+                self.chk_experimental.setChecked(True)
+                self.chk_experimental.blockSignals(False)
+            self.refresh_theme_dropdown()
+            self._sync_discord_rpc()
             self._set_exp_message(msg, ok=True)
         else:
             self._redeem_fails += 1
@@ -10146,7 +10922,7 @@ class MainWindow(QMainWindow):
                 self.status_lbl.setText("Game terminated.")
                 self.launch_btn.setEnabled(True)
                 self.animate_progress_bar(expand=False)
-                DiscordRPCManager.get_instance().set_menu_presence()
+                self._sync_discord_rpc()
                 self.show_alert("Terminated", "Minecraft process was force-closed.")
             except Exception as e:
                 self.show_alert("Error", f"Could not kill process: {e}", is_error=True)
@@ -10164,10 +10940,15 @@ class MainWindow(QMainWindow):
             self.refresh_main_console_display()
         QTimer.singleShot(120, lambda: _trim_process_memory(True))
 
+    def on_launch_profile_changed(self, index: int):
+        val = self.launch_profile_dropdown.itemData(index)
+        if val:
+            self.config.set("launch_profile", val)
+
     def on_ram_changed(self, index: int):
         val = self.ram_dropdown.itemData(index)
-        if val:
-            self.config.set("allocated_ram_mb", val)
+        if val is not None:
+            self.config.set("allocated_ram_mb", int(val))
 
     def refresh_accounts(self):
         self.account_box.blockSignals(True)
@@ -10364,7 +11145,25 @@ class MainWindow(QMainWindow):
         loader = inst_data.get("loader", "Fabric")
         instance_dir = inst_data.get("path")
         root_dir = self.config.get("game_dir")
-        selected_ram = self.ram_dropdown.currentData() or 4096
+        manual_ram = self.ram_dropdown.currentData() if hasattr(self, "ram_dropdown") else self.config.get("allocated_ram_mb", 0)
+        try:
+            manual_ram = int(manual_ram or 0)
+        except (TypeError, ValueError):
+            manual_ram = 0
+        if manual_ram > 0:
+            selected_ram = manual_ram
+        else:
+            from core.optimization import OptimizationEngine
+            hw = OptimizationEngine.recommend_hardware_profile()
+            rec_ram = int(hw.get("recommended_ram_mb", 4096))
+            tot_ram = int(hw.get("total_ram_mb", 8192))
+            prof_id = str(self.config.get("launch_profile", "balanced") or "balanced").lower()
+            if prof_id == "fps":
+                selected_ram = max(2048, min(4096, rec_ram))
+            elif prof_id == "shaders":
+                selected_ram = min(8192, max(rec_ram, 6144)) if tot_ram >= 12000 else max(3072, rec_ram)
+            else:
+                selected_ram = rec_ram
 
         custom_res = {
             "width": self.config.get("res_width", 1280),

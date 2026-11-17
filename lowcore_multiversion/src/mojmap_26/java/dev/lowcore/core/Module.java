@@ -36,6 +36,7 @@ public final class Module {
     public final List<Setting> settings = new ArrayList<>();
 
     public boolean enabled;
+    public boolean premium;
     public boolean favorite;
     public int key = -1;
     public boolean hud;
@@ -76,6 +77,11 @@ public final class Module {
 
     public Module key(int key) {
         this.key = key;
+        return this;
+    }
+
+    public Module premium() {
+        this.premium = true;
         return this;
     }
 
@@ -155,6 +161,10 @@ public final class Module {
     }
 
     public void setEnabled(boolean value) {
+        if (value && premium && !LauncherGuard.checkPremiumGate(id.hashCode())) {
+            this.enabled = false;
+            return;
+        }
         if (this.enabled == value) return;
         this.enabled = value;
         if (value) {

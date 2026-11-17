@@ -51,10 +51,10 @@ jobs:
           echo "dir=$LAUNCHER_DIR" >> "$GITHUB_OUTPUT"
           mkdir -p "$LAUNCHER_DIR/ui" "$LAUNCHER_DIR/core" "$LAUNCHER_DIR/assets"
 
-          cp -f public/downloads/ui/*.py "$LAUNCHER_DIR/ui/"
-          cp -f public/downloads/core/*.py "$LAUNCHER_DIR/core/"
-          cp -f public/downloads/assets/rshift.png "$LAUNCHER_DIR/assets/rshift.png"
-          cp -f public/downloads/linux/install.sh "$LAUNCHER_DIR/install.sh"
+          if [ -d "public/downloads/ui" ]; then cp -f public/downloads/ui/*.py "$LAUNCHER_DIR/ui/"; fi
+          if [ -d "public/downloads/core" ]; then cp -f public/downloads/core/*.py "$LAUNCHER_DIR/core/"; fi
+          if [ -f "public/downloads/assets/rshift.png" ]; then cp -f public/downloads/assets/rshift.png "$LAUNCHER_DIR/assets/rshift.png"; fi
+          if [ -f "public/downloads/linux/install.sh" ]; then cp -f public/downloads/linux/install.sh "$LAUNCHER_DIR/install.sh"; fi
           find "$LAUNCHER_DIR" -name "__pycache__" -type d -exec rm -rf {} + || true
 
       - name: Set up Python 3.11
@@ -154,8 +154,8 @@ jobs:
           "dir=$dir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
           New-Item -ItemType Directory -Force -Path "$dir/ui", "$dir/core", "$dir/assets" | Out-Null
-          Copy-Item -Force "public/downloads/ui/*.py" "$dir/ui/"
-          Copy-Item -Force "public/downloads/core/*.py" "$dir/core/"
+          if (Test-Path "public/downloads/ui") { Copy-Item -Force "public/downloads/ui/*.py" "$dir/ui/" }
+          if (Test-Path "public/downloads/core") { Copy-Item -Force "public/downloads/core/*.py" "$dir/core/" }
           if (Test-Path "public/downloads/assets/rshift.png") {
             Copy-Item -Force "public/downloads/assets/rshift.png" "$dir/assets/rshift.png"
           }
@@ -240,59 +240,64 @@ jobs:
             $iconParam = '; IconFilename: "{app}\assets\logo.ico"'
           }
 
-          $iss = @"
-[Setup]
-AppId={{C78E4F10-5629-4B9A-992B-0E49D372861F}
-AppName=LowCore Client
-AppVersion=$appVer
-AppPublisher=LowCore Studios
-AppPublisherURL=https://github.com/lowcorelauncher/LowCore-Launcher-WEBSITE-
-AppSupportURL=https://github.com/lowcorelauncher/LowCore-Launcher-WEBSITE-
-AppUpdatesURL=https://github.com/lowcorelauncher/LowCore-Launcher-WEBSITE-/releases
-DefaultDirName={autopf}\LowCoreClient
-DefaultGroupName=LowCore Client
-OutputDir=$outDir
-OutputBaseFilename=LowCoreClientSetup
-$iconLine
-UninstallDisplayIcon={app}\main.exe
-Compression=lzma2
-SolidCompression=yes
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
-DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
-WizardStyle=modern dynamic
-CloseApplications=force
-VersionInfoVersion=$ver4
-VersionInfoCompany=LowCore Studios
-VersionInfoDescription=LowCore Client Setup
-VersionInfoCopyright=Copyright (C) 2026 LowCore Studios
-VersionInfoProductName=LowCore Client
-VersionInfoProductVersion=$ver4
-
-[Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-
-[Files]
-Source: "$distDir\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-
-[Icons]
-Name: "{group}\LowCore Client"; Filename: "{app}\main.exe"; WorkingDir: "{app}"$iconParam
-Name: "{autodesktop}\LowCore Client"; Filename: "{app}\main.exe"; WorkingDir: "{app}"$iconParam; Tasks: desktopicon
-
-[Run]
-Filename: "{app}\main.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,LowCore Client}"; Flags: nowait postinstall skipifsilent
-"@
+          $issLines = @(
+            '[Setup]'
+            'AppId={{C78E4F10-5629-4B9A-992B-0E49D372861F}'
+            'AppName=LowCore Client'
+            "AppVersion=$appVer"
+            'AppPublisher=LowCore Studios'
+            'AppPublisherURL=https://github.com/lowcorelauncher/LowCore-Launcher-WEBSITE-'
+            'AppSupportURL=https://github.com/lowcorelauncher/LowCore-Launcher-WEBSITE-'
+            'AppUpdatesURL=https://github.com/lowcorelauncher/LowCore-Launcher-WEBSITE-/releases'
+            'DefaultDirName={autopf}\LowCoreClient'
+            'DefaultGroupName=LowCore Client'
+            "OutputDir=$outDir"
+            'OutputBaseFilename=LowCoreClientSetup'
+            $iconLine
+            'UninstallDisplayIcon={app}\main.exe'
+            'Compression=lzma2'
+            'SolidCompression=yes'
+            'ArchitecturesAllowed=x64compatible'
+            'ArchitecturesInstallIn64BitMode=x64compatible'
+            'DisableProgramGroupPage=yes'
+            'PrivilegesRequired=lowest'
+            'WizardStyle=modern dynamic'
+            'CloseApplications=force'
+            "VersionInfoVersion=$ver4"
+            'VersionInfoCompany=LowCore Studios'
+            'VersionInfoDescription=LowCore Client Setup'
+            'VersionInfoCopyright=Copyright (C) 2026 LowCore Studios'
+            'VersionInfoProductName=LowCore Client'
+            "VersionInfoProductVersion=$ver4"
+            ''
+            '[Tasks]'
+            'Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"'
+            ''
+            '[Files]'
+            ('Source: "' + $distDir + '\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs')
+            ''
+            '[Icons]'
+            ('Name: "{group}\LowCore Client"; Filename: "{app}\main.exe"; WorkingDir: "{app}"' + $iconParam)
+            ('Name: "{autodesktop}\LowCore Client"; Filename: "{app}\main.exe"; WorkingDir: "{app}"' + $iconParam + '; Tasks: desktopicon')
+            ''
+            '[Run]'
+            'Filename: "{app}\main.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,LowCore Client}"; Flags: nowait postinstall skipifsilent'
+          )
           $issPath = Join-Path $env:RUNNER_TEMP "lowcore_ci.iss"
-          $iss | Out-File -FilePath $issPath -Encoding utf8
+          ($issLines -join "`r`n") | Out-File -FilePath $issPath -Encoding utf8
           & $iscc $issPath
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload Windows artifact
+          $winPatchZip = Join-Path $outDir "LowCoreClient-win64-patch.zip"
+          Compress-Archive -Path "$distDir\*" -DestinationPath $winPatchZip -Force
+
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: LowCoreClient-Windows
-          path: release_out_win/LowCoreClientSetup.exe
+          path: |
+            release_out_win/LowCoreClientSetup.exe
+            release_out_win/LowCoreClient-win64-patch.zip
 
   publish-release:
     name: Attach Windows & Linux to GitHub Release
@@ -313,3 +318,4 @@ Filename: "{app}\main.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram
           files: |
             release_assets/LowCoreClient-Linux.zip
             release_assets/LowCoreClientSetup.exe
+            release_assets/LowCoreClient-win64-patch.zip

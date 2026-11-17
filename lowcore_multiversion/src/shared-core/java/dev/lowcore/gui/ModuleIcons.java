@@ -28,13 +28,13 @@ public final class ModuleIcons {
     public static String keyForModule(String id) {
         if (id == null) return "default";
         return switch (id) {
-            case "fps_booster" -> "bolt";
-            case "render_optimizer" -> "spark";
+            case "fps_booster", "multi_core" -> "bolt";
+            case "render_optimizer", "crystal_supply" -> "spark";
             case "memory_optimizer", "memory" -> "ram";
             case "fps" -> "gauge";
             case "coordinates" -> "pin";
             case "waypoints" -> "flag";
-            case "death_info" -> "skull";
+            case "death_info", "totem_counter" -> "skull";
             case "keystrokes" -> "keys";
             case "cps" -> "mouse";
             case "compass" -> "compass";
@@ -108,14 +108,14 @@ public final class ModuleIcons {
     public static String[] forModule(String id) {
         if (id == null) return DEFAULT;
         return switch (id) {
-            case "fps_booster" -> BOLT;
-            case "render_optimizer" -> SPARK;
+            case "fps_booster", "multi_core" -> BOLT;
+            case "render_optimizer", "crystal_supply" -> SPARK;
             case "memory_optimizer" -> RAM;
             case "fps" -> GAUGE;
             case "memory" -> RAM;
             case "coordinates" -> PIN;
             case "waypoints" -> FLAG;
-            case "death_info" -> SKULL;
+            case "death_info", "totem_counter" -> SKULL;
             case "keystrokes" -> KEYS;
             case "cps" -> MOUSE;
             case "compass" -> COMPASS;

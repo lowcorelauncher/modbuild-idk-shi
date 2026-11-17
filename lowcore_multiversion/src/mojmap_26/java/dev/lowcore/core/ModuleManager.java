@@ -165,12 +165,13 @@ public final class ModuleManager {
         }
 
         if (drawPanel) {
+            int accent = Theme.effectiveAccent(t, 0L);
             int bg = GuiUtil.alpha(t.panel, t.light ? 225 : 190);
-            int brd = selectedInEditor ? GuiUtil.alpha(t.accent, 235) : GuiUtil.alpha(t.border, t.light ? 170 : 140);
+            int brd = selectedInEditor ? GuiUtil.alpha(accent, 235) : GuiUtil.alpha(t.border, t.light ? 170 : 140);
             GuiUtil.glassCard(graphics, 0, 0, w, h, 5, bg, brd, true);
-            graphics.fill(1, 3, 3, h - 3, GuiUtil.alpha(t.accent, selectedInEditor ? 255 : 200));
+            graphics.fill(1, 3, 3, h - 3, GuiUtil.alpha(accent, selectedInEditor ? 255 : 200));
         } else if (selectedInEditor) {
-            GuiUtil.drawRoundedBorder(graphics, -1, -1, w + 2, h + 2, 5, GuiUtil.alpha(t.accent, 210));
+            GuiUtil.drawRoundedBorder(graphics, -1, -1, w + 2, h + 2, 5, GuiUtil.alpha(Theme.effectiveAccent(t, 0L), 210));
         }
 
         m.renderHud(graphics, 0, 0, w, h);

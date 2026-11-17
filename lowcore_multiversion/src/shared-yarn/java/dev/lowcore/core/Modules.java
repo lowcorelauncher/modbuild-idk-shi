@@ -8,6 +8,7 @@ import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.scoreboard.Scoreboard;
 import net.minecraft.scoreboard.ScoreboardDisplaySlot;
@@ -158,6 +159,8 @@ public final class Modules {
                 Category.VISUALS, true);
         nametag.add(Setting.text("tag", "Prefix label", "LOWCORE"));
         nametag.add(Setting.color("color", "Badge color", 0xFFFF6B35));
+        nametag.add(Setting.bool("crown", "Pro Star Prefix [PRO]", true));
+        nametag.add(Setting.bool("chroma", "Chroma Tag [PRO]", false));
     }
 
     // -------------------------------------------------------------------------
@@ -212,13 +215,18 @@ public final class Modules {
         fps.renderer((ctx, x, y, w, h) -> renderFps(ctx, x, y));
 
         Module keystrokes = hud(make("keystrokes", "Keystrokes",
-                "WASD, space, sneak and mouse click display.",
-                Category.HUD, true), 68, 86, Module.Anchor.BOTTOM_LEFT, 8, 8);
+                "WASD, space, sprint and mouse click display.",
+                Category.HUD, true), 68, 102, Module.Anchor.BOTTOM_LEFT, 8, 8);
         keystrokes.add(Setting.bool("mouse", "Show mouse keys", true)
                 .describe("Adds the LMB/RMB row with live CPS under SPACE."));
+        keystrokes.add(Setting.bool("sprint", "Show sprint indicator", true)
+                .describe("Shows a live SPRINT / SPRINTING indicator bar below Keystrokes."));
         keystrokes.measure((m, c) -> {
             m.hudWidth = 68;
-            m.hudHeight = m.bool("mouse") ? 88 : 66;
+            int h = 66;
+            if (m.bool("mouse")) h += 20;
+            if (m.bool("sprint")) h += 16;
+            m.hudHeight = h;
         });
         keystrokes.renderer((ctx, x, y, w, h) -> renderKeystrokes(ctx, keystrokes, x, y));
 
@@ -359,6 +367,31 @@ public final class Modules {
                     && (client.options.backKey.isPressed() || client.options.leftKey.isPressed() || client.options.rightKey.isPressed()));
             if (anyMove) client.player.setSprinting(true);
         });
+
+        Module totemCounter = hud(make("totem_counter", "Totem Pop Counter",
+                "PRO: Tracks live Totem of Undying pops on nearby PvP opponents with auto-reset.",
+                Category.COMBAT, false).premium(), 138, 42, Module.Anchor.TOP_RIGHT, 8, 198);
+        totemCounter.add(Setting.number("maxRows", "Max players shown", 5, 1, 8, 1));
+        totemCounter.add(Setting.bool("clearOnDeath", "Clear on player death", true));
+        totemCounter.add(Setting.action("reset", "Reset pop counts").onChange(s -> ClientState.clearTotemPops()));
+        totemCounter.measure((m, c) -> {
+            int maxRows = Math.max(1, (int) Math.round(m.number("maxRows")));
+            int count = Math.min(maxRows, ClientState.getTotemPops().size());
+            m.hudWidth = 142;
+            m.hudHeight = Math.max(32, 18 + Math.max(1, count) * 11);
+        });
+        totemCounter.renderer((ctx, x, y, w, h) -> renderTotemCounter(ctx, totemCounter, x, y, w));
+
+        Module crystalSupply = hud(make("crystal_supply", "Crystal Supply HUD",
+                "PRO: Live Crystal PvP ammo bar (Crystals, Obsidian, Totems, XP, EGaps, Anchors).",
+                Category.COMBAT, false).premium(), 184, 28, Module.Anchor.BOTTOM_CENTER, 0, 56);
+        crystalSupply.add(Setting.bool("anchors", "Show anchors & glowstone", true));
+        crystalSupply.measure((m, c) -> {
+            int items = m.bool("anchors") ? 7 : 5;
+            m.hudWidth = items * 28 + 10;
+            m.hudHeight = 26;
+        });
+        crystalSupply.renderer((ctx, x, y, w, h) -> renderCrystalSupply(ctx, crystalSupply, x, y, w));
     }
 
     // -------------------------------------------------------------------------
@@ -618,6 +651,8 @@ public final class Modules {
         boolean sDown = c.options.backKey.isPressed();
         boolean dDown = c.options.rightKey.isPressed();
         boolean spaceDown = c.options.jumpKey.isPressed();
+        boolean sprintKey = c.options.sprintKey.isPressed();
+        boolean sprinting = c.player != null && c.player.isSprinting();
         boolean lmb = c.options.attackKey.isPressed();
         boolean rmb = c.options.useKey.isPressed();
 
@@ -627,10 +662,16 @@ public final class Modules {
         drawKey(ctx, t, "D", kx + (s + g) * 2, ky + s + g, s, s, dDown);
         drawKey(ctx, t, "SPACE", kx, ky + (s + g) * 2, s * 3 + g * 2, 16, spaceDown);
 
+        int nextY = ky + (s + g) * 2 + 18;
         if (m.bool("mouse")) {
             int mw = (s * 3 + g) / 2;
-            drawKey(ctx, t, "LMB", kx, ky + (s + g) * 2 + 18, mw, 18, lmb);
-            drawKey(ctx, t, "RMB", kx + mw + g, ky + (s + g) * 2 + 18, mw, 18, rmb);
+            drawKey(ctx, t, "LMB", kx, nextY, mw, 18, lmb);
+            drawKey(ctx, t, "RMB", kx + mw + g, nextY, mw, 18, rmb);
+            nextY += 20;
+        }
+        if (m.bool("sprint")) {
+            boolean sprintActive = sprinting || sprintKey;
+            drawKey(ctx, t, sprinting ? "SPRINTING" : "SPRINT", kx, nextY, s * 3 + g * 2, 14, sprintActive);
         }
     }
 
@@ -931,6 +972,71 @@ public final class Modules {
             ctx.fill(cx + i - 1, cy - i, cx + i + 1, cy - i + 2, col);
             ctx.fill(cx - i, cy + i - 1, cx - i + 2, cy + i + 1, col);
             ctx.fill(cx + i - 1, cy + i - 1, cx + i + 1, cy + i + 1, col);
+        }
+    }
+
+    private static void renderTotemCounter(DrawContext ctx, Module m, int x, int y, int w) {
+        if (!LauncherGuard.checkPremiumGate(0x71)) return;
+        Theme t = ModuleManager.theme();
+        int accent = Theme.effectiveAccent(t, 0L);
+        GuiUtil.heading(ctx, "Totem Pops", x + 8, y + 4, accent);
+        List<ClientState.TotemEntry> entries = ClientState.getTotemPops();
+        if (entries.isEmpty()) {
+            GuiUtil.small(ctx, "No pops recorded", x + 8, y + 17, t.muted);
+            return;
+        }
+        int maxRows = Math.max(1, (int) Math.round(m.number("maxRows")));
+        int shown = Math.min(maxRows, entries.size());
+        int cy = y + 17;
+        for (int i = 0; i < shown; i++) {
+            ClientState.TotemEntry e = entries.get(i);
+            String pops = "-" + e.pops;
+            int col = e.pops >= 4 ? t.danger : (e.pops >= 2 ? t.warning : t.text);
+            GuiUtil.small(ctx, GuiUtil.trim(e.name, w - 42), x + 8, cy, t.text);
+            GuiUtil.small(ctx, pops, x + w - 8 - GuiUtil.smallWidth(pops), cy, col);
+            cy += 11;
+        }
+    }
+
+    private static void renderCrystalSupply(DrawContext ctx, Module m, int x, int y, int w) {
+        if (!LauncherGuard.checkPremiumGate(0x72)) return;
+        Theme t = ModuleManager.theme();
+        MinecraftClient c = MinecraftClient.getInstance();
+        int crystals = 0, obi = 0, totems = 0, xp = 0, gaps = 0, anchors = 0, glow = 0;
+        if (c.player != null) {
+            var inv = c.player.getInventory();
+            int sz = inv.size();
+            for (int i = 0; i < sz; i++) {
+                ItemStack st = inv.getStack(i);
+                if (st.isEmpty()) continue;
+                int cnt = st.getCount();
+                if (st.isOf(Items.END_CRYSTAL)) crystals += cnt;
+                else if (st.isOf(Items.OBSIDIAN)) obi += cnt;
+                else if (st.isOf(Items.TOTEM_OF_UNDYING)) totems += cnt;
+                else if (st.isOf(Items.EXPERIENCE_BOTTLE)) xp += cnt;
+                else if (st.isOf(Items.ENCHANTED_GOLDEN_APPLE) || st.isOf(Items.GOLDEN_APPLE)) gaps += cnt;
+                else if (st.isOf(Items.RESPAWN_ANCHOR)) anchors += cnt;
+                else if (st.isOf(Items.GLOWSTONE)) glow += cnt;
+            }
+        }
+
+        boolean showAnchors = m.bool("anchors");
+        net.minecraft.item.Item[] icons = showAnchors
+                ? new net.minecraft.item.Item[]{Items.END_CRYSTAL, Items.OBSIDIAN, Items.TOTEM_OF_UNDYING, Items.EXPERIENCE_BOTTLE, Items.GOLDEN_APPLE, Items.RESPAWN_ANCHOR, Items.GLOWSTONE}
+                : new net.minecraft.item.Item[]{Items.END_CRYSTAL, Items.OBSIDIAN, Items.TOTEM_OF_UNDYING, Items.EXPERIENCE_BOTTLE, Items.GOLDEN_APPLE};
+        int[] counts = showAnchors
+                ? new int[]{crystals, obi, totems, xp, gaps, anchors, glow}
+                : new int[]{crystals, obi, totems, xp, gaps};
+
+        int ix = x + 6;
+        int iy = y + 5;
+        for (int i = 0; i < icons.length; i++) {
+            ctx.drawItem(new ItemStack(icons[i]), ix, iy);
+            int cnt = counts[i];
+            String cs = String.valueOf(cnt);
+            int col = cnt == 0 ? t.danger : (cnt <= 4 ? t.warning : t.text);
+            GuiUtil.small(ctx, cs, ix + 15, iy + 8, col);
+            ix += 28;
         }
     }
 }

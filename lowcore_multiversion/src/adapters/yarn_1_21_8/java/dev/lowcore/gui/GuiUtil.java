@@ -120,10 +120,17 @@ public final class GuiUtil {
         Theme t = ModuleManager.theme();
         String tag = mod.text("tag");
         if (tag == null || tag.isBlank()) tag = "LOWCORE";
+        MinecraftClient mc = MinecraftClient.getInstance();
+        String pname = (mc != null && mc.player != null) ? mc.player.getName().getString() : "";
+        boolean isPro = dev.lowcore.core.LauncherGuard.isPremiumForPlayer(pname);
+        String displayTag = (isPro && mod.bool("crown")) ? ("\u2605 " + tag) : tag;
         int badgeColor = mod.color("color");
-        if ((badgeColor & 0x00FFFFFF) == 0) badgeColor = t.accent;
+        if ((badgeColor & 0x00FFFFFF) == 0) badgeColor = Theme.effectiveAccent(t, 0L);
+        if (isPro && mod.bool("chroma")) {
+            badgeColor = Theme.chromaRgb(0L);
+        }
         final int finalBadgeColor = badgeColor;
-        Text prefix = Text.literal("[" + tag + "] ")
+        Text prefix = Text.literal("[" + displayTag + "] ")
                 .styled(s -> s.withColor(finalBadgeColor & 0xFFFFFF).withBold(true));
         return Text.empty().append(prefix).append(original);
     }

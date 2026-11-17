@@ -97,6 +97,13 @@ public class ClickGuiScreen extends LowCoreScreen {
     private List<String> pendingTooltip;
     private int tooltipX;
     private int tooltipY;
+    private String toastMsg = "";
+    private long toastUntil;
+
+    private void showToast(String msg) {
+        this.toastMsg = msg == null ? "" : msg;
+        this.toastUntil = System.currentTimeMillis() + 2600L;
+    }
 
     private static final int[] COLOR_PRESETS = {
             0xFFFF6B35, 0xFFF87171, 0xFFFBBF24, 0xFF34D399,
@@ -264,6 +271,14 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.tooltip(ctx, pendingTooltip, vmx, vmy, vw, vh, t);
         }
 
+        if (toastMsg != null && !toastMsg.isEmpty() && now < toastUntil) {
+            int tw = GuiUtil.smallWidth(toastMsg) + 22;
+            int tx = l.wx + (l.ww - tw) / 2;
+            int ty = l.wy + l.wh - 28;
+            GuiUtil.glassCard(ctx, tx, ty, tw, 20, 5, GuiUtil.alpha(t.panel, 245), Theme.effectiveAccent(t, 0L), true);
+            GuiUtil.centeredSmall(ctx, toastMsg, tx + tw / 2, ty + 6, t.text);
+        }
+
         GuiUtil.pop(ctx);
     }
 
@@ -399,26 +414,28 @@ public class ClickGuiScreen extends LowCoreScreen {
 
             boolean hovered = GuiUtil.hover(mx, my, cx, cy, cardW, cardH);
             boolean isSelected = m == selectedModule;
+            boolean lockedPro = m.premium && !LauncherGuard.isPremium();
+            int accentCol = Theme.effectiveAccent(t, row * 120L);
             m.hoverAnim += ((hovered ? 1f : 0f) - m.hoverAnim) * Math.min(1f, dt * 14f);
             m.toggleAnim += ((m.enabled ? 1f : 0f) - m.toggleAnim) * Math.min(1f, dt * 14f);
 
             int baseFill = GuiUtil.alpha(t.panel, t.light ? 245 : 220);
             int hoverFill = GuiUtil.alpha(t.surface, 235);
             int fill = GuiUtil.lerpColor(baseFill, hoverFill, m.hoverAnim);
-            int brd = isSelected ? t.accent
-                    : (m.enabled ? GuiUtil.alpha(t.accent, 155) : GuiUtil.alpha(t.border, 165));
+            int brd = isSelected ? accentCol
+                    : (m.enabled ? GuiUtil.alpha(accentCol, 155) : GuiUtil.alpha(t.border, 165));
             GuiUtil.glassCard(ctx, cx, cy, cardW, cardH, 6, fill, brd, true);
 
-            int iconBg = m.enabled ? GuiUtil.alpha(t.accent, 34) : GuiUtil.alpha(t.surface, 210);
-            int iconFg = m.enabled ? t.accent : t.muted;
+            int iconBg = m.enabled ? GuiUtil.alpha(accentCol, 34) : GuiUtil.alpha(t.surface, 210);
+            int iconFg = m.enabled ? accentCol : (lockedPro ? t.warning : t.muted);
             GuiUtil.fillRounded(ctx, cx + 8, cy + 8, 22, 22, 5, iconBg);
             if (!GuiUtil.drawModuleIcon(ctx, m.id, cx + 10, cy + 10, 18, iconFg)) {
                 drawBits(ctx, ModuleIcons.forModule(m.id), cx + 11, cy + 11, 2, iconFg);
             }
 
             GuiUtil.heading(ctx, GuiUtil.trimHeading(m.name, cardW - 92), cx + 36, cy + 9, t.text);
-            String meta = m.category.label + (m.key >= 0 ? " · " + m.keyName() : "");
-            GuiUtil.small(ctx, GuiUtil.trim(meta, cardW - 92), cx + 36, cy + 21, t.muted);
+            String meta = (m.premium ? "PRO · " : "") + m.category.label + (m.key >= 0 ? " · " + m.keyName() : "");
+            GuiUtil.small(ctx, GuiUtil.trim(meta, cardW - 92), cx + 36, cy + 21, m.premium ? t.warning : t.muted);
 
             int starX = cx + cardW - 50;
             int starY = cy + 10;
@@ -426,7 +443,13 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.small(ctx, m.favorite ? "*" : ".", starX + 2, starY + 1,
                     m.favorite ? t.warning : (starHover ? t.text : GuiUtil.alpha(t.muted, 140)));
 
-            drawToggleSwitch(ctx, t, cx + cardW - 34, cy + 9, m.toggleAnim);
+            if (lockedPro) {
+                GuiUtil.fillRounded(ctx, cx + cardW - 36, cy + 9, 28, 14, 4, GuiUtil.alpha(t.warning, 35));
+                GuiUtil.drawRoundedBorder(ctx, cx + cardW - 36, cy + 9, 28, 14, 4, GuiUtil.alpha(t.warning, 175));
+                GuiUtil.centeredSmall(ctx, "PRO", cx + cardW - 22, cy + 12, t.warning);
+            } else {
+                drawToggleSwitch(ctx, t, cx + cardW - 34, cy + 9, m.toggleAnim);
+            }
 
             List<String> wrapped = wrap(m.description, cardW - 16, 2);
             int dy = cy + 37;
@@ -446,17 +469,35 @@ public class ClickGuiScreen extends LowCoreScreen {
         int gh = l.bodyH - 16;
 
         GuiUtil.enableScissor(ctx, gx, gy, gx + gw, gy + gh);
-        int barH = 34;
-        GuiUtil.glassCard(ctx, gx, gy - themeScroll, gw, barH, 6, GuiUtil.alpha(t.panel, 235), GuiUtil.alpha(t.border, 180), true);
-        int halfW = (gw - 18) / 2;
+        int barH = 60;
+        int barY = gy - themeScroll;
+        GuiUtil.glassCard(ctx, gx, barY, gw, barH, 6, GuiUtil.alpha(t.panel, 235), GuiUtil.alpha(t.border, 180), true);
+        int thirdW = (gw - 24) / 3;
         String fontLabel = "Font: " + (ConfigManager.useCustomFont() ? "Inter Sans" : "Minecraft");
-        cardButton(ctx, gx + 6, gy - themeScroll + 6, halfW, 22, fontLabel,
+        cardButton(ctx, gx + 6, barY + 6, thirdW, 22, fontLabel,
                 GuiUtil.alpha(t.surface, 230), ConfigManager.useCustomFont() ? t.accent : t.text,
-                GuiUtil.hover(mx, my, gx + 6, gy - themeScroll + 6, halfW, 22));
+                GuiUtil.hover(mx, my, gx + 6, barY + 6, thirdW, 22));
         String scaleLabel = "Scale: " + menuScaleLabel();
-        cardButton(ctx, gx + 12 + halfW, gy - themeScroll + 6, halfW, 22, scaleLabel,
+        cardButton(ctx, gx + 12 + thirdW, barY + 6, thirdW, 22, scaleLabel,
                 GuiUtil.alpha(t.surface, 230), t.text,
-                GuiUtil.hover(mx, my, gx + 12 + halfW, gy - themeScroll + 6, halfW, 22));
+                GuiUtil.hover(mx, my, gx + 12 + thirdW, barY + 6, thirdW, 22));
+        boolean isPro = LauncherGuard.isPremium();
+        boolean chromaOn = ConfigManager.isChroma();
+        String chromaLabel = isPro ? ("Chroma: " + (chromaOn ? "ON" : "OFF")) : "Chroma [PRO]";
+        cardButton(ctx, gx + 18 + thirdW * 2, barY + 6, thirdW, 22, chromaLabel,
+                chromaOn ? GuiUtil.alpha(Theme.chromaRgb(0L), 60) : GuiUtil.alpha(t.surface, 230),
+                chromaOn ? Theme.chromaRgb(0L) : (isPro ? t.text : t.warning),
+                GuiUtil.hover(mx, my, gx + 18 + thirdW * 2, barY + 6, thirdW, 22));
+
+        int halfW = (gw - 18) / 2;
+        cardButton(ctx, gx + 6, barY + 32, halfW, 22,
+                isPro ? "Copy Profile Code" : "Copy Profile [PRO]",
+                GuiUtil.alpha(t.surface, 230), isPro ? t.accent : t.warning,
+                GuiUtil.hover(mx, my, gx + 6, barY + 32, halfW, 22));
+        cardButton(ctx, gx + 12 + halfW, barY + 32, halfW, 22,
+                isPro ? "Load Profile Code" : "Load Profile [PRO]",
+                GuiUtil.alpha(t.surface, 230), isPro ? t.success : t.warning,
+                GuiUtil.hover(mx, my, gx + 12 + halfW, barY + 32, halfW, 22));
 
         int startY = gy + barH + 8;
         int cols = gw >= 280 ? 2 : 1;
@@ -478,6 +519,7 @@ public class ClickGuiScreen extends LowCoreScreen {
 
             boolean active = th.id.equals(t.id);
             boolean hovered = GuiUtil.hover(mx, my, cx, cy, cardW, cardH);
+            boolean lockedPro = th.premium && !isPro;
             GuiUtil.glassCard(ctx, cx, cy, cardW, cardH, 6,
                     GuiUtil.alpha(th.panel, 240), active ? th.accent : (hovered ? th.muted : th.border), true);
 
@@ -487,8 +529,9 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.fillRounded(ctx, cx + 56, cy + 8, 14, 14, 3, th.success);
 
             GuiUtil.heading(ctx, GuiUtil.trimHeading(th.name, cardW - 20), cx + 8, cy + 28, th.text);
-            GuiUtil.small(ctx, active ? "ACTIVE" : (th.light ? "Light theme" : "Dark theme"),
-                    cx + 8, cy + 40, active ? th.accent : th.muted);
+            String sub = active ? "ACTIVE" : (lockedPro ? "PRO ONLY" : (th.premium ? "PRO Theme" : (th.light ? "Light theme" : "Dark theme")));
+            int subCol = active ? th.accent : (th.premium ? t.warning : th.muted);
+            GuiUtil.small(ctx, sub, cx + 8, cy + 40, subCol);
         }
         GuiUtil.disableScissor(ctx);
         GuiUtil.drawScrollbar(ctx, t, gx + gw + 2, gy, gh, themeScroll, totalH, gh);
@@ -509,17 +552,17 @@ public class ClickGuiScreen extends LowCoreScreen {
         int gh = l.bodyH - 16;
 
         GuiUtil.enableScissor(ctx, gx, gy, gx + gw, gy + gh);
-        int contentH = 264;
+        int contentH = 290;
         maxCosmeticsScroll = Math.max(0, contentH - gh);
         cosmeticsScroll = MathHelper.clamp(cosmeticsScroll, 0, maxCosmeticsScroll);
         int cy = gy - cosmeticsScroll;
 
         GuiUtil.glassCard(ctx, gx, cy, gw, 44, 6, GuiUtil.alpha(t.panel, 235), GuiUtil.alpha(t.accent, 140), true);
         GuiUtil.heading(ctx, "Cosmetics · Local Capes", gx + 12, cy + 9, t.text);
-        GuiUtil.small(ctx, "Free forever. Local PNG or GIF capes visible on your player.", gx + 12, cy + 24, t.muted);
+        GuiUtil.small(ctx, "Free forever. Local PNG/GIF capes free; PRO adds URL import.", gx + 12, cy + 24, t.muted);
         cy += 52;
 
-        GuiUtil.glassCard(ctx, gx, cy, gw, 198, 6, GuiUtil.alpha(t.panel, 235), GuiUtil.alpha(t.border, 180), true);
+        GuiUtil.glassCard(ctx, gx, cy, gw, 224, 6, GuiUtil.alpha(t.panel, 235), GuiUtil.alpha(t.border, 180), true);
 
         int px = gx + 12;
         int py = cy + 12;
@@ -537,7 +580,7 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         int rx = px + pw + 14;
         int rw = Math.max(110, gw - pw - 38);
-        GuiUtil.heading(ctx, "Local image", rx, py + 2, t.text);
+        GuiUtil.heading(ctx, "Local & URL capes", rx, py + 2, t.text);
         GuiUtil.small(ctx, GuiUtil.trim(CapeManager.status(), rw), rx, py + 16, t.muted);
 
         cardButton(ctx, rx, py + 34, rw, 22, "Cape: " + (CapeManager.enabled() ? "ON" : "OFF"),
@@ -556,12 +599,15 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         cardButton(ctx, rx, py + 88, rw, 22, "Browse PNG / GIF",
                 GuiUtil.alpha(t.surface, 230), t.text, GuiUtil.hover(mx, my, rx, py + 88, rw, 22));
-        cardButton(ctx, rx, py + 114, rw, 22, "Open Capes Folder",
-                GuiUtil.alpha(t.surface, 230), t.text, GuiUtil.hover(mx, my, rx, py + 114, rw, 22));
-        cardButton(ctx, rx, py + 140, rw, 20, "Clear Cape",
-                GuiUtil.alpha(t.danger, 45), t.danger, GuiUtil.hover(mx, my, rx, py + 140, rw, 20));
+        boolean isPro = LauncherGuard.isPremium();
+        cardButton(ctx, rx, py + 114, rw, 22, isPro ? "Import URL (Clipboard)" : "Import URL [PRO]",
+                GuiUtil.alpha(t.surface, 230), isPro ? t.accent : t.warning, GuiUtil.hover(mx, my, rx, py + 114, rw, 22));
+        cardButton(ctx, rx, py + 140, rw, 22, "Open Capes Folder",
+                GuiUtil.alpha(t.surface, 230), t.text, GuiUtil.hover(mx, my, rx, py + 140, rw, 22));
+        cardButton(ctx, rx, py + 166, rw, 20, "Clear Cape",
+                GuiUtil.alpha(t.danger, 45), t.danger, GuiUtil.hover(mx, my, rx, py + 166, rw, 20));
 
-        GuiUtil.small(ctx, "Tip: Drag a PNG or GIF anywhere onto this window.", gx + 12, cy + 176, t.muted);
+        GuiUtil.small(ctx, "Tip: Drag a PNG or GIF anywhere onto this window.", gx + 12, cy + 202, t.muted);
 
         GuiUtil.disableScissor(ctx);
         GuiUtil.drawScrollbar(ctx, t, gx + gw + 2, gy, gh, cosmeticsScroll, contentH, gh);
@@ -882,27 +928,65 @@ public class ClickGuiScreen extends LowCoreScreen {
         if (activeTab == Tab.THEMES) {
             int gx = l.gridX, gy = l.bodyY + 8, gw = l.gridW - 6, gh = l.bodyH - 16;
             if (GuiUtil.hover(mx, my, gx, gy, gw, gh)) {
+                int thirdW = (gw - 24) / 3;
                 int halfW = (gw - 18) / 2;
                 int barY = gy - themeScroll;
-                if (GuiUtil.hover(mx, my, gx + 6, barY + 6, halfW, 22)) {
+                if (GuiUtil.hover(mx, my, gx + 6, barY + 6, thirdW, 22)) {
                     ConfigManager.setCustomFont(!ConfigManager.useCustomFont());
                     return true;
                 }
-                if (GuiUtil.hover(mx, my, gx + 12 + halfW, barY + 6, halfW, 22)) {
+                if (GuiUtil.hover(mx, my, gx + 12 + thirdW, barY + 6, thirdW, 22)) {
                     float cur = ConfigManager.menuScale();
                     float next = cur <= 0.05f ? 0.85f : (cur < 0.95f ? 1.0f : (cur < 1.08f ? 1.15f : 0.0f));
                     ConfigManager.setMenuScale(next);
                     return true;
                 }
+                if (GuiUtil.hover(mx, my, gx + 18 + thirdW * 2, barY + 6, thirdW, 22)) {
+                    if (!LauncherGuard.isPremium()) {
+                        showToast("Chroma RGB requires LowCore PRO");
+                        return true;
+                    }
+                    ConfigManager.setChroma(!ConfigManager.isChroma());
+                    return true;
+                }
+                if (GuiUtil.hover(mx, my, gx + 6, barY + 32, halfW, 22)) {
+                    if (!LauncherGuard.isPremium()) {
+                        showToast("Profile Share Codes require LowCore PRO");
+                        return true;
+                    }
+                    String code = ConfigManager.exportProfileCode();
+                    var kb = MinecraftClient.getInstance().keyboard;
+                    if (!code.isEmpty() && kb != null) {
+                        kb.setClipboard(code);
+                        showToast("Copied Profile Code (LC1) to clipboard");
+                    }
+                    return true;
+                }
+                if (GuiUtil.hover(mx, my, gx + 12 + halfW, barY + 32, halfW, 22)) {
+                    if (!LauncherGuard.isPremium()) {
+                        showToast("Profile Share Codes require LowCore PRO");
+                        return true;
+                    }
+                    var kb = MinecraftClient.getInstance().keyboard;
+                    String clip = kb != null ? kb.getClipboard() : "";
+                    boolean ok = ConfigManager.importProfileCode(clip);
+                    showToast(ok ? "Loaded Profile Code successfully" : "No valid LC1 Profile Code in clipboard");
+                    return true;
+                }
 
-                int startY = gy + 34 + 8;
+                int startY = gy + 60 + 8;
                 int cols = gw >= 280 ? 2 : 1, gap = 8;
                 int cardW = cols == 2 ? (gw - gap) / 2 : gw, cardH = 54;
                 for (int i = 0; i < Theme.ALL.size(); i++) {
                     int cx = gx + (i % cols) * (cardW + gap);
                     int cy = startY + (i / cols) * (cardH + gap) - themeScroll;
                     if (GuiUtil.hover(mx, my, cx, cy, cardW, cardH)) {
-                        ConfigManager.setThemeId(Theme.ALL.get(i).id);
+                        Theme picked = Theme.ALL.get(i);
+                        if (picked.premium && !LauncherGuard.isPremium()) {
+                            showToast(picked.name + " requires LowCore PRO");
+                            return true;
+                        }
+                        ConfigManager.setThemeId(picked.id);
                         return true;
                     }
                 }
@@ -927,6 +1011,11 @@ public class ClickGuiScreen extends LowCoreScreen {
                         return true;
                     }
                     if (btn == 1 || GuiUtil.hover(mx, my, cx + cardW - 38, cy + 7, 32, 18)) {
+                        if (m.premium && !LauncherGuard.isPremium()) {
+                            showToast(m.name + " requires LowCore PRO (Experimental)");
+                            selectedModule = m;
+                            return true;
+                        }
                         m.toggle();
                         selectedModule = m;
                         return true;
@@ -948,6 +1037,10 @@ public class ClickGuiScreen extends LowCoreScreen {
         int pad = 10, cw = iw - pad * 2;
 
         if (GuiUtil.hover(mx, my, ix + iw - pad - 32, y - 3, 32, 18)) {
+            if (m.premium && !LauncherGuard.isPremium()) {
+                showToast(m.name + " requires LowCore PRO");
+                return true;
+            }
             m.toggle();
             return true;
         }
@@ -1122,10 +1215,20 @@ public class ClickGuiScreen extends LowCoreScreen {
             return true;
         }
         if (GuiUtil.hover(mx, my, rx, py + 114, rw, 22)) {
+            if (!LauncherGuard.isPremium()) {
+                showToast("URL cape import requires LowCore PRO");
+                return true;
+            }
+            var kb = MinecraftClient.getInstance().keyboard;
+            String clip = kb != null ? kb.getClipboard() : "";
+            CapeManager.importFromUrl(clip);
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, rx, py + 140, rw, 22)) {
             CapeManager.openFolder();
             return true;
         }
-        if (GuiUtil.hover(mx, my, rx, py + 140, rw, 20)) {
+        if (GuiUtil.hover(mx, my, rx, py + 166, rw, 20)) {
             CapeManager.clear();
             return true;
         }

@@ -1,11 +1,18 @@
 package dev.lowcore.cosmetic;
 
 import dev.lowcore.core.ConfigManager;
+import dev.lowcore.core.LauncherGuard;
 
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.file.Files;
+import java.util.Locale;
 
 public final class CapeManager {
     private static final int CAPE_W = 64;
@@ -118,6 +125,63 @@ public final class CapeManager {
         } catch (Throwable t) {
             TEXTURE.setStatus("Import failed: " + t.getMessage());
         }
+    }
+
+    public static void importFromUrl(String rawUrl) {
+        if (!LauncherGuard.isPremium()) {
+            TEXTURE.setStatus("URL cape import requires LowCore PRO");
+            return;
+        }
+        String url = rawUrl == null ? "" : rawUrl.trim();
+        if (!url.startsWith("https://")) {
+            TEXTURE.setStatus("Copy an https:// PNG or GIF URL to clipboard first");
+            return;
+        }
+        TEXTURE.setStatus("Downloading remote cape...");
+        Thread worker = new Thread(() -> {
+            try {
+                HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(10000);
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("User-Agent", "LowCoreClient/1.2");
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    TEXTURE.setStatus("URL download HTTP " + status);
+                    return;
+                }
+                String contentType = String.valueOf(conn.getContentType()).toLowerCase(Locale.ROOT);
+                String lowerUrl = url.toLowerCase(Locale.ROOT);
+                String ext = (contentType.contains("gif") || lowerUrl.contains(".gif")) ? ".gif"
+                        : ((contentType.contains("jpeg") || contentType.contains("jpg") || lowerUrl.contains(".jpg") || lowerUrl.contains(".jpeg")) ? ".jpg" : ".png");
+                try (InputStream in = conn.getInputStream()) {
+                    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[8192];
+                    int read;
+                    long total = 0;
+                    long limit = 8L * 1024L * 1024L;
+                    while ((read = in.read(chunk)) != -1) {
+                        total += read;
+                        if (total > limit) {
+                            TEXTURE.setStatus("Remote cape exceeds 8 MB limit");
+                            return;
+                        }
+                        buf.write(chunk, 0, read);
+                    }
+                    String fname = "url_cape_" + Integer.toHexString(url.hashCode()) + ext;
+                    File dir = TEXTURE.folder();
+                    File out = new File(dir, fname);
+                    Files.write(out.toPath(), buf.toByteArray());
+                    ConfigManager.setCapeConfig(out.getName(), true, ConfigManager.capeFit());
+                    TEXTURE.load(out);
+                }
+            } catch (Throwable t) {
+                TEXTURE.setStatus("URL import failed: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()));
+            }
+        }, "lowcore-cape-url-dl");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     public static void clear() {
