@@ -62,7 +62,10 @@ BUNDLED_MODS = [
         "mc_version": ver,
         "loader": "fabric",
         "files": [
+            f"bundled/lowcore-mc{ver}-2.0.0+mc{ver}.jar",
             f"bundled/lowcore-mc{ver}-2.0.0.jar",
+        ],
+        "legacy_files": [
             f"bundled/LowCore-{ver.replace('.', '_')}.jar",
         ],
     }
@@ -91,7 +94,7 @@ def _find_bundled(rel_path: str):
 
 
 def _find_bundled_mod_jar(mod: dict):
-    """Locate a matching bundled mod jar from explicit filenames or any lowcore-mc<ver>-*.jar in bundled/."""
+    """Locate a matching bundled mod jar, always preferring new lowcore-mc<ver> builds over legacy LowCore-<ver>.jar."""
     for rel_path in mod.get("files", ()):
         found = _find_bundled(rel_path)
         if found:
@@ -101,6 +104,9 @@ def _find_bundled_mod_jar(mod: dict):
     ver_token_a = f"mc{mc_ver}-"
     ver_token_b = f"-{mc_ver}."
     ver_token_c = f"-{mc_ver.replace('.', '_')}."
+    ver_token_d = f"+mc{mc_ver}."
+    modern_matches = []
+    legacy_matches = []
     for base in _bundled_base_dirs():
         if not base:
             continue
@@ -110,12 +116,25 @@ def _find_bundled_mod_jar(mod: dict):
             is_ver_subdir = os.path.basename(folder) == mc_ver
             for fname in sorted(os.listdir(folder)):
                 low = fname.lower()
-                if not low.endswith(".jar") or low.endswith("-sources.jar"):
+                if not low.endswith(".jar") or low.endswith("-sources.jar") or low.endswith("-dev.jar"):
                     continue
                 if "lowcore" not in low:
                     continue
-                if is_ver_subdir or (ver_token_a in low) or (ver_token_b in low) or (ver_token_c in low):
-                    return os.path.join(folder, fname)
+                if is_ver_subdir or (ver_token_a in low) or (ver_token_b in low) or (ver_token_c in low) or (ver_token_d in low):
+                    full = os.path.join(folder, fname)
+                    if low.startswith("lowcore-mc"):
+                        modern_matches.append(full)
+                    else:
+                        legacy_matches.append(full)
+    if modern_matches:
+        return modern_matches[-1]
+    if legacy_matches:
+        return legacy_matches[-1]
+
+    for rel_path in mod.get("legacy_files", ()):
+        found = _find_bundled(rel_path)
+        if found:
+            return found
     return None
 
 

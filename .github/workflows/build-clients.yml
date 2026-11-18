@@ -20,14 +20,69 @@ permissions:
   contents: write
 
 jobs:
+  build-mod-jars:
+    name: Build Mod (.jar) MC ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./lowcore_multiversion
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ["1.21.1", "1.21.4", "1.21.5", "1.21.8", "1.21.11", "26.1.2", "26.2", "26.3"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle 9.8.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.8.2'
+
+      - name: Build LowCore for MC ${{ matrix.target }}
+        run: gradle build --no-daemon -PmcTarget=${{ matrix.target }}
+
+      - name: Collect runnable jar
+        shell: bash
+        run: |
+          mkdir -p dist-jars
+          for jar in build/libs/*.jar; do
+            case "$jar" in
+              *-sources.jar|*-dev.jar) ;;
+              *) cp "$jar" dist-jars/ ;;
+            esac
+          done
+          ls -la dist-jars/
+
+      - name: Upload built mod jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundled-mod-${{ matrix.target }}
+          path: lowcore_multiversion/dist-jars/*.jar
+
   build-linux:
     name: Build Linux (LowCoreClient-Linux.zip)
+    needs: build-mod-jars
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'linux'
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Download newly built LowCore mod jars
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bundled-mod-*
+          path: ci_built_jars
+          merge-multiple: true
 
       - name: Locate launcher source & overlay latest fixes
         id: prep
@@ -49,8 +104,13 @@ jobs:
           fi
 
           echo "dir=$LAUNCHER_DIR" >> "$GITHUB_OUTPUT"
-          mkdir -p "$LAUNCHER_DIR/ui" "$LAUNCHER_DIR/core" "$LAUNCHER_DIR/assets"
+          mkdir -p "$LAUNCHER_DIR/ui" "$LAUNCHER_DIR/core" "$LAUNCHER_DIR/assets" "$LAUNCHER_DIR/bundled"
 
+          if [ -d "ci_built_jars" ]; then
+            rm -f "$LAUNCHER_DIR/bundled"/LowCore-*.jar "$LAUNCHER_DIR/bundled"/lowcore-*.jar || true
+            cp -f ci_built_jars/*.jar "$LAUNCHER_DIR/bundled/"
+            ls -la "$LAUNCHER_DIR/bundled/"
+          fi
           if [ -d "public/downloads/ui" ]; then cp -f public/downloads/ui/*.py "$LAUNCHER_DIR/ui/"; fi
           if [ -d "public/downloads/core" ]; then cp -f public/downloads/core/*.py "$LAUNCHER_DIR/core/"; fi
           if [ -f "public/downloads/assets/rshift.png" ]; then cp -f public/downloads/assets/rshift.png "$LAUNCHER_DIR/assets/rshift.png"; fi
@@ -125,12 +185,20 @@ jobs:
 
   build-windows:
     name: Build Windows (LowCoreClientSetup.exe)
+    needs: build-mod-jars
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'windows'
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Download newly built LowCore mod jars
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bundled-mod-*
+          path: ci_built_jars
+          merge-multiple: true
 
       - name: Locate launcher source & overlay latest fixes
         id: prep
@@ -153,7 +221,12 @@ jobs:
           }
           "dir=$dir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-          New-Item -ItemType Directory -Force -Path "$dir/ui", "$dir/core", "$dir/assets" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$dir/ui", "$dir/core", "$dir/assets", "$dir/bundled" | Out-Null
+          if (Test-Path "ci_built_jars") {
+            Remove-Item -Force -ErrorAction SilentlyContinue "$dir/bundled/LowCore-*.jar", "$dir/bundled/lowcore-*.jar"
+            Copy-Item -Force "ci_built_jars/*.jar" "$dir/bundled/"
+            Get-ChildItem "$dir/bundled"
+          }
           if (Test-Path "public/downloads/ui") { Copy-Item -Force "public/downloads/ui/*.py" "$dir/ui/" }
           if (Test-Path "public/downloads/core") { Copy-Item -Force "public/downloads/core/*.py" "$dir/core/" }
           if (Test-Path "public/downloads/assets/rshift.png") {

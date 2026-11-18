@@ -27,7 +27,8 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QPixmap, QImage, QImageReader, QIcon, QKeyEvent, QAction, QTextCursor, QPainter,
-    QColor, QPen, QPainterPath, QFont, QFontMetrics, QPolygonF, QPixmapCache
+    QColor, QPen, QPainterPath, QFont, QFontMetrics, QPolygonF, QPixmapCache,
+    QLinearGradient, QBrush
 )
 from PyQt6.QtNetwork import QNetworkProxy
 
@@ -329,6 +330,9 @@ class AnimatedButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._hover = 0.0
         self._press = 0.0
+        self._rgb_stops = []
+        self._rgb_phase = 0.0
+        self._rgb_text_col = "#FFFFFF"
         self._hover_anim = QVariantAnimation(self)
         self._hover_anim.setDuration(170)
         self._hover_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -337,6 +341,17 @@ class AnimatedButton(QPushButton):
         self._press_anim.setDuration(120)
         self._press_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._press_anim.valueChanged.connect(self._on_press)
+
+    def set_rgb_theme(self, stops: list = None, text_col: str = "#FFFFFF"):
+        self._rgb_stops = list(stops) if stops else []
+        self._rgb_text_col = text_col or "#FFFFFF"
+        self.update()
+
+    def set_rgb_phase(self, phase: float):
+        if not self._rgb_stops or not self.isVisible():
+            return
+        self._rgb_phase = float(phase) % 1.0
+        self.update()
 
     @staticmethod
     def _go(anim: QVariantAnimation, start: float, end: float):
@@ -373,6 +388,51 @@ class AnimatedButton(QPushButton):
         super().mouseReleaseEvent(event)
 
     def paintEvent(self, event):
+        if self._rgb_stops and self.isEnabled() and self.objectName() == "PlayButton":
+            radius = self._RADII.get(self.objectName(), 10)
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            w = max(1.0, r.width())
+            # Seamless scrolling RGB linear gradient across button width (exact periodic wrap)
+            stops = self._rgb_stops
+            n = len(stops)
+            span = max(80.0, w)
+            shift = (self._rgb_phase % 1.0) * span
+            grad = QLinearGradient(shift - span, 0, shift, 0)
+            grad.setSpread(QLinearGradient.Spread.RepeatSpread)
+            for i, hex_c in enumerate(stops):
+                grad.setColorAt(i / float(n), QColor(hex_c))
+            grad.setColorAt(1.0, QColor(stops[0]))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(r, radius, radius)
+
+            # Subtle specular top gloss + thin crisp inner rim
+            p.setPen(QPen(QColor(255, 255, 255, 72), 1.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), max(1.0, radius - 0.5), max(1.0, radius - 0.5))
+
+            if self._hover >= 0.01:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 255, 255, int(34 * self._hover)))
+                p.drawRoundedRect(r, radius, radius)
+            if self._press >= 0.01:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(0, 0, 0, int(52 * self._press)))
+                p.drawRoundedRect(r, radius, radius)
+
+            f = QFont(self.font())
+            f.setPixelSize(15)
+            f.setWeight(QFont.Weight.Black)
+            p.setFont(f)
+            p.setPen(QColor(0, 0, 0, 110))
+            p.drawText(r.translated(0, 1), int(Qt.AlignmentFlag.AlignCenter), self.text())
+            p.setPen(QColor(self._rgb_text_col))
+            p.drawText(r, int(Qt.AlignmentFlag.AlignCenter), self.text())
+            p.end()
+            return
+
         super().paintEvent(event)
         if not self.isEnabled() or (self._hover < 0.01 and self._press < 0.01):
             return
@@ -643,12 +703,30 @@ class RoundedRoot(QWidget):
         super().__init__(parent)
         self._bg = QColor("#121316")
         self._border = QColor("#2A2D34")
+        self._rgb_stops = []
+        self._rgb_phase = 0.0
+        self._rgb_glow_alpha = 68
+        self._shadow_cache = None
+        self._shadow_cache_key = None
+        self._clip_path = None
+        self._clip_key = None
         self.controls = []
         self._press_pos = None
 
     def set_colors(self, bg: str, border: str):
         self._bg = QColor(bg)
         self._border = QColor(border)
+        self.update()
+
+    def set_rgb_theme(self, stops: list = None, glow_alpha: int = 68):
+        self._rgb_stops = list(stops) if stops else []
+        self._rgb_glow_alpha = max(0, min(140, int(glow_alpha or 68)))
+        self.update()
+
+    def set_rgb_phase(self, phase: float):
+        if not self._rgb_stops or not self.isVisible():
+            return
+        self._rgb_phase = float(phase) % 1.0
         self.update()
 
     def reposition_controls(self):
@@ -660,21 +738,124 @@ class RoundedRoot(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._shadow_cache = None
+        self._clip_path = None
         self.reposition_controls()
+
+    def _ensure_shadow_cache(self, dpr: float):
+        w, h = self.width(), self.height()
+        key = (w, h, round(dpr, 2))
+        if self._shadow_cache is not None and self._shadow_cache_key == key:
+            return
+        if w <= 0 or h <= 0:
+            return
+        phys_w = max(1, int(round(w * dpr)))
+        phys_h = max(1, int(round(h * dpr)))
+        pix = QPixmap(phys_w, phys_h)
+        pix.fill(Qt.GlobalColor.transparent)
+        pix.setDevicePixelRatio(dpr)
+        S, R = self.SHADOW, self.RADIUS
+        sp = QPainter(pix)
+        sp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        sp.setBrush(Qt.BrushStyle.NoBrush)
+        rect = QRectF(0, 0, w, h).adjusted(S, S, -S, -S)
+        for i in range(S - 3, 0, -1):
+            alpha = int(40 * (1 - i / float(S)) ** 2)
+            sp.setPen(QPen(QColor(0, 0, 0, alpha), 1.2))
+            sp.drawRoundedRect(rect.translated(0, 3).adjusted(-i, -i, i, i), R + i, R + i)
+        sp.end()
+        self._shadow_cache = pix
+        self._shadow_cache_key = key
+
+    def _ensure_clip_path(self):
+        w, h = self.width(), self.height()
+        key = (w, h)
+        if self._clip_path is not None and self._clip_key == key:
+            return
+        S, R = self.SHADOW, self.RADIUS
+        rect = QRectF(0, 0, w, h).adjusted(S, S, -S, -S).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, R, R)
+        self._clip_path = path
+        self._clip_key = key
+
+    def _sample_stop(self, offset: float) -> QColor:
+        stops = self._rgb_stops
+        n = len(stops)
+        p = (self._rgb_phase + offset) % 1.0
+        pos = p * n
+        i0 = int(pos) % n
+        i1 = (i0 + 1) % n
+        frac = pos - int(pos)
+        c0 = stops[i0].lstrip("#")
+        c1 = stops[i1].lstrip("#")
+        r = int(int(c0[0:2], 16) + (int(c1[0:2], 16) - int(c0[0:2], 16)) * frac)
+        g = int(int(c0[2:4], 16) + (int(c1[2:4], 16) - int(c0[2:4], 16)) * frac)
+        b = int(int(c0[4:6], 16) + (int(c1[4:6], 16) - int(c0[4:6], 16)) * frac)
+        return QColor(r, g, b)
 
     def paintEvent(self, event):
         S, R = self.SHADOW, self.RADIUS
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        self._ensure_shadow_cache(dpr)
+
         p = QPainter(self)
+        if self._shadow_cache is not None:
+            p.drawPixmap(0, 0, self._shadow_cache)
+
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(self.rect()).adjusted(S, S, -S, -S)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        for i in range(S - 3, 0, -1):
-            alpha = int(40 * (1 - i / float(S)) ** 2)
-            p.setPen(QPen(QColor(0, 0, 0, alpha), 1.2))
-            p.drawRoundedRect(rect.translated(0, 3).adjusted(-i, -i, i, i), R + i, R + i)
-        p.setPen(QPen(self._border, 1))
-        p.setBrush(self._bg)
-        p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), R, R)
+
+        if self._rgb_stops:
+            self._ensure_clip_path()
+            # Base dark RGB-tinted surface
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(self._bg)
+            if self._clip_path is not None:
+                p.drawPath(self._clip_path)
+            else:
+                p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), R, R)
+
+            # Fast SIMD diagonal QLinearGradient ambient wash across background
+            ang = self._rgb_phase * 2.0 * math.pi
+            cx, cy = rect.center().x(), rect.center().y()
+            dx = math.cos(ang) * (rect.width() * 0.55)
+            dy = math.sin(ang) * (rect.height() * 0.55)
+            bg_grad = QLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy)
+            c_a = self._sample_stop(0.0)
+            c_m = self._sample_stop(0.33)
+            c_b = self._sample_stop(0.66)
+            ga = self._rgb_glow_alpha
+            c_a.setAlpha(ga)
+            c_m.setAlpha(max(14, ga // 3))
+            c_b.setAlpha(ga)
+            bg_grad.setColorAt(0.0, c_a)
+            bg_grad.setColorAt(0.5, c_m)
+            bg_grad.setColorAt(1.0, c_b)
+            p.setBrush(QBrush(bg_grad))
+            if self._clip_path is not None:
+                p.drawPath(self._clip_path)
+            else:
+                p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), R, R)
+
+            # Crisp rotating linear RGB gradient perimeter rim
+            rim_grad = QLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy)
+            c_r0 = self._sample_stop(0.05)
+            c_r1 = self._sample_stop(0.38)
+            c_r2 = self._sample_stop(0.72)
+            c_r0.setAlpha(235)
+            c_r1.setAlpha(235)
+            c_r2.setAlpha(235)
+            rim_grad.setColorAt(0.0, c_r0)
+            rim_grad.setColorAt(0.5, c_r1)
+            rim_grad.setColorAt(1.0, c_r2)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QBrush(rim_grad), 1.8))
+            p.drawRoundedRect(rect.adjusted(0.9, 0.9, -0.9, -0.9), R, R)
+        else:
+            p.setPen(QPen(self._border, 1))
+            p.setBrush(self._bg)
+            p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), R, R)
         p.end()
 
     # drag the window from empty areas near the top
@@ -794,6 +975,7 @@ class FramelessDialog(QDialog):
         t = ThemeManager.get_theme_data(theme_name)
         bg_hex = t["bg"] if self._use_main_bg else t["card_bg"]
         self.root_frame.set_colors(bg_hex, t["border"])
+        self.root_frame.set_rgb_theme(t.get("rgb_stops"), t.get("bg_glow_alpha", 64))
         self._close_btn.set_theme(t["text_sub"], t["pill_hover"])
         self.setStyleSheet(f"""
             {ThemeManager.get_style(theme_name)}
@@ -849,6 +1031,7 @@ class StyledMessageDialog(FramelessDialog):
         kind: str = "info",
         buttons: list = None,
         informative_text: str = "",
+        checkbox_text: str = "",
         theme_name: str = "Dark Mode",
         parent=None,
     ):
@@ -895,6 +1078,13 @@ class StyledMessageDialog(FramelessDialog):
             info_lbl.setWordWrap(True)
             info_lbl.setStyleSheet(f"font-size: 12px; font-weight: 500; color: {t['text_sub']}; background: transparent; border: none;")
             msg_col.addWidget(info_lbl)
+
+        self.checkbox = None
+        if checkbox_text:
+            self.checkbox = SwitchCheckBox(checkbox_text)
+            self.checkbox.set_compact(True)
+            msg_col.addSpacing(4)
+            msg_col.addWidget(self.checkbox)
 
         row.addLayout(msg_col, stretch=1)
         self.body_layout.addLayout(row)
@@ -1572,7 +1762,13 @@ class DropdownItemWidget(QFrame):
         if icon:
             icon_lbl = QLabel()
             icon_lbl.setFixedSize(22, 22)
-            icon_lbl.setPixmap(icon.scaled(22, 22, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            if isinstance(icon, QIcon):
+                icon_lbl.setPixmap(icon.pixmap(QSize(22, 22), max(1.0, float(self.devicePixelRatioF()))))
+            elif isinstance(icon, QPixmap):
+                if icon.devicePixelRatio() > 1.01 or (icon.width() == 22 and icon.height() == 22):
+                    icon_lbl.setPixmap(icon)
+                else:
+                    icon_lbl.setPixmap(icon.scaled(22, 22, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
             icon_lbl.setStyleSheet("background: transparent; border: none;")
             layout.addWidget(icon_lbl)
 
@@ -1722,15 +1918,16 @@ class DropdownPopup(QWidget):
         self._dismiss_then(self.item_deleted, idx)
 
     def _dismiss_then(self, signal, idx: int):
-        # Hide now, emit on the next tick, and only THEN close (WA_DeleteOnClose):
-        # closing first could delete the popup before the deferred emit ran.
+        # Emit selection synchronously while hiding so config updates cannot be lost if user clicks Play/Close immediately;
+        # only defer self.close() (WA_DeleteOnClose) to the next event-loop tick.
+        if getattr(self, "_dismissed_once", False):
+            return
+        self._dismissed_once = True
         self.hide()
-
-        def fire():
+        try:
             signal.emit(idx)
-            self.close()
-
-        QTimer.singleShot(0, fire)
+        finally:
+            QTimer.singleShot(0, self.close)
 
 
 class CustomDropdown(QPushButton):
@@ -2441,22 +2638,22 @@ class SideNavDrawer(QWidget):
         self.inner.setFixedWidth(self.PANEL_WIDTH)
 
         layout = QVBoxLayout(self.inner)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(2)
+        layout.setContentsMargins(10, 11, 10, 11)
+        layout.setSpacing(4)
 
         self.lbl_header = QLabel(I18n.t("drawer_dashboard"))
         self.lbl_header.setObjectName("SectionLabel")
-        self.lbl_header.setStyleSheet("padding-left: 8px; padding-bottom: 1px; background: transparent; border: none;")
+        self.lbl_header.setStyleSheet("padding-left: 8px; padding-top: 2px; padding-bottom: 4px; background: transparent; border: none;")
         layout.addWidget(self.lbl_header)
 
         # Indices match QStackedWidget: 0=Play, 1=Content Browser, 2=Settings, 3=Console Log, 4=Updates
-        self.btn_play = SideNavItem("play", I18n.t("tab_play"), self.inner, nav_key="tab_0", height=27)
-        self.btn_mods = SideNavItem("mods", I18n.t("tab_mods"), self.inner, nav_key="tab_1", height=27)
-        self.btn_instances = SideNavItem("instances", I18n.t("nav_instances"), self.inner, nav_key="settings_1", height=27)
-        self.btn_accounts = SideNavItem("accounts", I18n.t("nav_accounts"), self.inner, nav_key="settings_2", height=27)
-        self.btn_experimental = SideNavItem("premium", I18n.t("nav_experimental"), self.inner, nav_key="settings_5", height=27)
-        self.btn_donations = SideNavItem("heart", I18n.t("nav_donations"), self.inner, nav_key="settings_7", height=27)
-        self.btn_console = SideNavItem("console", I18n.t("tab_console"), self.inner, nav_key="tab_3", height=27)
+        self.btn_play = SideNavItem("play", I18n.t("tab_play"), self.inner, nav_key="tab_0", height=29)
+        self.btn_mods = SideNavItem("mods", I18n.t("tab_mods"), self.inner, nav_key="tab_1", height=29)
+        self.btn_instances = SideNavItem("instances", I18n.t("nav_instances"), self.inner, nav_key="settings_1", height=29)
+        self.btn_accounts = SideNavItem("accounts", I18n.t("nav_accounts"), self.inner, nav_key="settings_2", height=29)
+        self.btn_experimental = SideNavItem("premium", I18n.t("nav_experimental"), self.inner, nav_key="settings_5", height=29)
+        self.btn_donations = SideNavItem("heart", I18n.t("nav_donations"), self.inner, nav_key="settings_7", height=29)
+        self.btn_console = SideNavItem("console", I18n.t("tab_console"), self.inner, nav_key="tab_3", height=29)
 
         self.btn_play.clicked.connect(lambda _: self.select_tab(0))
         self.btn_mods.clicked.connect(lambda _: self.select_tab(1))
@@ -2485,14 +2682,14 @@ class SideNavDrawer(QWidget):
 
         self.lbl_actions = QLabel(I18n.t("drawer_actions"))
         self.lbl_actions.setObjectName("SectionLabel")
-        self.lbl_actions.setStyleSheet("padding-left: 8px; padding-bottom: 1px; background: transparent; border: none;")
+        self.lbl_actions.setStyleSheet("padding-left: 8px; padding-top: 2px; padding-bottom: 4px; background: transparent; border: none;")
         layout.addWidget(self.lbl_actions)
 
-        self.btn_act_new = SideNavItem("plus", I18n.t("action_new_instance"), self.inner, height=26)
-        self.btn_act_import = SideNavItem("import", I18n.t("action_import_instances"), self.inner, height=26)
-        self.btn_act_mods = SideNavItem("puzzle", I18n.t("action_installed_mods"), self.inner, height=26)
-        self.btn_act_folder = SideNavItem("folder", I18n.t("action_instance_folder"), self.inner, height=26)
-        self.btn_act_discord = SideNavItem("discord", I18n.t("action_join_discord"), self.inner, height=26)
+        self.btn_act_new = SideNavItem("plus", I18n.t("action_new_instance"), self.inner, height=28)
+        self.btn_act_import = SideNavItem("import", I18n.t("action_import_instances"), self.inner, height=28)
+        self.btn_act_mods = SideNavItem("puzzle", I18n.t("action_installed_mods"), self.inner, height=28)
+        self.btn_act_folder = SideNavItem("folder", I18n.t("action_instance_folder"), self.inner, height=28)
+        self.btn_act_discord = SideNavItem("discord", I18n.t("action_join_discord"), self.inner, height=28)
 
         self.btn_act_new.clicked.connect(lambda _: self.action_triggered.emit("new_instance"))
         self.btn_act_import.clicked.connect(lambda _: self.action_triggered.emit("import_instances"))
@@ -2510,11 +2707,11 @@ class SideNavDrawer(QWidget):
         layout.addWidget(self.divider)
         layout.addSpacing(2)
 
-        self.btn_updates = SideNavItem("updates", I18n.t("tab_updates"), self.inner, nav_key="tab_4", height=27)
+        self.btn_updates = SideNavItem("updates", I18n.t("tab_updates"), self.inner, nav_key="tab_4", height=29)
         self.btn_updates.clicked.connect(lambda _: self.select_tab(4))
         layout.addWidget(self.btn_updates)
 
-        self.btn_settings = SideNavItem("settings", I18n.t("tab_settings"), self.inner, nav_key="settings_0", height=27)
+        self.btn_settings = SideNavItem("settings", I18n.t("tab_settings"), self.inner, nav_key="settings_0", height=29)
         self.btn_settings.clicked.connect(lambda _: self.select_tab(2))
         layout.addWidget(self.btn_settings)
 
@@ -2539,7 +2736,7 @@ class SideNavDrawer(QWidget):
 
         self.lbl_footer = QLabel(f"{I18n.t('client_name')}  v{APP_VERSION}")
         self.lbl_footer.setObjectName("MutedLabel")
-        self.lbl_footer.setStyleSheet("font-size: 11px; padding-left: 8px; padding-top: 2px; background: transparent; border: none;")
+        self.lbl_footer.setStyleSheet("font-size: 11px; padding-left: 8px; padding-top: 4px; padding-bottom: 2px; background: transparent; border: none;")
         layout.addWidget(self.lbl_footer)
 
         self.set_active_key("tab_0")
@@ -2668,6 +2865,7 @@ class WorkerSignals(QObject):
     log = pyqtSignal(str)
     finished = pyqtSignal()
     error = pyqtSignal(str)
+    account_updated = pyqtSignal(dict)
 
 
 class ModSearchSignals(QObject):
@@ -2765,10 +2963,7 @@ class LaunchWorker(QRunnable):
                         fresh_account = AuthService.refresh_microsoft_token(self.account["refresh_token"])
                         fresh_account["token_time"] = time.time()
                         self.account.update(fresh_account)
-                        if self.parent_win and hasattr(self.parent_win, "config"):
-                            accs = self.parent_win.config.get("accounts", {})
-                            accs[self.account["id"]] = self.account
-                            self.parent_win.config.set("accounts", accs)
+                        self.signals.account_updated.emit(dict(self.account))
                         self.signals.log.emit(f"[AUTH] Successfully refreshed Microsoft session for {self.account['name']}")
                     except Exception as auth_err:
                         self.signals.log.emit(f"[AUTH ERROR] Token refresh failed: {auth_err}")
@@ -2855,6 +3050,9 @@ class LaunchWorker(QRunnable):
             elif launch_profile == "fps":
                 jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
                 jvm_flags.extend(["-XX:MaxGCPauseMillis=20", "-Dlowcore.profile=fps", "-Dlowcore.aggressiveCull=true"])
+            elif launch_profile == "fully_optimized":
+                jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
+                jvm_flags.extend(["-XX:MaxGCPauseMillis=15", "-Dlowcore.profile=fully_optimized", "-Dlowcore.aggressiveCull=true"])
             elif launch_profile == "shaders":
                 jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
                 jvm_flags.extend(["-XX:MaxGCPauseMillis=35", "-Dlowcore.profile=shaders"])
@@ -3468,7 +3666,7 @@ class ImportCopyWorker(QRunnable):
 
     def run(self):
         from core import importer as inst_importer
-        done_names = []
+        done_items = []
         taken = {i.get("name", "").lower() for i in self.inst_mgr.list_instances()}
         for entry in self.entries:
             name = entry.get("name", "Instance")
@@ -3479,14 +3677,399 @@ class ImportCopyWorker(QRunnable):
                     taken_names=taken
                 )
                 taken.add(result["name"].lower())
-                done_names.append(os.path.basename(result["folder"]) if result.get("folder") else result["name"])
+                done_items.append({
+                    "folder": os.path.basename(result["folder"]) if result.get("folder") else result["name"],
+                    "path": result.get("path", ""),
+                    "name": result.get("name", name),
+                    "version": result.get("mc_version") or entry.get("mc_version", ""),
+                    "loader": result.get("loader") or entry.get("loader", "Vanilla"),
+                })
                 msg = ""
                 if result.get("failed_files"):
                     msg = f"{len(result['failed_files'])} file(s) could not be copied"
                 self.signals.item_done.emit(result["name"], msg)
             except Exception as e:
                 self.signals.item_done.emit(name, f"Failed: {e}")
-        self.signals.finished.emit(done_names)
+        self.signals.finished.emit(done_items)
+
+
+class FullOptimizeSignals(QObject):
+    progress = pyqtSignal(str, int, int)
+    log = pyqtSignal(str)
+    done = pyqtSignal(list)
+    error = pyqtSignal(str)
+
+
+class FullOptimizeWorker(QRunnable):
+    """Installs EVERY missing compatible optimization mod + required dependencies across one or more instances."""
+
+    def __init__(self, root_dir: str, inst_mgr, instances: list, upgrade_vanilla: bool = True):
+        super().__init__()
+        self.root_dir = root_dir
+        self.inst_mgr = inst_mgr
+        self.instances = list(instances or [])
+        self.upgrade_vanilla = upgrade_vanilla
+        self.signals = FullOptimizeSignals()
+
+    def run(self):
+        try:
+            from core.full_optimizer import apply_full_optimization
+            summaries = []
+            total_insts = max(1, len(self.instances))
+            for i_idx, inst in enumerate(self.instances):
+                inst_name = inst.get("name", "Instance")
+                inst_path = inst.get("path", "")
+                mc_ver = inst.get("version", "1.21.1")
+                loader = inst.get("loader", "Fabric")
+                if not inst_path or not os.path.isdir(inst_path):
+                    continue
+                if str(loader).strip().lower() == "horizon":
+                    continue
+                res = apply_full_optimization(
+                    root_dir=self.root_dir,
+                    instance_dir=inst_path,
+                    mc_version=mc_ver,
+                    loader=loader,
+                    inst_mgr=self.inst_mgr,
+                    upgrade_vanilla_to_fabric=self.upgrade_vanilla,
+                    progress_cb=lambda msg, cur, tot, iname=inst_name, ii=i_idx: self.signals.progress.emit(
+                        f"[{iname}] {msg}" if total_insts > 1 else msg,
+                        int(((ii * tot + cur) / max(1, total_insts * max(1, tot))) * 100),
+                        100,
+                    ),
+                    log_cb=lambda line: self.signals.log.emit(line),
+                )
+                res["name"] = inst_name
+                res["path"] = inst_path
+                summaries.append(res)
+            self.signals.done.emit(summaries)
+        except Exception as e:
+            self.signals.error.emit(str(e))
+
+
+class LowCoreLoadingBar(QWidget):
+    """Smooth glowing gradient + shimmer loading bar used on the Play tab and Fully Optimized installer."""
+
+    def __init__(self, theme_dict: dict = None, parent=None):
+        super().__init__(parent)
+        self._theme = dict(theme_dict or {})
+        self._min = 0
+        self._max = 100
+        self._val = 0
+        self._target_frac = 0.0
+        self._display_frac = 0.0
+        self._phase = 0.0
+        self._stage_text = ""
+        self._active = True
+        self.setMinimumHeight(0)
+
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(16)
+        self._anim_timer.timeout.connect(self._tick)
+        self._anim_timer.start()
+
+    def set_theme_colors(self, theme_dict: dict):
+        self._theme = dict(theme_dict or {})
+        self.update()
+
+    def setActive(self, active: bool):
+        self._active = bool(active)
+        if self._active and not self._anim_timer.isActive():
+            self._anim_timer.start()
+        elif not self._active and self.height() <= 1 and abs(self._display_frac - self._target_frac) < 0.002:
+            self._anim_timer.stop()
+        self.update()
+
+    def reset_for_run(self, stage_text: str = "Preparing..."):
+        self._min = 0
+        self._max = 100
+        self._val = 0
+        self._target_frac = 0.0
+        self._display_frac = 0.0
+        self._stage_text = stage_text
+        self._active = True
+        if not self._anim_timer.isActive():
+            self._anim_timer.start()
+        self.update()
+
+    def setRange(self, minimum: int, maximum: int):
+        self._min = int(minimum)
+        self._max = int(maximum)
+        self._recompute_target()
+        self.update()
+
+    def setMaximum(self, maximum: int):
+        self._max = int(maximum)
+        self._recompute_target()
+        self.update()
+
+    def setValue(self, value: int):
+        self._val = int(value)
+        self._recompute_target()
+        self.update()
+
+    def setStageText(self, text: str):
+        self._stage_text = str(text or "")
+        self.update()
+
+    def _recompute_target(self):
+        span = self._max - self._min
+        if self._max <= 0 or span <= 0:
+            return
+        self._target_frac = max(0.0, min(1.0, (self._val - self._min) / float(span)))
+
+    def _tick(self):
+        if self.height() <= 0 or not self.isVisible():
+            return
+        self._phase = (self._phase + 0.022) % 1.0
+        diff = self._target_frac - self._display_frac
+        if abs(diff) < 0.002:
+            self._display_frac = self._target_frac
+        else:
+            self._display_frac += diff * 0.22
+        self.update()
+
+    def paintEvent(self, event):
+        h = self.height()
+        w = self.width()
+        if h < 4 or w < 12:
+            return
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        t = self._theme or {}
+        track_bg = QColor(t.get("input_bg", "#13151B"))
+        border_col = QColor(t.get("border", "#2B3040"))
+        accent = QColor(t.get("accent", "#FF6B35"))
+        accent_hi = accent.lighter(132)
+        text_col = QColor(t.get("text", "#F3F5FA"))
+        muted_col = QColor(t.get("text_sub", "#9AA0AA"))
+
+        rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+        radius = min(h / 2.0, 11.0)
+
+        # Clip cleanly to rounded track
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, radius, radius)
+
+        p.setPen(QPen(border_col, 1.0))
+        p.setBrush(track_bg)
+        p.drawPath(clip)
+
+        p.save()
+        p.setClipPath(clip)
+
+        is_indet = (self._max <= 0)
+        if is_indet:
+            # Smooth bouncing aurora ribbon
+            seg_w = max(56.0, w * 0.34)
+            pos = 0.5 - 0.5 * math.cos(self._phase * 2.0 * math.pi)
+            start_x = pos * (w - seg_w)
+            grad = QLinearGradient(start_x, 0, start_x + seg_w, 0)
+            c0 = QColor(accent)
+            c0.setAlpha(45)
+            c1 = QColor(accent_hi)
+            c1.setAlpha(240)
+            grad.setColorAt(0.0, c0)
+            grad.setColorAt(0.5, c1)
+            grad.setColorAt(1.0, c0)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(QRectF(start_x, 1.0, seg_w, h - 2.0), radius - 1.0, radius - 1.0)
+            pct_txt = "WORKING"
+        else:
+            fill_w = max(0.0, w * self._display_frac)
+            if fill_w > 2.0:
+                rgb_stops = t.get("rgb_stops") or []
+                if rgb_stops:
+                    n = len(rgb_stops)
+                    span = max(80.0, w)
+                    shift = (self._phase % 1.0) * span
+                    grad = QLinearGradient(shift - span, 0, shift, 0)
+                    grad.setSpread(QLinearGradient.Spread.RepeatSpread)
+                    for i, hex_c in enumerate(rgb_stops):
+                        grad.setColorAt(i / float(n), QColor(hex_c))
+                    grad.setColorAt(1.0, QColor(rgb_stops[0]))
+                else:
+                    grad = QLinearGradient(0, 0, max(fill_w, 12.0), 0)
+                    c_start = QColor(accent).darker(112)
+                    c_mid = QColor(accent)
+                    c_end = QColor(accent_hi)
+                    grad.setColorAt(0.0, c_start)
+                    grad.setColorAt(0.75, c_mid)
+                    grad.setColorAt(1.0, c_end)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(grad))
+                p.drawRect(QRectF(0.0, 0.0, fill_w, h))
+
+                # Specular shimmer wave sweeping across filled area
+                if self._display_frac < 0.995 or self._active:
+                    sweep_w = max(36.0, w * 0.16)
+                    sx = -sweep_w + self._phase * (fill_w + sweep_w * 2.0)
+                    shimmer = QLinearGradient(sx, 0, sx + sweep_w, 0)
+                    shimmer.setColorAt(0.0, QColor(255, 255, 255, 0))
+                    shimmer.setColorAt(0.5, QColor(255, 255, 255, 68))
+                    shimmer.setColorAt(1.0, QColor(255, 255, 255, 0))
+                    p.setBrush(QBrush(shimmer))
+                    p.drawRect(QRectF(0.0, 0.0, fill_w, h))
+
+                # Crisp glowing tip
+                tip_col = QColor(255, 255, 255, 130)
+                p.setBrush(tip_col)
+                p.drawRect(QRectF(max(0.0, fill_w - 2.5), 1.0, 2.5, h - 2.0))
+
+            pct = int(round(self._display_frac * 100))
+            pct_txt = f"{pct}%"
+
+        p.restore()
+
+        # Render inline stage caption + % badge when bar is tall enough
+        if h >= 16:
+            font = QFont(self.font())
+            font.setPointSize(9)
+            font.setBold(True)
+            p.setFont(font)
+            fm = QFontMetrics(font)
+            pct_w = fm.horizontalAdvance(pct_txt) + 12
+
+            # Percentage badge on right
+            p.setPen(text_col if self._display_frac > 0.92 else muted_col)
+            p.drawText(QRectF(w - pct_w - 8, 0, pct_w, h), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct_txt)
+
+            # Stage text on left
+            if self._stage_text:
+                avail_w = max(20, w - pct_w - 24)
+                elided = fm.elidedText(self._stage_text, Qt.TextElideMode.ElideRight, avail_w)
+                # Shadow for crisp readability over filled gradient
+                p.setPen(QColor(0, 0, 0, 125))
+                p.drawText(QRectF(12, 1, avail_w, h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+                p.setPen(text_col)
+                p.drawText(QRectF(11, 0, avail_w, h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+
+        p.end()
+
+
+class FullOptimizeProgressDialog(FramelessDialog):
+    """Frameless progress + summary dialog for the Fully Optimized mod suite installer."""
+
+    def __init__(self, root_dir: str, inst_mgr, instances: list, theme_name: str = "Dark Mode", upgrade_vanilla: bool = True, parent=None):
+        super().__init__(theme_name=theme_name, title="Fully Optimized — FPS Mod Suite", parent=parent)
+        self.set_dialog_size(600, 460, min_w=520, min_h=400)
+        self._busy = True
+        self._summaries = []
+        t = ThemeManager.get_theme_data(theme_name)
+
+        lay = self.body_layout
+        lay.setContentsMargins(24, 18, 24, 20)
+        lay.setSpacing(12)
+
+        names_lbl = ", ".join(str(i.get("name", "Instance")) for i in instances[:3])
+        if len(instances) > 3:
+            names_lbl += f" (+{len(instances) - 3} more)"
+
+        self.lbl_title = QLabel(f"Optimizing: {names_lbl}")
+        self.lbl_title.setStyleSheet(f"font-size: 16px; font-weight: 800; color: {t['text']}; background: transparent; border: none;")
+        lay.addWidget(self.lbl_title)
+
+        self.lbl_status = QLabel("Scanning installed FPS mods to avoid duplicates and resolving dependencies...")
+        self.lbl_status.setWordWrap(True)
+        self.lbl_status.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {t['text_sub']}; background: transparent; border: none;")
+        lay.addWidget(self.lbl_status)
+
+        self.pbar = LowCoreLoadingBar(t, self)
+        self.pbar.setFixedHeight(22)
+        self.pbar.reset_for_run("Scanning mods & dependencies...")
+        lay.addWidget(self.pbar)
+
+        self.log_box = QPlainTextEdit()
+        self.log_box.setReadOnly(True)
+        self.log_box.setStyleSheet(
+            f"background-color: {t['input_bg']}; color: {t['text']}; border: 1px solid {t['border']};"
+            "border-radius: 10px; padding: 8px; font-family: Consolas, monospace; font-size: 11px;"
+        )
+        lay.addWidget(self.log_box, stretch=1)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        self.btn_done = AnimatedButton("Working...")
+        self.btn_done.setObjectName("PlayButton")
+        self.btn_done.setFixedHeight(38)
+        self.btn_done.setMinimumWidth(130)
+        self.btn_done.setEnabled(False)
+        self.btn_done.clicked.connect(self.accept)
+        btn_row.addWidget(self.btn_done)
+        lay.addLayout(btn_row)
+
+        worker = FullOptimizeWorker(root_dir, inst_mgr, instances, upgrade_vanilla=upgrade_vanilla)
+        worker.signals.progress.connect(self._on_progress)
+        worker.signals.log.connect(self._on_log)
+        worker.signals.done.connect(self._on_done)
+        worker.signals.error.connect(self._on_error)
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_progress(self, msg: str, cur: int, tot: int):
+        self.lbl_status.setText(msg)
+        self.pbar.setStageText(msg)
+        if tot > 0:
+            self.pbar.setRange(0, tot)
+            self.pbar.setValue(max(0, min(tot, cur)))
+        else:
+            self.pbar.setMaximum(0)
+
+    def _on_log(self, line: str):
+        self.log_box.appendPlainText(line)
+
+    def _on_done(self, summaries: list):
+        self._busy = False
+        self._summaries = summaries
+        self.pbar.setRange(0, 100)
+        self.pbar.setValue(100)
+        self.pbar.setStageText("Optimization complete!")
+        self.pbar.setActive(False)
+
+        total_added = sum(len(s.get("newly_added") or []) for s in summaries)
+        total_deps = sum(len(s.get("dependencies_added") or []) for s in summaries)
+        total_kept = sum(len(s.get("already_present") or []) for s in summaries)
+        total_unavail = sum(len(s.get("skipped_unavailable") or []) for s in summaries)
+
+        self.lbl_status.setText(
+            f"Done! Added {total_added} FPS mod(s) + {total_deps} required dep(s) | "
+            f"Kept {total_kept} already installed (no duplicates) | {total_unavail} unavailable for version."
+        )
+        self.log_box.appendPlainText("\n=== SUMMARY ===")
+        for s in summaries:
+            self.log_box.appendPlainText(
+                f"• {s.get('name')} (MC {s.get('mc_version')} {s.get('loader')}): "
+                f"+{len(s.get('newly_added') or [])} mods, +{len(s.get('dependencies_added') or [])} deps, "
+                f"{len(s.get('already_present') or [])} existing kept"
+            )
+            if s.get("skipped_unavailable"):
+                self.log_box.appendPlainText("  Skipped (not published for this MC version): " + ", ".join(s["skipped_unavailable"]))
+
+        self.btn_done.setText("Done")
+        self.btn_done.setEnabled(True)
+
+    def _on_error(self, err: str):
+        self._busy = False
+        self.pbar.setRange(0, 100)
+        self.pbar.setStageText("Stopped")
+        self.pbar.setActive(False)
+        self.lbl_status.setText(f"Optimization stopped: {err}")
+        self.log_box.appendPlainText(f"[ERROR] {err}")
+        self.btn_done.setText("Close")
+        self.btn_done.setEnabled(True)
+
+    def reject(self):
+        if self._busy:
+            return
+        super().reject()
+
+    def closeEvent(self, event):
+        if self._busy:
+            event.ignore()
+            return
+        super().closeEvent(event)
 
 
 def _hex_rgba(hex_color: str, alpha: float) -> str:
@@ -3549,23 +4132,27 @@ def get_minecraft_block_name(block_id: str) -> str:
     return _MINECRAFT_BLOCK_MAP.get(key, "Grass Block")
 
 
-def get_minecraft_block_pixmap(block_id: str, size: int = 48) -> QPixmap:
-    """Procedurally renders a crisp 3D isometric Minecraft block icon and caches it."""
+def get_minecraft_block_pixmap(block_id: str, size: int = 48, dpr: float = 1.0) -> QPixmap:
+    """Procedurally renders a crisp 3D isometric Minecraft block icon at native DPI and caches it."""
     key = (block_id or "grass").strip().lower()
     if key not in _MINECRAFT_BLOCK_MAP:
         key = "grass"
-    cache_key = (key, int(size))
+    logical = max(8, int(size))
+    dpr_val = max(1.0, round(float(dpr or 1.0), 2))
+    phys = max(12, int(round(logical * dpr_val)))
+    cache_key = (key, logical, dpr_val)
     cached = _BLOCK_PIXMAP_CACHE.get(cache_key)
     if cached is not None and not cached.isNull():
         _BLOCK_PIXMAP_CACHE.move_to_end(cache_key)
         return cached
 
-    hi = max(64, int(size) * 2)
+    hi = phys
     pix = QPixmap(hi, hi)
     pix.fill(Qt.GlobalColor.transparent)
 
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
     cx = hi * 0.5
     cy = hi * 0.51
@@ -3781,56 +4368,78 @@ def get_minecraft_block_pixmap(block_id: str, size: int = 48) -> QPixmap:
 
     # Crisp subtle highlights along cube ridges & subtle outline
     p.setBrush(Qt.BrushStyle.NoBrush)
-    ridge_pen = QPen(QColor(255, 255, 255, 55), max(1.0, hi * 0.018))
+    ridge_pen = QPen(QColor(255, 255, 255, 60), max(0.8, hi * 0.020))
     ridge_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(ridge_pen)
     p.drawLine(TL, C)
     p.drawLine(C, TR)
     p.drawLine(C, B)
 
-    outline_pen = QPen(QColor(0, 0, 0, 95), max(1.1, hi * 0.02))
+    outline_pen = QPen(QColor(0, 0, 0, 105), max(0.9, hi * 0.025))
     outline_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(outline_pen)
     p.drawPolygon(QPolygonF([T, TR, BR, B, BL, TL]))
     p.end()
 
-    final = pix.scaled(
-        int(size), int(size),
-        Qt.AspectRatioMode.KeepAspectRatio,
-        Qt.TransformationMode.SmoothTransformation,
-    )
-    _BLOCK_PIXMAP_CACHE[cache_key] = final
+    pix.setDevicePixelRatio(phys / float(logical))
+    _BLOCK_PIXMAP_CACHE[cache_key] = pix
     _BLOCK_PIXMAP_CACHE.move_to_end(cache_key)
     while len(_BLOCK_PIXMAP_CACHE) > _BLOCK_CACHE_MAX:
         _BLOCK_PIXMAP_CACHE.popitem(last=False)
-    return final
+    return pix
+
+
+_BLOCK_ICON_CACHE = {}
+
+
+def get_minecraft_block_icon(block_id: str, size: int = 16) -> QIcon:
+    """Returns a multi-DPI QIcon for a Minecraft block so menus stay sharp at 100%-300% scaling."""
+    key = (block_id or "grass").strip().lower()
+    if key not in _MINECRAFT_BLOCK_MAP:
+        key = "grass"
+    logical = max(8, int(size))
+    cache_key = (key, logical)
+    cached = _BLOCK_ICON_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    icon = QIcon()
+    for dpr in (1.0, 1.25, 1.5, 2.0, 3.0):
+        icon.addPixmap(get_minecraft_block_pixmap(key, logical, dpr=dpr))
+    _BLOCK_ICON_CACHE[cache_key] = icon
+    return icon
 
 
 _MENU_ICON_CACHE = {}
+_MENU_PIXMAP_CACHE = {}
 
 
-def _make_menu_icon(kind: str, color_hex: str = "#9AA0AA", size: int = 16) -> QIcon:
-    """Renders crisp theme-matched monochrome vector icons (no cartoonish OS emojis)."""
-    cache_key = (kind, color_hex, int(size))
-    cached = _MENU_ICON_CACHE.get(cache_key)
-    if cached is not None:
+def _make_menu_icon_pixmap(kind: str, color_hex: str = "#9AA0AA", size: int = 16, dpr: float = 1.0) -> QPixmap:
+    """Renders a crisp theme-matched monochrome vector icon directly at native physical pixels."""
+    logical = max(8, int(size))
+    dpr_val = max(1.0, round(float(dpr or 1.0), 2))
+    phys = max(8, int(round(logical * dpr_val)))
+    cache_key = (kind, color_hex, logical, dpr_val)
+    cached = _MENU_PIXMAP_CACHE.get(cache_key)
+    if cached is not None and not cached.isNull():
         return cached
 
-    hi = max(32, int(size) * 2)
-    pix = QPixmap(hi, hi)
+    pix = QPixmap(phys, phys)
     pix.fill(Qt.GlobalColor.transparent)
 
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    p.scale(phys / 32.0, phys / 32.0)
+
     col = QColor(color_hex)
-    pen = QPen(col, 2.3)
+    pen = QPen(col, 2.65)
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
     p.setBrush(Qt.BrushStyle.NoBrush)
 
-    s = float(hi)
-    m = s * 0.5
+    s = 32.0
+    m = 16.0
 
     if kind == "clock":
         p.drawEllipse(QRectF(5, 5, s - 10, s - 10))
@@ -3845,7 +4454,7 @@ def _make_menu_icon(kind: str, color_hex: str = "#9AA0AA", size: int = 16) -> QI
         p.drawRoundedRect(QRectF(10, 6, s - 16, s - 16), 2.5, 2.5)
         p.drawRoundedRect(QRectF(6, 11, s - 16, s - 16), 2.5, 2.5)
     elif kind == "mods":
-        for x, y in ((6, 6), (17, 6), (6, 17), (17, 17)):
+        for x, y in ((6, 6), (17.5, 6), (6, 17.5), (17.5, 17.5)):
             p.drawRoundedRect(QRectF(x, y, 8.5, 8.5), 2.0, 2.0)
     elif kind == "folder":
         path = QPainterPath()
@@ -3862,7 +4471,7 @@ def _make_menu_icon(kind: str, color_hex: str = "#9AA0AA", size: int = 16) -> QI
         p.setBrush(col)
         p.setPen(Qt.PenStyle.NoPen)
         for cx, cy in ((12, 12), (20, 12), (12, 20)):
-            p.drawEllipse(QPointF(cx, cy), 1.9, 1.9)
+            p.drawEllipse(QPointF(cx, cy), 2.1, 2.1)
     elif kind == "shaders":
         star = QPainterPath()
         star.moveTo(m, 4.5)
@@ -3888,8 +4497,8 @@ def _make_menu_icon(kind: str, color_hex: str = "#9AA0AA", size: int = 16) -> QI
     elif kind == "gear":
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(col)
-        outer_r = 10.6
-        inner_r = 7.6
+        outer_r = 11.4
+        inner_r = 7.8
         gp = QPainterPath()
         teeth = 8
         step = (2.0 * math.pi) / teeth
@@ -3984,8 +4593,22 @@ def _make_menu_icon(kind: str, color_hex: str = "#9AA0AA", size: int = 16) -> QI
         p.drawPath(hp)
 
     p.end()
-    final = pix.scaled(int(size), int(size), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-    icon = QIcon(final)
+    pix.setDevicePixelRatio(phys / float(logical))
+    _MENU_PIXMAP_CACHE[cache_key] = pix
+    return pix
+
+
+def _make_menu_icon(kind: str, color_hex: str = "#9AA0AA", size: int = 16) -> QIcon:
+    """Returns a multi-DPI QIcon rendered directly in vector at 1x/1.25x/1.5x/2x/3x physical pixels."""
+    logical = max(8, int(size))
+    cache_key = (kind, color_hex, logical)
+    cached = _MENU_ICON_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    icon = QIcon()
+    for dpr in (1.0, 1.25, 1.5, 2.0, 3.0):
+        icon.addPixmap(_make_menu_icon_pixmap(kind, color_hex, logical, dpr=dpr))
     _MENU_ICON_CACHE[cache_key] = icon
     return icon
 
@@ -4058,13 +4681,13 @@ class SettingsIconButton(QPushButton):
         p.setBrush(bg)
         p.drawRoundedRect(rect, 8.0, 8.0)
 
+        dpr = max(1.0, float(self.devicePixelRatioF()))
         if self.block_id:
-            pix = get_minecraft_block_pixmap(self.block_id, 18)
-            p.drawPixmap((self.width() - pix.width()) // 2, (self.height() - pix.height()) // 2, pix)
+            pix = get_minecraft_block_pixmap(self.block_id, 18, dpr=dpr)
+            p.drawPixmap((self.width() - 18) // 2, (self.height() - 18) // 2, pix)
         else:
-            ic = _make_menu_icon(self.icon_kind, icon_col.name(), 15)
-            pix = ic.pixmap(15, 15)
-            p.drawPixmap((self.width() - pix.width()) // 2, (self.height() - pix.height()) // 2, pix)
+            pix = _make_menu_icon_pixmap(self.icon_kind, icon_col.name(), 15, dpr=dpr)
+            p.drawPixmap((self.width() - 15) // 2, (self.height() - 15) // 2, pix)
         p.end()
 
 
@@ -4149,8 +4772,8 @@ class SettingsTabItem(QPushButton):
             icon_col = _lerp_color(t["text_sub"], t["text"], self._hover)
             text_col = _lerp_color(t["text_sub"], t["text"], self._hover)
 
-        ic = _make_menu_icon(self.icon_kind, icon_col.name(), 13)
-        ic_pix = ic.pixmap(13, 13)
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        ic_pix = _make_menu_icon_pixmap(self.icon_kind, icon_col.name(), 13, dpr=dpr)
 
         f = self.font()
         f.setWeight(QFont.Weight.Bold if self._active else QFont.Weight.DemiBold)
@@ -4558,8 +5181,7 @@ class LanguageOptionCard(QPushButton):
         p.drawText(QRectF(62, 31, self.width() - 110, 18), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), self.subtitle)
 
         if self._selected:
-            ic = _make_menu_icon("check", t["accent"], 16)
-            pix = ic.pixmap(16, 16)
+            pix = _make_menu_icon_pixmap("check", t["accent"], 16, dpr=max(1.0, float(self.devicePixelRatioF())))
             p.drawPixmap(self.width() - 34, (self.height() - 16) // 2, pix)
         p.end()
 
@@ -4697,9 +5319,9 @@ class InstanceBlockBadge(QPushButton):
         p.setBrush(bg)
         p.drawRoundedRect(rect, 11.0, 11.0)
 
-        pix = get_minecraft_block_pixmap(self.block_id, self._icon_size)
-        ix = int((self.width() - pix.width()) / 2)
-        iy = int((self.height() - pix.height()) / 2)
+        pix = get_minecraft_block_pixmap(self.block_id, self._icon_size, dpr=max(1.0, float(self.devicePixelRatioF())))
+        ix = int((self.width() - self._icon_size) / 2)
+        iy = int((self.height() - self._icon_size) / 2)
         p.drawPixmap(ix, iy, pix)
         p.end()
 
@@ -4737,9 +5359,9 @@ class _BlockPedestalWidget(QWidget):
         p.setBrush(bg)
         p.drawRoundedRect(rect, 11.0, 11.0)
 
-        pix = get_minecraft_block_pixmap(self.block_id, self._icon_size)
-        ix = int((self.width() - pix.width()) / 2)
-        iy = int((self.height() - pix.height()) / 2)
+        pix = get_minecraft_block_pixmap(self.block_id, self._icon_size, dpr=max(1.0, float(self.devicePixelRatioF())))
+        ix = int((self.width() - self._icon_size) / 2)
+        iy = int((self.height() - self._icon_size) / 2)
         p.drawPixmap(ix, iy, pix)
         p.end()
 
@@ -4905,8 +5527,8 @@ class BlockTileButton(QPushButton):
         p.setBrush(bg)
         p.drawRoundedRect(rect, 10.0, 10.0)
 
-        pix = get_minecraft_block_pixmap(self.block_id, 42)
-        ix = int((self.width() - pix.width()) / 2)
+        pix = get_minecraft_block_pixmap(self.block_id, 42, dpr=max(1.0, float(self.devicePixelRatioF())))
+        ix = int((self.width() - 42) / 2)
         p.drawPixmap(ix, 10, pix)
 
         f = self.font()
@@ -5289,8 +5911,8 @@ class ImportCard(QFrame):
 
 
 class ImportInstancesDialog(FramelessDialog):
-    """Finds instances from other launchers (Minecraft Launcher, SKLauncher, Prism, CurseForge,
-    Modrinth App, ATLauncher, GDLauncher...) and copies them into LowCore. Originals are never touched."""
+    """Finds instances from other launchers (Minecraft Launcher, Lunar Client, SKLauncher, Prism,
+    CurseForge, Modrinth App, ATLauncher, GDLauncher...) and copies them into LowCore. Originals are never touched."""
 
     def __init__(self, inst_mgr, theme_name: str = "Dark Mode", parent=None):
         super().__init__(theme_name=theme_name, title="Import Instances", parent=parent, use_main_bg=True)
@@ -5299,6 +5921,7 @@ class ImportInstancesDialog(FramelessDialog):
         self.cards = []
         self.groups = []          # (header_widget, [cards])
         self.imported_folders = []
+        self.imported_items = []
         self._errors = []
         self._busy = False
         self._anims = {}
@@ -5353,7 +5976,7 @@ class ImportInstancesDialog(FramelessDialog):
         title = QLabel("Import Instances")
         title.setObjectName("ImportTitle")
         root.addWidget(title)
-        sub = QLabel("Bring your worlds, mods and settings over from another launcher. "
+        sub = QLabel("Bring your worlds, mods and settings over from Lunar Client, Official Launcher, Prism, CurseForge, Modrinth App & more. "
                      "Your originals are copied, never changed or deleted.")
         sub.setObjectName("ImportSubtitle")
         sub.setWordWrap(True)
@@ -5728,17 +6351,20 @@ class ImportInstancesDialog(FramelessDialog):
         if problem:
             self._errors.append(f"{name}: {problem}")
 
-    def _on_finished(self, folders: list):
-        self.imported_folders = folders
+    def _on_finished(self, items: list):
+        self.imported_items = [it for it in (items or []) if isinstance(it, dict)]
+        self.imported_folders = [
+            it.get("folder") or it for it in (items or [])
+        ]
         self.progress.setValue(100)
         self._fade(self.progress, 1.0, 0.0, 300, hide_at_end=True)
         self._set_busy(False)
-        if folders and not self._errors:
-            self._fade_text(self.status_lbl, f"Imported {len(folders)} instance(s).")
+        if self.imported_folders and not self._errors:
+            self._fade_text(self.status_lbl, f"Imported {len(self.imported_folders)} instance(s).")
             QTimer.singleShot(350, self.accept)
             return
-        if folders:
-            self._fade_text(self.status_lbl, f"Imported {len(folders)} instance(s), with problems:\n"
+        if self.imported_folders:
+            self._fade_text(self.status_lbl, f"Imported {len(self.imported_folders)} instance(s), with problems:\n"
                             + "\n".join(self._errors[:6]))
         else:
             self._fade_text(self.status_lbl, "Nothing was imported:\n" + "\n".join(self._errors[:6]))
@@ -6292,7 +6918,7 @@ class NewInstanceDialog(FramelessDialog):
         super().__init__(theme_name=theme_name, title="Create New Instance", parent=parent)
         self.theme_name = theme_name
         self.selected_icon = "grass"
-        self.set_dialog_fixed_size(480, 504)
+        self.set_dialog_fixed_size(490, 566)
         self.all_versions = all_versions if all_versions else ["1.21.1", "1.20.4", "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.9"]
 
         layout = self.body_layout
@@ -6352,6 +6978,16 @@ class NewInstanceDialog(FramelessDialog):
         block_row.addWidget(self.btn_choose_block)
         layout.addLayout(block_row)
 
+        self.chk_fully_opt = SwitchCheckBox("Fully Optimized — Install ALL FPS & optimization mods (+ deps)")
+        self.chk_fully_opt.setChecked(False)
+        self.chk_fully_opt.toggled.connect(self._on_fully_opt_toggled)
+        layout.addWidget(self.chk_fully_opt)
+
+        self.lbl_fully_opt_hint = QLabel("Adds Sodium, Lithium, FerriteCore, ModernFix, EntityCulling, C2ME, BadOptimizations & more for your MC version.")
+        self.lbl_fully_opt_hint.setObjectName("MutedLabel")
+        self.lbl_fully_opt_hint.setWordWrap(True)
+        layout.addWidget(self.lbl_fully_opt_hint)
+
         layout.addStretch()
 
         btn_box = QHBoxLayout()
@@ -6368,6 +7004,15 @@ class NewInstanceDialog(FramelessDialog):
         self.create_btn.clicked.connect(self.validate_and_submit)
         btn_box.addWidget(self.create_btn)
         layout.addLayout(btn_box)
+
+    def _on_fully_opt_toggled(self, checked: bool):
+        if checked:
+            cur_loader = self.loader_box.currentData()
+            if not cur_loader or str(cur_loader).lower() in ("none", "vanilla", "select a mod loader..."):
+                for i in range(self.loader_box.count()):
+                    if str(self.loader_box.itemData(i) or "").lower() == "fabric":
+                        self.loader_box.setCurrentIndex(i)
+                        break
 
     def _pick_block(self):
         dlg = BlockPickerDialog(self.selected_icon, self.theme_name, self)
@@ -6422,6 +7067,7 @@ class NewInstanceDialog(FramelessDialog):
             "version": getattr(self, "chosen_version", self.version_box.currentText().strip().replace("   ▾", "")),
             "loader": getattr(self, "chosen_loader", self.loader_box.currentText().replace("   ▾", "")),
             "icon": self.selected_icon,
+            "fully_optimized": bool(self.chk_fully_opt.isChecked()),
         }
 
 
@@ -6677,6 +7323,10 @@ class MainWindow(QMainWindow):
         I18n.set_language(saved_lang)
 
         self.progress_anim = None
+        self._rgb_phase = 0.0
+        self._rgb_timer = QTimer(self)
+        self._rgb_timer.setInterval(85)
+        self._rgb_timer.timeout.connect(self._on_rgb_tick)
         self.setWindowOpacity(0.0)   # faded in by showEvent
 
         self.init_ui()
@@ -6891,6 +7541,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(100, lambda: _trim_process_memory(True))
 
     def closeEvent(self, event):
+        if hasattr(self, "instance_box"):
+            self._persist_active_instance(self.instance_box.currentData())
         if self.is_force_quitting:
             self._cleanup_tray_icon()
             event.accept()
@@ -6910,6 +7562,8 @@ class MainWindow(QMainWindow):
 
     def quit_application(self):
         self.is_force_quitting = True
+        if hasattr(self, "instance_box"):
+            self._persist_active_instance(self.instance_box.currentData())
         self._cleanup_tray_icon()
         if self.active_process:
             self.kill_active_instance()
@@ -7027,6 +7681,8 @@ class MainWindow(QMainWindow):
             self.settings_gear_btn.set_theme_colors(theme_dict)
         if hasattr(self, "instance_showcase"):
             self.instance_showcase.set_theme_colors(theme_dict)
+        if hasattr(self, "progress_bar") and hasattr(self.progress_bar, "set_theme_colors"):
+            self.progress_bar.set_theme_colors(theme_dict)
         if hasattr(self, "settings_sidebar") and hasattr(self.settings_sidebar, "set_theme_colors"):
             self.settings_sidebar.set_theme_colors(theme_dict)
         for _card in getattr(self, "_settings_inst_cards", []):
@@ -7053,8 +7709,35 @@ class MainWindow(QMainWindow):
                 )
 
         # rounded window, window buttons, animated switches and button glow follow the theme
+        is_rgb = ThemeManager.is_rgb(self.current_theme)
+        rgb_stops = theme_dict.get("rgb_stops") if is_rgb else None
         if hasattr(self, "root_frame"):
             self.root_frame.set_colors(theme_dict["bg"], theme_dict["border"])
+            self.root_frame.set_rgb_theme(rgb_stops, theme_dict.get("bg_glow_alpha", 68))
+        if hasattr(self, "launch_btn"):
+            self.launch_btn.set_rgb_theme(rgb_stops, theme_dict.get("accent_text", "#FFFFFF"))
+        if hasattr(self, "beta_badge"):
+            self.beta_badge.setStyleSheet(f"""
+                background-color: {theme_dict['accent']};
+                color: {theme_dict.get('accent_text', '#FFFFFF')};
+                font-size: 9px;
+                font-weight: 900;
+                padding: 2px 6px;
+                border-radius: 4px;
+                border: none;
+                letter-spacing: 1px;
+            """)
+        if hasattr(self, "brand_slogan_lbl"):
+            self.brand_slogan_lbl.setStyleSheet(
+                f"color: {theme_dict['accent']}; border: none; background: transparent;"
+            )
+        if hasattr(self, "_rgb_timer"):
+            if is_rgb:
+                if not self._rgb_timer.isActive():
+                    self._rgb_timer.start()
+            else:
+                self._rgb_timer.stop()
+
         for _btn in getattr(self, "win_buttons", []):
             _btn.set_theme(theme_dict["text_sub"], theme_dict["pill_hover"])
         SwitchCheckBox.set_theme(theme_dict)
@@ -7063,6 +7746,34 @@ class MainWindow(QMainWindow):
             _dd.set_theme_colors(theme_dict)
         for _w in self.findChildren(SwitchCheckBox) + self.findChildren(AnimatedButton):
             _w.update()
+
+    def _on_rgb_tick(self):
+        if not ThemeManager.is_rgb(self.current_theme) or self.isMinimized() or not self.isVisible():
+            return
+        self._rgb_phase = (self._rgb_phase + 0.014) % 1.0
+
+        # Zero setStyleSheet calls here! Only lightweight QPainter updates.
+        if hasattr(self, "root_frame"):
+            self.root_frame.set_rgb_phase(self._rgb_phase)
+        if hasattr(self, "launch_btn") and self.launch_btn.isVisible():
+            self.launch_btn.set_rgb_phase(self._rgb_phase)
+
+        needs_dyn = (
+            (hasattr(self, "progress_bar") and self.progress_bar.height() > 0)
+            or (hasattr(self, "side_drawer") and self.side_drawer.is_open)
+            or (hasattr(self, "updates_nav_btn") and self.updates_nav_btn._active)
+        )
+        if needs_dyn:
+            base_t = ThemeManager.get_theme_data(self.current_theme)
+            cur_hex = ThemeManager.sample_rgb_color(self.current_theme, self._rgb_phase)
+            dyn_t = dict(base_t)
+            dyn_t["accent"] = cur_hex
+            if hasattr(self, "progress_bar") and self.progress_bar.height() > 0:
+                self.progress_bar.set_theme_colors(dyn_t)
+            if hasattr(self, "side_drawer") and self.side_drawer.is_open:
+                self.side_drawer.set_theme_colors(theme_dict=dyn_t)
+            if hasattr(self, "updates_nav_btn") and self.updates_nav_btn._active:
+                self.updates_nav_btn.set_theme_colors(dyn_t)
 
     def init_ui(self):
         central = RoundedRoot(self)
@@ -7117,8 +7828,8 @@ class MainWindow(QMainWindow):
         self.brand_title_lbl.clicked.connect(self.register_easter_egg_char)
         title_row.addWidget(self.brand_title_lbl)
 
-        beta_badge = QLabel("BETA")
-        beta_badge.setStyleSheet("""
+        self.beta_badge = QLabel("BETA")
+        self.beta_badge.setStyleSheet("""
             background-color: #E85A52;
             color: #FFFFFF;
             font-size: 9px;
@@ -7128,7 +7839,7 @@ class MainWindow(QMainWindow):
             border: none;
             letter-spacing: 1px;
         """)
-        title_row.addWidget(beta_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
+        title_row.addWidget(self.beta_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
         title_row.addStretch()
 
         brand_box.addLayout(title_row)
@@ -7164,29 +7875,12 @@ class MainWindow(QMainWindow):
         header.addWidget(self.kill_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
         main_layout.addLayout(header)
 
-        self.stack = QStackedWidget()
-        main_layout.addWidget(self.stack)
-
-        self._drawer_scrim = _DrawerScrim(central)
-        self._drawer_scrim.clicked.connect(self.close_side_drawer)
-        self.side_drawer = SideNavDrawer(central)
-        self.side_drawer.tab_changed.connect(self.on_tab_switch)
-        self.side_drawer.settings_page_requested.connect(self.open_settings_subpage)
-        self.side_drawer.action_triggered.connect(self.on_drawer_action)
-        # Keep alias so existing callbacks (e.g. retranslate_ui / on_finished) continue to work
-        self.nav_bar = self.side_drawer
-
-        # ================= VIEW 1: PLAY =================
-        dash = QWidget()
-        dash_layout = QVBoxLayout(dash)
-        dash_layout.setSpacing(10)
-        dash_layout.setContentsMargins(0, 8, 0, 0)
-
+        # Persistent top update bar visible across all views whenever an update is available
         self.update_banner = QFrame()
         self.update_banner.setObjectName("UpdateBanner")
         self.update_banner.setVisible(False)
         ub_layout = QHBoxLayout(self.update_banner)
-        ub_layout.setContentsMargins(14, 9, 14, 9)
+        ub_layout.setContentsMargins(14, 8, 14, 8)
         ub_layout.setSpacing(10)
 
         self.lbl_update_banner = QLabel("")
@@ -7205,7 +7899,25 @@ class MainWindow(QMainWindow):
         self.btn_banner_update.setFixedHeight(32)
         self.btn_banner_update.clicked.connect(self.open_update_download)
         ub_layout.addWidget(self.btn_banner_update)
-        dash_layout.addWidget(self.update_banner)
+        main_layout.addWidget(self.update_banner)
+
+        self.stack = QStackedWidget()
+        main_layout.addWidget(self.stack)
+
+        self._drawer_scrim = _DrawerScrim(central)
+        self._drawer_scrim.clicked.connect(self.close_side_drawer)
+        self.side_drawer = SideNavDrawer(central)
+        self.side_drawer.tab_changed.connect(self.on_tab_switch)
+        self.side_drawer.settings_page_requested.connect(self.open_settings_subpage)
+        self.side_drawer.action_triggered.connect(self.on_drawer_action)
+        # Keep alias so existing callbacks (e.g. retranslate_ui / on_finished) continue to work
+        self.nav_bar = self.side_drawer
+
+        # ================= VIEW 1: PLAY =================
+        dash = QWidget()
+        dash_layout = QVBoxLayout(dash)
+        dash_layout.setSpacing(10)
+        dash_layout.setContentsMargins(0, 8, 0, 0)
 
         self.play_card = QFrame()
         self.play_card.setObjectName("Card")
@@ -7287,9 +7999,8 @@ class MainWindow(QMainWindow):
         self.instance_showcase = InstanceShowcaseCard(self)
         dash_layout.addWidget(self.instance_showcase)
 
-        self.progress_bar = QProgressBar()
+        self.progress_bar = LowCoreLoadingBar(ThemeManager.get_theme_data(self.current_theme), self)
         self.progress_bar.setFixedHeight(0)
-        self.progress_bar.setTextVisible(False)
         dash_layout.addWidget(self.progress_bar)
 
         self.status_lbl = QLabel(I18n.t("ready"))
@@ -7535,7 +8246,7 @@ class MainWindow(QMainWindow):
             }}
         """)
 
-        icon_color = t.get("text_sub", "#9AA0AA")
+        icon_color = _lerp_color(t.get("text_sub", "#9AA0AA"), t.get("text", "#FFFFFF"), 0.18).name()
         cur_block = inst_data.get("icon", "grass")
 
         total_sec = inst_data.get("playtime_seconds", 0)
@@ -7549,13 +8260,17 @@ class MainWindow(QMainWindow):
         action_edit.triggered.connect(lambda: self.edit_instance(inst_data))
         menu.addAction(action_edit)
 
-        action_block = QAction(QIcon(get_minecraft_block_pixmap(cur_block, 16)), "Change Block Icon...", self)
+        action_block = QAction(get_minecraft_block_icon(cur_block, 16), "Change Block Icon...", self)
         action_block.triggered.connect(self.change_active_instance_block)
         menu.addAction(action_block)
 
         action_clone = QAction(_make_menu_icon("copy", icon_color), "Clone Instance (Create Copy)", self)
         action_clone.triggered.connect(lambda: self.clone_instance(inst_data))
         menu.addAction(action_clone)
+
+        action_full_opt = QAction(_make_menu_icon("shaders", icon_color), "Fully Optimize (Install All FPS Mods)", self)
+        action_full_opt.triggered.connect(lambda: self._prompt_and_optimize_instances([inst_data], reason="menu"))
+        menu.addAction(action_full_opt)
 
         action_manage_mods = QAction(_make_menu_icon("mods", icon_color), "Manage Installed Mods", self)
         action_manage_mods.triggered.connect(lambda: self.open_mods_manager(os.path.join(base_path, "mods")))
@@ -7708,6 +8423,7 @@ class MainWindow(QMainWindow):
             (I18n.t("prof_balanced"), "balanced"),
             (I18n.t("prof_pvp"), "pvp"),
             (I18n.t("prof_fps"), "fps"),
+            (I18n.t("prof_fully_optimized"), "fully_optimized"),
             (I18n.t("prof_shaders"), "shaders"),
         ]
         sel_idx = 0
@@ -8452,6 +9168,10 @@ class MainWindow(QMainWindow):
             self.btn_apply_proxy.setText(I18n.t("apply_proxy"))
 
         # Experimental page
+        if hasattr(self, "lbl_pro_summary_hdr"):
+            self.lbl_pro_summary_hdr.setText(I18n.t("pro_summary_hdr"))
+        for idx, lbl in enumerate(getattr(self, "pro_summary_items", []), start=1):
+            lbl.setText(I18n.t(f"pro_summary_{idx}"))
         if hasattr(self, "lbl_exp_hdr"):
             self.lbl_exp_hdr.setText(I18n.t("exp_header"))
         if hasattr(self, "lbl_exp_note"):
@@ -8683,6 +9403,38 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 6, 4)
         layout.setSpacing(12)
+
+        # Ultra-compact overview of what Premium includes (scannable at a glance)
+        pro_summary_card = QFrame()
+        pro_summary_card.setObjectName("Card")
+        ps_l = QVBoxLayout(pro_summary_card)
+        ps_l.setContentsMargins(16, 11, 16, 11)
+        ps_l.setSpacing(6)
+
+        self.lbl_pro_summary_hdr = QLabel(I18n.t("pro_summary_hdr"))
+        self.lbl_pro_summary_hdr.setObjectName("SectionLabel")
+        self.lbl_pro_summary_hdr.setStyleSheet("font-size: 11px; background: transparent; border: none;")
+        ps_l.addWidget(self.lbl_pro_summary_hdr)
+
+        summary_grid = QGridLayout()
+        summary_grid.setContentsMargins(0, 0, 0, 0)
+        summary_grid.setHorizontalSpacing(14)
+        summary_grid.setVerticalSpacing(4)
+        summary_grid.setColumnStretch(0, 1)
+        summary_grid.setColumnStretch(1, 1)
+
+        self.pro_summary_items = []
+        for idx in range(1, 7):
+            item_lbl = QLabel(I18n.t(f"pro_summary_{idx}"))
+            item_lbl.setWordWrap(True)
+            item_lbl.setStyleSheet("font-size: 12px; font-weight: 500; background: transparent; border: none;")
+            row_i = (idx - 1) // 2
+            col_i = (idx - 1) % 2
+            summary_grid.addWidget(item_lbl, row_i, col_i)
+            self.pro_summary_items.append(item_lbl)
+
+        ps_l.addLayout(summary_grid)
+        layout.addWidget(pro_summary_card)
 
         access_card = QFrame()
         access_card.setObjectName("Card")
@@ -9349,7 +10101,7 @@ class MainWindow(QMainWindow):
         installed = payload.get("installed") or []
         skipped = payload.get("skipped") or []
         self.content_browser_user_overridden = False
-        self.config.set("active_instance", os.path.basename(new_inst["path"]))
+        self._persist_active_instance(new_inst)
         self.refresh_instances()
         if hasattr(self, "lbl_pro_kits_msg"):
             self.lbl_pro_kits_msg.setStyleSheet("font-size: 12px; font-weight: 600; color: #3FB950; background: transparent; border: none;")
@@ -9632,6 +10384,8 @@ class MainWindow(QMainWindow):
     def _on_auto_update_toggled(self, val: bool):
         val = bool(val)
         self.config.set("check_updates", val)
+        if val:
+            self.config.set("update_dont_ask_again", False)
         for attr in ("chk_auto_update", "chk_tab_auto_update"):
             chk = getattr(self, attr, None)
             if chk is not None and chk.isChecked() != val:
@@ -9755,9 +10509,8 @@ class MainWindow(QMainWindow):
                 "available": True,
                 "latest": latest,
             }
-            snoozed_ver = self.config.get("update_snoozed_version", "")
-            snoozed_until = float(self.config.get("update_snoozed_until", 0) or 0)
-            if self._update_silent and not (snoozed_ver == latest and time.time() < snoozed_until):
+            dont_ask = bool(self.config.get("update_dont_ask_again", False))
+            if self._update_silent and not dont_ask:
                 prompt_needed = True
         else:
             self._pending_update_ui = {
@@ -9787,16 +10540,15 @@ class MainWindow(QMainWindow):
             kind="info",
             buttons=btns,
             informative_text=info_text,
+            checkbox_text=I18n.t("update_dont_ask_again"),
             theme_name=self.current_theme,
             parent=self,
         )
         dlg.exec()
+        dont_ask_checked = bool(getattr(dlg, "checkbox", None) and dlg.checkbox.isChecked())
+        self.config.set("update_dont_ask_again", dont_ask_checked)
         if can_install and dlg.clicked_label == "Install Update":
             self.open_update_download()
-        else:
-            # Snooze popup for 12 hours instead of permanently hiding; the Play banner & header dot remain visible
-            self.config.set("update_snoozed_version", info["latest"])
-            self.config.set("update_snoozed_until", time.time() + 12 * 3600)
 
     def _set_update_buttons_enabled(self, enabled: bool):
         for btn_name in ("btn_check_update", "btn_tab_check_update", "btn_download_update", "btn_tab_download_update", "btn_banner_update"):
@@ -10160,8 +10912,10 @@ class MainWindow(QMainWindow):
             return
 
         saved_active = self.config.get("active_instance", "")
-        if saved_active in (updated["old_folder"], inst_data.get("name", ""), ""):
-            self.config.set("active_instance", updated["new_folder"])
+        cur_data = self.instance_box.currentData() if hasattr(self, "instance_box") else None
+        cur_folder = os.path.basename(str(cur_data.get("path", "")).rstrip("/\\")) if isinstance(cur_data, dict) else ""
+        if saved_active in (updated["old_folder"], inst_data.get("name", ""), "") or cur_folder in (updated["old_folder"], ""):
+            self._persist_active_instance(updated["new_folder"])
 
         self.refresh_instances()
         self.status_lbl.setText(I18n.t("ready"))
@@ -10359,12 +11113,23 @@ class MainWindow(QMainWindow):
             self.refresh_main_console_display()
 
     def animate_progress_bar(self, expand: bool):
+        target_h = 24 if expand else 0
+        if hasattr(self.progress_bar, "setActive"):
+            self.progress_bar.setActive(bool(expand))
         self.progress_anim = QPropertyAnimation(self.progress_bar, b"maximumHeight")
-        self.progress_anim.setDuration(220)
+        self.progress_anim.setDuration(240)
         self.progress_anim.setStartValue(self.progress_bar.height())
-        self.progress_anim.setEndValue(8 if expand else 0)
+        self.progress_anim.setEndValue(target_h)
         self.progress_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        self.progress_anim_min = QPropertyAnimation(self.progress_bar, b"minimumHeight")
+        self.progress_anim_min.setDuration(240)
+        self.progress_anim_min.setStartValue(self.progress_bar.height())
+        self.progress_anim_min.setEndValue(target_h)
+        self.progress_anim_min.setEasingCurve(QEasingCurve.Type.OutCubic)
+
         self.progress_anim.start()
+        self.progress_anim_min.start()
 
     def show_alert(self, title: str, text: str, is_error: bool = False):
         StyledMessageDialog.alert(self, title, text, is_error=is_error)
@@ -10426,7 +11191,70 @@ class MainWindow(QMainWindow):
                 pass
         self.threadpool.start(fetch)
 
+    def _active_instance_marker_path(self) -> str:
+        return os.path.join(self.inst_mgr.instances_dir, ".active_instance")
+
+    @staticmethod
+    def _extract_instance_key(inst_or_name) -> str:
+        if isinstance(inst_or_name, dict):
+            p = str(inst_or_name.get("path", "") or "").strip().rstrip("/\\")
+            if p:
+                return os.path.basename(p)
+            f = str(inst_or_name.get("folder", "") or "").strip().rstrip("/\\")
+            if f:
+                return os.path.basename(f)
+            return str(inst_or_name.get("name", "") or "").strip()
+        raw = str(inst_or_name or "").strip().rstrip("/\\")
+        if not raw:
+            return ""
+        if os.sep in raw or "/" in raw:
+            return os.path.basename(raw)
+        return raw
+
+    def _persist_active_instance(self, inst_or_name):
+        key = self._extract_instance_key(inst_or_name)
+        if not key:
+            return
+        try:
+            self.config.set("active_instance", key)
+            if callable(getattr(self.config, "save", None)):
+                self.config.save()
+        except Exception:
+            pass
+        marker = self._active_instance_marker_path()
+        try:
+            os.makedirs(os.path.dirname(marker), exist_ok=True)
+            tmp = marker + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(key)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, marker)
+        except OSError:
+            pass
+
+    def _read_saved_active_candidates(self) -> list:
+        candidates = []
+        cfg_val = self._extract_instance_key(self.config.get("active_instance", ""))
+        if cfg_val:
+            candidates.append(cfg_val)
+        marker = self._active_instance_marker_path()
+        if os.path.isfile(marker):
+            try:
+                with open(marker, "r", encoding="utf-8") as f:
+                    m_val = self._extract_instance_key(f.read())
+                    if m_val and m_val not in candidates:
+                        candidates.append(m_val)
+            except OSError:
+                pass
+        if hasattr(self, "instance_box"):
+            cur_val = self._extract_instance_key(self.instance_box.currentData())
+            if cur_val and cur_val not in candidates:
+                candidates.append(cur_val)
+        return candidates
+
     def refresh_instances(self):
+        saved_candidates = self._read_saved_active_candidates()
         self.instance_box.blockSignals(True)
         self.browser_target_inst.blockSignals(True)
         try:
@@ -10438,8 +11266,8 @@ class MainWindow(QMainWindow):
                 self._settings_inst_cards.clear()
 
             instances = [inst for inst in self.inst_mgr.list_instances() if inst.get("name") != "Default-1211"]
-            saved_active = self.config.get("active_instance", "")
             target_idx = 0
+            matched_saved = False
             theme_data = ThemeManager.get_theme_data(self.current_theme)
 
             if hasattr(self, "lbl_inst_count"):
@@ -10456,14 +11284,28 @@ class MainWindow(QMainWindow):
                     self.settings_inst_list.addItem(empty_item)
             else:
                 self.instance_box.set_placeholder_mode(False)
-                for idx, inst in enumerate(instances):
-                    inst_folder = os.path.basename(inst["path"])
-                    if inst_folder == saved_active or inst["name"] == saved_active:
-                        target_idx = idx
+                for cand in saved_candidates:
+                    cand_norm = os.path.normcase(cand)
+                    cand_low = cand.strip().lower()
+                    for idx, inst in enumerate(instances):
+                        inst_folder = os.path.basename(str(inst["path"]).rstrip("/\\"))
+                        inst_name = str(inst.get("name", "") or "").strip()
+                        if (
+                            inst_folder == cand
+                            or os.path.normcase(inst_folder) == cand_norm
+                            or inst_name == cand
+                            or inst_name.lower() == cand_low
+                        ):
+                            target_idx = idx
+                            matched_saved = True
+                            break
+                    if matched_saved:
+                        break
 
+                dpr = max(1.0, float(self.devicePixelRatioF()))
                 for idx, inst in enumerate(instances):
                     total_played = format_playtime(inst.get("playtime_seconds", 0))
-                    block_pix = get_minecraft_block_pixmap(inst.get("icon", "grass"), 22)
+                    block_pix = get_minecraft_block_pixmap(inst.get("icon", "grass"), 22, dpr=dpr)
 
                     play_display = f"{inst['name']}  ·  {inst.get('loader', 'Fabric')} {inst['version']}  ({total_played})"
                     self.instance_box.addItem(play_display, userData=inst, icon=block_pix)
@@ -10489,6 +11331,8 @@ class MainWindow(QMainWindow):
                 self.content_browser_user_overridden = False
                 if hasattr(self, "settings_inst_list") and self.settings_inst_list.count() > target_idx:
                     self.settings_inst_list.setCurrentRow(target_idx)
+                if matched_saved or not saved_candidates:
+                    self._persist_active_instance(instances[target_idx])
         finally:
             self.instance_box.blockSignals(False)
             self.browser_target_inst.blockSignals(False)
@@ -10534,8 +11378,8 @@ class MainWindow(QMainWindow):
         inst_data = self.instance_box.currentData()
         if inst_data and inst_data.get("path"):
             norm_path = os.path.normcase(os.path.abspath(inst_data["path"]))
-            folder_name = os.path.basename(inst_data["path"])
-            self.config.set("active_instance", folder_name)
+            folder_name = os.path.basename(str(inst_data["path"]).rstrip("/\\"))
+            self._persist_active_instance(inst_data)
             self.content_browser_user_overridden = False
 
             self.browser_target_inst.blockSignals(True)
@@ -10562,6 +11406,92 @@ class MainWindow(QMainWindow):
 
         self.update_instance_info()
 
+    def _run_full_optimization(self, instances: list, upgrade_vanilla: bool = True):
+        valid = [
+            inst for inst in (instances or [])
+            if isinstance(inst, dict) and inst.get("path") and str(inst.get("loader", "")).strip().lower() != "horizon"
+        ]
+        if not valid:
+            return
+        dlg = FullOptimizeProgressDialog(
+            root_dir=self.config.get("game_dir"),
+            inst_mgr=self.inst_mgr,
+            instances=valid,
+            theme_name=self.current_theme,
+            upgrade_vanilla=upgrade_vanilla,
+            parent=self,
+        )
+        dlg.exec()
+        dlg.deleteLater()
+        self.refresh_instances()
+        if self.stack.currentIndex() == 1:
+            self.run_mod_search()
+
+    def _prompt_and_optimize_instances(self, instances: list, reason: str = "import"):
+        from core.full_optimizer import inspect_instance_optimization_status
+        eligible = [
+            inst for inst in (instances or [])
+            if isinstance(inst, dict) and inst.get("path") and str(inst.get("loader", "")).strip().lower() != "horizon"
+        ]
+        if not eligible:
+            return
+
+        total_kept = 0
+        total_missing = 0
+        kept_names = []
+        has_vanilla = False
+
+        for inst in eligible:
+            if str(inst.get("loader", "")).strip().lower() == "vanilla":
+                has_vanilla = True
+            info = inspect_instance_optimization_status(inst["path"], inst.get("loader", "Fabric"))
+            already = info.get("already_present") or []
+            missing = info.get("missing_candidates") or []
+            total_kept += len(already)
+            total_missing += len(missing)
+            for item in already:
+                if item["name"] not in kept_names:
+                    kept_names.append(item["name"])
+
+        if reason == "profile" and total_missing == 0 and not has_vanilla:
+            return
+
+        if len(eligible) == 1:
+            target_label = f"'{eligible[0].get('name', 'Instance')}' (MC {eligible[0].get('version', '?')})"
+        else:
+            target_label = f"{len(eligible)} imported instances"
+
+        lines = [
+            f"Would you like to apply the Fully Optimized FPS Mod Suite to {target_label}?"
+        ]
+        if total_kept > 0:
+            preview = ", ".join(kept_names[:6]) + (f" (+{len(kept_names) - 6} more)" if len(kept_names) > 6 else "")
+            lines.append(
+                f"\nDetected {total_kept} FPS mod(s) ALREADY installed ({preview}). "
+                "LowCore will keep them and will NOT duplicate them — only the missing optimization mods "
+                f"(+{total_missing} candidates) and their required dependencies will be downloaded."
+            )
+        else:
+            lines.append(
+                f"\nLowCore will install every compatible FPS, RAM, chunk, lighting & culling mod "
+                f"(+{total_missing} mods) along with their required dependencies for this Minecraft version."
+            )
+        if has_vanilla:
+            lines.append(
+                "\nNote: Vanilla instance(s) will be switched to Fabric automatically so optimization mods can run."
+            )
+
+        title = "Fully Optimize Imported Instance?" if reason == "import" else "Apply Fully Optimized Mod Suite?"
+        if StyledMessageDialog.confirm(
+            self,
+            title,
+            "\n".join(lines),
+            kind="question",
+            yes_text="Yes, Fully Optimize",
+            no_text="Not Now",
+        ):
+            self._run_full_optimization(eligible, upgrade_vanilla=True)
+
     def prompt_new_instance(self):
         dlg = NewInstanceDialog(self.all_mojang_versions, self.current_theme, self)
         ok = dlg.exec()
@@ -10575,22 +11505,39 @@ class MainWindow(QMainWindow):
                 icon=data.get("icon", "grass"),
             )
             self.content_browser_user_overridden = False
-            self.config.set("active_instance", os.path.basename(new_inst["path"]))
+            self._persist_active_instance(new_inst)
             self.refresh_instances()
             self.status_lbl.setText(I18n.t("ready"))
+            if data.get("fully_optimized"):
+                self._run_full_optimization([new_inst], upgrade_vanilla=True)
         QTimer.singleShot(80, lambda: _trim_process_memory(True))
 
     def prompt_import_instances(self):
         dlg = ImportInstancesDialog(self.inst_mgr, self.current_theme, self)
         dlg.exec()
         imported = list(dlg.imported_folders)
+        imported_items = list(getattr(dlg, "imported_items", []) or [])
         dlg.deleteLater()
         if imported:
             self.content_browser_user_overridden = False
-            self.config.set("active_instance", imported[-1])
+            self._persist_active_instance(imported[-1])
             self.refresh_instances()
             self.status_lbl.setText(I18n.t("ready"))
-            self.show_alert("Import complete", f"Imported {len(imported)} instance(s). The last one is now selected.")
+
+            # Resolve full instance metadata for post-import Fully Optimized offer
+            all_insts = {os.path.basename(i["path"]): i for i in self.inst_mgr.list_instances()}
+            imported_insts = []
+            for folder_key in imported:
+                bname = os.path.basename(str(folder_key))
+                if bname in all_insts:
+                    imported_insts.append(all_insts[bname])
+            if not imported_insts and imported_items:
+                imported_insts = imported_items
+
+            if imported_insts:
+                self._prompt_and_optimize_instances(imported_insts, reason="import")
+            else:
+                self.show_alert("Import complete", f"Imported {len(imported)} instance(s). The last one is now selected.")
         QTimer.singleShot(80, lambda: _trim_process_memory(True))
 
     def on_search_text_changed(self, text: str):
@@ -10944,6 +11891,10 @@ class MainWindow(QMainWindow):
         val = self.launch_profile_dropdown.itemData(index)
         if val:
             self.config.set("launch_profile", val)
+            if val == "fully_optimized" and hasattr(self, "instance_box"):
+                inst = self.instance_box.currentData()
+                if isinstance(inst, dict) and inst.get("path"):
+                    self._prompt_and_optimize_instances([inst], reason="profile")
 
     def on_ram_changed(self, index: int):
         val = self.ram_dropdown.itemData(index)
@@ -11112,11 +12063,20 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.show_alert("Error", f"Failed to start device sign-in: {e}", is_error=True)
 
+    def _save_refreshed_account(self, acc: dict):
+        if not isinstance(acc, dict) or not acc.get("id"):
+            return
+        accs = self.config.get("accounts", {})
+        accs[acc["id"]] = acc
+        self.config.set("accounts", accs)
+
     def handle_launch(self):
         inst_data = self.instance_box.currentData()
         if not inst_data:
             self.prompt_new_instance()
             return
+
+        self._persist_active_instance(inst_data)
 
         if hb.is_horizon_instance(inst_data):
             self._launch_horizon(inst_data)
@@ -11160,6 +12120,8 @@ class MainWindow(QMainWindow):
             prof_id = str(self.config.get("launch_profile", "balanced") or "balanced").lower()
             if prof_id == "fps":
                 selected_ram = max(2048, min(4096, rec_ram))
+            elif prof_id == "fully_optimized":
+                selected_ram = max(3072, rec_ram) if tot_ram >= 7800 else rec_ram
             elif prof_id == "shaders":
                 selected_ram = min(8192, max(rec_ram, 6144)) if tot_ram >= 12000 else max(3072, rec_ram)
             else:
@@ -11173,6 +12135,8 @@ class MainWindow(QMainWindow):
 
         self.clear_main_console()
         self.launch_btn.setEnabled(False)
+        if hasattr(self.progress_bar, "reset_for_run"):
+            self.progress_bar.reset_for_run(f"Preparing MC {version} ({loader})...")
         self.animate_progress_bar(expand=True)
 
         worker = LaunchWorker(
@@ -11188,6 +12152,7 @@ class MainWindow(QMainWindow):
         )
         worker.signals.progress.connect(self.on_progress)
         worker.signals.log.connect(self.append_log_line)
+        worker.signals.account_updated.connect(self._save_refreshed_account)
         worker.signals.finished.connect(self.on_finished)
         worker.signals.error.connect(self.on_error)
         self.threadpool.start(worker)
@@ -11207,8 +12172,11 @@ class MainWindow(QMainWindow):
                 "(or \"Locate launcher...\" if it is installed somewhere unusual).", is_error=True)
             return
 
+        self._persist_active_instance(inst_data)
         self.clear_main_console()
         self.launch_btn.setEnabled(False)
+        if hasattr(self.progress_bar, "reset_for_run"):
+            self.progress_bar.reset_for_run("Preparing launch engine...")
         self.animate_progress_bar(expand=True)
 
         worker = LaunchWorker(
@@ -11224,6 +12192,7 @@ class MainWindow(QMainWindow):
         )
         worker.signals.progress.connect(self.on_progress)
         worker.signals.log.connect(self.append_log_line)
+        worker.signals.account_updated.connect(self._save_refreshed_account)
         worker.signals.finished.connect(self.on_finished)
         worker.signals.error.connect(self.on_error)
         self.threadpool.start(worker)
@@ -11232,6 +12201,8 @@ class MainWindow(QMainWindow):
         self.status_lbl.setText(desc)
         if desc.startswith("Minecraft closed"):
             self.update_instance_info()
+        if hasattr(self.progress_bar, "setStageText"):
+            self.progress_bar.setStageText(desc)
         if tot > 0:
             self.progress_bar.setMaximum(tot)
             self.progress_bar.setValue(cur)
@@ -11241,6 +12212,10 @@ class MainWindow(QMainWindow):
     def on_finished(self):
         current = self.instance_box.currentData() or {}
         self.status_lbl.setText("Horizon is running" if hb.is_horizon_instance(current) else "Minecraft is running")
+        if hasattr(self.progress_bar, "setStageText"):
+            self.progress_bar.setMaximum(100)
+            self.progress_bar.setValue(100)
+            self.progress_bar.setStageText("Launched!")
         self.animate_progress_bar(expand=False)
         self.launch_btn.setEnabled(True)
         self.refresh_instances()

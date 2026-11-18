@@ -36,6 +36,7 @@ class InstanceManager:
                         instances.append(data)
                 except Exception:
                     continue
+        instances.sort(key=lambda d: (str(d.get("name", "")).lower(), os.path.basename(str(d.get("path", ""))).lower()))
         return instances
 
     def create_instance(self, name: str, version: str, loader: str = "Vanilla", icon: str = "grass") -> dict:

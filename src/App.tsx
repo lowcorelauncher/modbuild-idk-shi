@@ -30,9 +30,9 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'ui/main_window.py',
     filename: 'main_window.py',
     downloadUrl: '/downloads/ui/main_window.py',
-    bytes: 470512,
+    bytes: 512657,
     summary:
-      'LowCore Client v1.2 UI: Play tab Client Launch Optimization Profile (Balanced / Competitive PvP / Ultra FPS / Shaders) replacing the old RAM dropdown (manual RAM override moved cleanly to Settings -> General), persistent Play-tab Update Banner + header Updates notification dot, Premium Features + Donations Settings tabs (Hardware Auto-Tuner & Multicore Optimizer, Direct Server Quick-Launch & Live Ping, 1-Click Pro Modpack Kits downloading curated Modrinth mods into mods/, Spotify Now Playing + Custom Discord RPC Status & Pro Themes), tier+username launch signing, in-place delta self-updater, 1-use access code lock, and 10-language live retranslation.',
+      'LowCore Client v1.2 UI: Compact Premium benefits overview at the top of Settings -> Premium, Animated glowing LowCoreLoadingBar (gradient, shimmer wave, stage text & percentage) on Play launch and Fully Optimized installer, Lunar Client instance import dialog, Play tab Client Launch Optimization Profile selector, Settings -> General manual RAM override, persistent Update Banner, Premium Features + Donations tabs, tier+username launch signing, in-place delta self-updater, 1-use access code lock, and 10-language live retranslation.',
   },
   {
     id: 'updater',
@@ -66,18 +66,18 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/game_launcher.py',
     filename: 'game_launcher.py',
     downloadUrl: '/downloads/core/game_launcher.py',
-    bytes: 16175,
+    bytes: 16845,
     summary:
-      'PyInstaller/Nuitka-safe launcher execution, OS CPU core affinity injection on the launched JVM PID, single-JAR HMAC launch handshake signing ts:nonce:tier:username (LOWCORE_LAUNCH_SIG / TIER / USER), --quickPlayMultiplayer Direct Server Quick-Launch + Java Server List Ping helper, and bundled/ mod injection for all 8 Fabric MC targets (1.21.1–26.3).',
+      'PyInstaller/Nuitka-safe launcher execution, OS CPU core affinity injection on the launched JVM PID, single-JAR HMAC launch handshake signing ts:nonce:tier:username (LOWCORE_LAUNCH_SIG / TIER / USER), --quickPlayMultiplayer Direct Server Quick-Launch + Java Server List Ping helper, modern lowcore-mc<ver>-2.0.0+mc<ver>.jar priority over legacy LowCore-*.jar, and bundled/ mod injection for all 8 Fabric MC targets (1.21.1–26.3).',
   },
   {
     id: 'i18n',
     path: 'core/i18n.py',
     filename: 'i18n.py',
     downloadUrl: '/downloads/core/i18n.py',
-    bytes: 150706,
+    bytes: 156821,
     summary:
-      '10-language localization (English, Spanish, Russian, Lithuanian, German, French, Portuguese, Polish, Ukrainian, Arabic) with 205 verified keys per language covering Client Launch Optimization Profiles, Auto RAM, Pro Hardware Auto-Tuner & Multicore, Direct Server Quick-Launch, Pro Modpack Kits, Spotify + Custom Discord RPC, update banners, Donations, and every tab, card, and dialog.',
+      '10-language localization (English, Spanish, Russian, Lithuanian, German, French, Portuguese, Polish, Ukrainian, Arabic) with 214 verified keys per language covering the compact Premium features summary, Client Launch Optimization Profiles (including Fully Optimized), Auto RAM, Pro Hardware Auto-Tuner & Multicore, Direct Server Quick-Launch, Pro Modpack Kits, Spotify + Custom Discord RPC, persistent update bar & "Do not ask me again" prompt, Donations, and every tab, card, and dialog.',
   },
   {
     id: 'version',
@@ -102,18 +102,18 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/instance_manager.py',
     filename: 'instance_manager.py',
     downloadUrl: '/downloads/core/instance_manager.py',
-    bytes: 17403,
+    bytes: 17524,
     summary:
-      'Atomic update_instance() and set_instance_icon(), plus lazy-imported requests/xml/JavaManager inside loader prep so startup instance listing stays zero-overhead.',
+      'Deterministic sorted instance listing in list_instances(), atomic update_instance() and set_instance_icon(), plus lazy-imported requests/xml/JavaManager inside loader prep so startup instance listing stays zero-overhead.',
   },
   {
     id: 'theme_manager',
     path: 'core/theme_manager.py',
     filename: 'theme_manager.py',
     downloadUrl: '/downloads/core/theme_manager.py',
-    bytes: 22043,
+    bytes: 28042,
     summary:
-      'Translucent QDialog shell support, tightened QLineEdit & QSpinBox rules, opaque SettingsTable / QHeaderView QSS rules, and Pro themes (Crimson Pro, Royal Gold, Cyber Emerald) gated until Premium is active.',
+      'Translucent QDialog shell support, tightened QLineEdit & QSpinBox rules, opaque SettingsTable / QHeaderView QSS rules, and 8 Premium [PRO] themes including 5 live animated RGB themes (RGB Dark Purple, RGB Dark Red, RGB Spectrum, RGB Dark Blue, RGB Dark Emerald) gated until Premium is active.',
   },
   {
     id: 'discord_rpc',
@@ -132,6 +132,24 @@ const FIXED_FILES: FixedFileMeta[] = [
     bytes: 8382,
     summary:
       'Zero-dependency Spotify Now Playing detector for Windows (Win32 Spotify.exe + Chrome/Edge/Firefox/Brave Spotify Web Player tabs) and Linux (MPRIS via playerctl/gdbus) — no Spotify API credentials required.',
+  },
+  {
+    id: 'full_optimizer',
+    path: 'core/full_optimizer.py',
+    filename: 'full_optimizer.py',
+    downloadUrl: '/downloads/core/full_optimizer.py',
+    bytes: 35060,
+    summary:
+      'Fully Optimized Mod Suite engine: scans existing mods/ via fabric.mod.json, quilt.mod.json, mods.toml, manifests, and filenames so existing FPS mods are kept without duplicates, then downloads every missing optimization mod (Sodium, Sodium Extra, Reese\'s Sodium Options, Indium, ImmediatelyFast, EntityCulling, More Culling, Enhanced Block Entities, Dynamic FPS, Lithium, C2ME, Noisium, ScalableLux/Starlight, ThreadTweak, VMP, FerriteCore, ModernFix, MemoryLeakFix, Fastload, FastQuit, BadOptimizations, Krypton, Clumps, Particle Core, Let Me Despawn, Debugify, Language Reload, RRLS, Mod Menu) plus recursive Modrinth required dependencies.',
+  },
+  {
+    id: 'importer',
+    path: 'core/importer.py',
+    filename: 'importer.py',
+    downloadUrl: '/downloads/core/importer.py',
+    bytes: 45055,
+    summary:
+      'Cross-launcher importer supporting Lunar Client (.lunarclient profiles, offline/<ver>, offline/multiver + versioned mods/<ver>, options.txt DataVersion fallback & runtime exclusion), Official MC Launcher, TLauncher, SKLauncher, Prism/PolyMC/MultiMC, CurseForge, Modrinth App, ATLauncher, and GDLauncher.',
   },
   {
     id: 'linux_install',
@@ -342,6 +360,62 @@ const RESOLVED_ISSUES: IssueFix[] = [
     files: 'ui/main_window.py · core/i18n.py',
     details:
       'Fixed AttributeError ("MainWindow has no attribute root_dir") when clicking 1-Click Pro Modpack Kits by passing self.config.get("game_dir") cleanly to ProKitInstallerWorker. Replaced the Play-tab RAM dropdown with a new Client Launch Optimization Profile selector (Balanced Auto, Competitive PvP, Ultra FPS Low-End, Shaders & High Visuals) that dynamically tunes JVM GC pause targets and auto-calculates optimal heap when set to Auto, moved manual RAM allocation cleanly inside Settings -> General -> Multicore Engine, and kept BOTH Hardware Auto-Tuner & Multicore Optimizer AND Direct Server Quick-Launch inside Settings -> Premium.',
+  },
+  {
+    id: 28,
+    title: 'Added "Fully Optimized" full FPS mod suite (with automatic dependency resolution & zero-duplicate scan) + Lunar Client importing',
+    files: 'core/full_optimizer.py · core/importer.py · ui/main_window.py · core/i18n.py',
+    details:
+      'Added full Lunar Client instance auto-detection and folder importing (.lunarclient/settings/game/profiles.json, profiles/, offline/<ver>/, offline/multiver + mods/<ver>/, options.txt DataVersion fallback, and runtime/JRE exclusion). Added the new "Fully Optimized" option across New Instance creation, Play tab Optimization Profiles, the Instance ... menu, and an automatic post-import prompt: scans existing mods/ via fabric.mod.json, quilt.mod.json, mods.toml, and filename tokens so already-installed FPS mods (e.g. Sodium, Lithium, FerriteCore) are NEVER duplicated, then downloads every remaining compatible optimization mod (30+ curated performance mods) alongside recursive Modrinth required dependencies and incompatibility checks.',
+  },
+  {
+    id: 29,
+    title: 'Fixed FullOptimizeProgressDialog NameError & added animated gradient/shimmer LowCoreLoadingBar',
+    files: 'ui/main_window.py',
+    details:
+      'Replaced missing QTextEdit reference inside FullOptimizeProgressDialog with QPlainTextEdit (.appendPlainText), and built LowCoreLoadingBar (60fps interpolated fill, dual-stop theme accent gradient, sweeping specular shimmer wave, indeterminate aurora ribbon, and inline stage/percentage readout) for both the Play button launch flow and Fully Optimized mod suite installer.',
+  },
+  {
+    id: 30,
+    title: 'Crisp HiDPI menu/block icons (1x–3x native vector rendering) & balanced SideNavDrawer spacing',
+    files: 'ui/main_window.py',
+    details:
+      'Replaced double-rasterized SmoothTransformation downscaling in _make_menu_icon and get_minecraft_block_pixmap with direct native physical-pixel vector rendering across 1x/1.25x/1.5x/2x/3x DPRs (added _make_menu_icon_pixmap and get_minecraft_block_icon), eliminating blur in QMenu actions and HiDPI paintEvent callers. Increased SideNavDrawer vertical margins, item heights, and spacing from 2px to 4px so sidebar links breathe cleanly without clipping.',
+  },
+  {
+    id: 31,
+    title: 'Added 5 live optimized Premium [PRO] RGB themes with tinted RGB backgrounds (RGB Dark Purple, RGB Dark Red, RGB Spectrum, RGB Dark Blue, RGB Dark Emerald)',
+    files: 'core/theme_manager.py · ui/main_window.py',
+    details:
+      'Added 5 animated RGB themes gated behind Premium (PREMIUM_THEMES) in ThemeManager, featuring enriched dark purple/red/blue/emerald/obsidian backgrounds with animated diagonal RGB ambient glow washes and two-tone QFrame#Card gradients, rotating linear RGB window borders, cached offscreen shadow pixmaps (_ensure_shadow_cache), scrolling RGB Play button & loading bar waves, and zero QSS reparsing in the 85ms animation tick so performance stays fast with no lag.',
+  },
+  {
+    id: 32,
+    title: 'Compact at-a-glance Premium features summary card at top of Settings -> Premium',
+    files: 'ui/main_window.py · core/i18n.py',
+    details:
+      'Placed a tight 2-column × 3-row QGridLayout card ("WHAT YOU GET WITH PREMIUM") right at the top of Settings -> Premium above the Access Code input so buyers immediately see all 6 core perks (RGB + Pro Themes, URL GIF/PNG Capes & Pro Tag, Totem/Crystal HUDs & LC1 Codes, Server Quick-Launch, Hardware Auto-Tune & Pro Kits, Spotify & Custom Discord RPC) translated across all 10 languages without bloating the page.',
+  },
+  {
+    id: 33,
+    title: 'Every-launch update popup with "Do not ask me again" & persistent global top Update Bar',
+    files: 'ui/main_window.py · core/i18n.py',
+    details:
+      'Removed the 12-hour update prompt snooze so available updates notify on every launch until the user checks "Do not ask me again" inside the StyledMessageDialog prompt (localized across all 10 languages). Moved the Update for LowCore Client banner bar from the Play tab up into main_layout above QStackedWidget so the top bar stays visible across all tabs even when popup prompts are silenced.',
+  },
+  {
+    id: 34,
+    title: 'Fixed instance selection resetting to the first instance on restart or after refreshes',
+    files: 'ui/main_window.py · core/instance_manager.py',
+    details:
+      'Fixed DropdownPopup._dismiss_then() to emit item_selected synchronously before closing so rapid Play/close clicks cannot drop selections; fixed LaunchWorker mutating config from a background thread (now uses account_updated signal on the UI thread); added deterministic sorted instance order in InstanceManager.list_instances(); added atomic .active_instance fallback persistence alongside config.set + .save() with case-insensitive/in-memory candidate matching in refresh_instances(); and flushed selection on launch, edit, import, and exit.',
+  },
+  {
+    id: 35,
+    title: 'Fixed launcher picking legacy LowCore-*.jar over updated Gradle .jar + auto-bundled all 8 fresh .jar builds in CI',
+    files: 'core/game_launcher.py · .github/workflows/build-clients.yml',
+    details:
+      'Fixed _find_bundled_mod_jar() checking legacy LowCore-<ver>.jar before modern Gradle-built lowcore-mc<ver>-2.0.0+mc<ver>.jar files so updated jars always win over stale ones in bundled/. Updated .github/workflows/build-clients.yml with a build-mod-jars matrix job that compiles all 8 LowCore 2.0 jars (1.21.1–26.3) from lowcore_multiversion/ and copies them into bundled/ (removing old LowCore-*.jar files) before packaging Windows and Linux installers.',
   },
 ];
 
@@ -825,6 +899,8 @@ export default function App() {
                   <li>core/theme_manager.py</li>
                   <li>core/discord_rpc.py</li>
                   <li>core/spotify_presence.py</li>
+                  <li>core/full_optimizer.py</li>
+                  <li>core/importer.py</li>
                 </ul>
               </li>
               <li>

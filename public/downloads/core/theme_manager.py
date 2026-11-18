@@ -305,6 +305,106 @@ class ThemeManager:
             "status_text": "#A7F3D0",
             "accent_text": "#04140D",
             "is_light": False
+        },
+        "RGB Dark Purple": {
+            "bg": "#100720",
+            "card_bg": "#170C2D",
+            "border": "#3B226B",
+            "text": "#F5EEFF",
+            "text_sub": "#B9A6DE",
+            "accent": "#A855F7",
+            "accent_hover": "#C084FC",
+            "pill_bg": "#21133D",
+            "pill_hover": "#2E1B54",
+            "input_bg": "#0C0518",
+            "dropdown_popup_bg": "#170C2D",
+            "item_hover": "#2A184D",
+            "status_text": "#DDD6FE",
+            "accent_text": "#FFFFFF",
+            "is_light": False,
+            "is_rgb": True,
+            "bg_glow_alpha": 72,
+            "rgb_stops": ["#9333EA", "#C026D3", "#EC4899", "#6366F1", "#38BDF8", "#A855F7"]
+        },
+        "RGB Dark Red": {
+            "bg": "#160509",
+            "card_bg": "#210910",
+            "border": "#541926",
+            "text": "#FFF1F2",
+            "text_sub": "#D49FA8",
+            "accent": "#EF4444",
+            "accent_hover": "#F87171",
+            "pill_bg": "#2B0E16",
+            "pill_hover": "#3D1520",
+            "input_bg": "#120407",
+            "dropdown_popup_bg": "#210910",
+            "item_hover": "#38121C",
+            "status_text": "#FECDD3",
+            "accent_text": "#FFFFFF",
+            "is_light": False,
+            "is_rgb": True,
+            "bg_glow_alpha": 72,
+            "rgb_stops": ["#DC2626", "#FF1E56", "#F97316", "#FB7185", "#9F1239", "#EF4444"]
+        },
+        "RGB Spectrum": {
+            "bg": "#0B0D14",
+            "card_bg": "#131622",
+            "border": "#2A3046",
+            "text": "#F8FAFC",
+            "text_sub": "#9AA8BE",
+            "accent": "#38BDF8",
+            "accent_hover": "#7DD3FC",
+            "pill_bg": "#1B2030",
+            "pill_hover": "#262C42",
+            "input_bg": "#090B11",
+            "dropdown_popup_bg": "#131622",
+            "item_hover": "#22283C",
+            "status_text": "#E2E8F0",
+            "accent_text": "#FFFFFF",
+            "is_light": False,
+            "is_rgb": True,
+            "bg_glow_alpha": 78,
+            "rgb_stops": ["#FF2E63", "#FF9F1C", "#22C55E", "#06B6D4", "#3B82F6", "#A855F7"]
+        },
+        "RGB Dark Blue": {
+            "bg": "#060F24",
+            "card_bg": "#0C1936",
+            "border": "#1D3B70",
+            "text": "#EFF6FF",
+            "text_sub": "#94B4DE",
+            "accent": "#3B82F6",
+            "accent_hover": "#60A5FA",
+            "pill_bg": "#12234A",
+            "pill_hover": "#1B3266",
+            "input_bg": "#050B1C",
+            "dropdown_popup_bg": "#0C1936",
+            "item_hover": "#172C59",
+            "status_text": "#BFDBFE",
+            "accent_text": "#FFFFFF",
+            "is_light": False,
+            "is_rgb": True,
+            "bg_glow_alpha": 72,
+            "rgb_stops": ["#00D4FF", "#3B82F6", "#6366F1", "#8B5CF6", "#06B6D4", "#2563EB"]
+        },
+        "RGB Dark Emerald": {
+            "bg": "#06170E",
+            "card_bg": "#0B2216",
+            "border": "#1D5236",
+            "text": "#ECFDF5",
+            "text_sub": "#8EC7AA",
+            "accent": "#10B981",
+            "accent_hover": "#34D399",
+            "pill_bg": "#113020",
+            "pill_hover": "#19452E",
+            "input_bg": "#05120B",
+            "dropdown_popup_bg": "#0B2216",
+            "item_hover": "#163D29",
+            "status_text": "#A7F3D0",
+            "accent_text": "#FFFFFF",
+            "is_light": False,
+            "is_rgb": True,
+            "bg_glow_alpha": 70,
+            "rgb_stops": ["#10B981", "#22C55E", "#84CC16", "#14B8A6", "#06B6D4", "#34D399"]
         }
     }
 
@@ -312,7 +412,16 @@ class ThemeManager:
     SECRET_THEMES = ("Leclerc",)
 
     # Exclusive Pro themes unlocked when Premium is active.
-    PREMIUM_THEMES = ("Crimson Pro", "Royal Gold", "Cyber Emerald")
+    PREMIUM_THEMES = (
+        "Crimson Pro",
+        "Royal Gold",
+        "Cyber Emerald",
+        "RGB Dark Purple",
+        "RGB Dark Red",
+        "RGB Spectrum",
+        "RGB Dark Blue",
+        "RGB Dark Emerald",
+    )
 
     DEFAULT_THEME = "Dark Mode"
 
@@ -336,6 +445,38 @@ class ThemeManager:
         return theme_name in cls.PREMIUM_THEMES
 
     @classmethod
+    def is_rgb(cls, theme_name: str) -> bool:
+        return bool(cls.THEMES.get(theme_name, {}).get("is_rgb", False))
+
+    @classmethod
+    def get_rgb_stops(cls, theme_name: str) -> list:
+        stops = cls.THEMES.get(theme_name, {}).get("rgb_stops")
+        return list(stops) if stops else []
+
+    @classmethod
+    def sample_rgb_color(cls, theme_name: str, phase: float) -> str:
+        """Smoothly interpolates a hex accent color at phase in [0.0, 1.0) along a theme's rgb_stops."""
+        stops = cls.get_rgb_stops(theme_name)
+        if not stops:
+            return cls.get_theme_data(theme_name).get("accent", "#E85A52")
+        if len(stops) == 1:
+            return stops[0]
+        p = float(phase) % 1.0
+        n = len(stops)
+        pos = p * n
+        idx0 = int(pos) % n
+        idx1 = (idx0 + 1) % n
+        frac = pos - int(pos)
+        c0 = stops[idx0].lstrip("#")
+        c1 = stops[idx1].lstrip("#")
+        r0, g0, b0 = int(c0[0:2], 16), int(c0[2:4], 16), int(c0[4:6], 16)
+        r1, g1, b1 = int(c1[0:2], 16), int(c1[2:4], 16), int(c1[4:6], 16)
+        r = int(round(r0 + (r1 - r0) * frac))
+        g = int(round(g0 + (g1 - g0) * frac))
+        b = int(round(b0 + (b1 - b0) * frac))
+        return f"#{r:02X}{g:02X}{b:02X}"
+
+    @classmethod
     def is_valid(cls, theme_name: str) -> bool:
         return theme_name in cls.THEMES
 
@@ -349,11 +490,26 @@ class ThemeManager:
         data.setdefault("accent_text", "#FFFFFF")          # text colour on accent-coloured buttons
         data.setdefault("status_text", data["text_sub"])   # launch status line
         data.setdefault("is_light", False)
+        data.setdefault("is_rgb", False)
+        data.setdefault("rgb_stops", [])
+        data.setdefault("bg_glow_alpha", 64)
         return data
 
     @classmethod
     def get_style(cls, theme_name: str) -> str:
         t = cls.get_theme_data(theme_name)
+        card_bg_rule = t["card_bg"]
+        if t.get("is_rgb") and t.get("rgb_stops"):
+            stops = t["rgb_stops"]
+            c_base = t["card_bg"].lstrip("#")
+            r0, g0, b0 = int(c_base[0:2], 16), int(c_base[2:4], 16), int(c_base[4:6], 16)
+            s0 = stops[0].lstrip("#")
+            s1 = stops[min(2, len(stops) - 1)].lstrip("#")
+            sr0, sg0, sb0 = int(s0[0:2], 16), int(s0[2:4], 16), int(s0[4:6], 16)
+            sr1, sg1, sb1 = int(s1[0:2], 16), int(s1[2:4], 16), int(s1[4:6], 16)
+            tl = f"#{int(r0*0.86+sr0*0.14):02X}{int(g0*0.86+sg0*0.14):02X}{int(b0*0.86+sb0*0.14):02X}"
+            br = f"#{int(r0*0.86+sr1*0.14):02X}{int(g0*0.86+sg1*0.14):02X}{int(b0*0.86+sb1*0.14):02X}"
+            card_bg_rule = f"qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {tl}, stop:0.55 {t['card_bg']}, stop:1 {br})"
         return f"""
             QWidget#CentralWidget {{
                 background-color: {t['bg']};
@@ -413,7 +569,7 @@ class ThemeManager:
             }}
 
             QFrame#Card {{
-                background-color: {t['card_bg']};
+                background-color: {card_bg_rule};
                 border: 1px solid {t['border']};
                 border-radius: 12px;
             }}
