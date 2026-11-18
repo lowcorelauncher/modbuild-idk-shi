@@ -504,12 +504,9 @@ class ThemeManager:
             c_base = t["card_bg"].lstrip("#")
             r0, g0, b0 = int(c_base[0:2], 16), int(c_base[2:4], 16), int(c_base[4:6], 16)
             s0 = stops[0].lstrip("#")
-            s1 = stops[min(2, len(stops) - 1)].lstrip("#")
             sr0, sg0, sb0 = int(s0[0:2], 16), int(s0[2:4], 16), int(s0[4:6], 16)
-            sr1, sg1, sb1 = int(s1[0:2], 16), int(s1[2:4], 16), int(s1[4:6], 16)
-            tl = f"#{int(r0*0.86+sr0*0.14):02X}{int(g0*0.86+sg0*0.14):02X}{int(b0*0.86+sb0*0.14):02X}"
-            br = f"#{int(r0*0.86+sr1*0.14):02X}{int(g0*0.86+sg1*0.14):02X}{int(b0*0.86+sb1*0.14):02X}"
-            card_bg_rule = f"qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {tl}, stop:0.55 {t['card_bg']}, stop:1 {br})"
+            # Fast solid RGB-tinted card surface (eliminates costly QSS per-pixel gradient rasterization)
+            card_bg_rule = f"#{int(r0*0.90+sr0*0.10):02X}{int(g0*0.90+sg0*0.10):02X}{int(b0*0.90+sb0*0.10):02X}"
         return f"""
             QWidget#CentralWidget {{
                 background-color: {t['bg']};

@@ -137,7 +137,39 @@ jobs:
               pip install -r /tmp/req-linux.txt
             fi
           fi
-          pip install PyQt6 requests psutil pypresence minecraft-launcher-lib nuitka ordered-set zstandard
+          pip install PyQt6 Pillow requests psutil pypresence minecraft-launcher-lib nuitka ordered-set zstandard
+
+      - name: Generate full-bleed taskbar icon from assets/logo.png
+        run: |
+          LAUNCHER_DIR="${{ steps.prep.outputs.dir }}"
+          python - "$LAUNCHER_DIR/assets" <<'PY'
+          import os, sys
+          from PIL import Image
+
+          assets_dir = sys.argv[1]
+          png_path = os.path.join(assets_dir, "logo.png")
+          ico_path = os.path.join(assets_dir, "logo.ico")
+          if not os.path.isfile(png_path):
+              print("logo.png not found, skipping icon generation")
+              sys.exit(0)
+
+          img = Image.open(png_path).convert("RGBA")
+          alpha = img.getchannel("A")
+          bbox = alpha.point(lambda a: 255 if a > 12 else 0).getbbox()
+          if bbox:
+              img = img.crop(bbox)
+          side = max(img.width, img.height)
+          square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+          square.paste(img, ((side - img.width) // 2, (side - img.height) // 2), img)
+          square_512 = square.resize((512, 512), Image.Resampling.LANCZOS)
+          square_512.save(png_path, format="PNG")
+          square_512.save(
+              ico_path,
+              format="ICO",
+              sizes=[(16, 16), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)],
+          )
+          print(f"Generated full-bleed logo.png (512x512) and logo.ico from {png_path}")
+          PY
 
       - name: Build standalone Linux binary with Nuitka
         run: |
@@ -255,7 +287,40 @@ jobs:
           if (Test-Path "$dir/requirements.txt") {
             pip install -r "$dir/requirements.txt"
           }
-          pip install PyQt6 requests psutil pypresence minecraft-launcher-lib nuitka ordered-set zstandard
+          pip install PyQt6 Pillow requests psutil pypresence minecraft-launcher-lib nuitka ordered-set zstandard
+
+      - name: Generate full-bleed taskbar icon from assets/logo.png
+        shell: pwsh
+        run: |
+          $assetsDir = Join-Path "${{ steps.prep.outputs.dir }}" "assets"
+          @'
+          import os, sys
+          from PIL import Image
+
+          assets_dir = sys.argv[1]
+          png_path = os.path.join(assets_dir, "logo.png")
+          ico_path = os.path.join(assets_dir, "logo.ico")
+          if not os.path.isfile(png_path):
+              print("logo.png not found, skipping icon generation")
+              sys.exit(0)
+
+          img = Image.open(png_path).convert("RGBA")
+          alpha = img.getchannel("A")
+          bbox = alpha.point(lambda a: 255 if a > 12 else 0).getbbox()
+          if bbox:
+              img = img.crop(bbox)
+          side = max(img.width, img.height)
+          square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+          square.paste(img, ((side - img.width) // 2, (side - img.height) // 2), img)
+          square_512 = square.resize((512, 512), Image.Resampling.LANCZOS)
+          square_512.save(png_path, format="PNG")
+          square_512.save(
+              ico_path,
+              format="ICO",
+              sizes=[(16, 16), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)],
+          )
+          print(f"Generated full-bleed logo.png (512x512) and logo.ico from {png_path}")
+          '@ | python - $assetsDir
 
       - name: Build standalone Windows binary with Nuitka
         shell: pwsh

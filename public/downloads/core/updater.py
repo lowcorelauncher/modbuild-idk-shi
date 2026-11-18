@@ -22,7 +22,12 @@ from urllib.parse import quote
 
 import requests
 
-USER_AGENT = "LowCoreClient-Updater/1.2"
+try:
+    from core.version import APP_VERSION as _APP_VERSION
+except Exception:
+    _APP_VERSION = "1.3"
+
+USER_AGENT = f"LowCoreClient-Updater/{_APP_VERSION}"
 
 # Folders/files managed inside the repo that shouldn't be pulled into end-user runtime
 _SKIP_PREFIXES = (".git/", ".github/", ".vscode/", "tools/", "tests/", "lowcore_multiversion/", "lowcore_1_21_11/", "dist/", "build/", "__pycache__/")
@@ -61,21 +66,24 @@ def _extract_github_repo(manifest_url: str) -> str:
     return ""
 
 
-_WIN_ASSET_TAGS = ("win32", "win64", "windows", "-win", "_win")
+_WIN_ASSET_TAGS = ("win32", "win64", "windows", "-win", "_win", "win_x64", "win-x64")
 _LINUX_ASSET_TAGS = ("linux", "ubuntu", "debian", "appimage", "x86_64-linux")
 _MAC_ASSET_TAGS = ("macos", "darwin", "osx")
 _NON_PATCH_ZIP_TAGS = ("sources", "source", "multiversion", "all-versions", "-jars", "_jars", "fabric-mod")
 
 
-def _pick_github_assets(assets: list) -> Tuple[str, str]:
-    """Return (patch_zip_url, exe_url) filtered for the current operating system."""
+def _pick_github_assets(assets: list) -> Tuple[str, str, str, bool]:
+    """Return (patch_zip_url, exe_url, installer_url, has_os_asset) filtered strictly for current OS."""
     is_win = sys.platform == "win32"
     is_linux = sys.platform.startswith("linux")
     is_mac = sys.platform == "darwin"
 
     patch_url = ""
     exe_url = ""
+    installer_url = ""
     fallback_zip = ""
+    has_os_pkg = False
+
     for a in assets or []:
         if not isinstance(a, dict):
             continue
@@ -84,12 +92,13 @@ def _pick_github_assets(assets: list) -> Tuple[str, str]:
         if not dl.lower().startswith("https://"):
             continue
 
+        has_win = any(t in name for t in _WIN_ASSET_TAGS) or name.endswith(".exe") or name.endswith(".msi")
+        has_linux = any(t in name for t in _LINUX_ASSET_TAGS) or name.endswith((".appimage", ".deb", ".rpm", ".tar.gz", ".tar.xz"))
+        has_mac = any(t in name for t in _MAC_ASSET_TAGS) or name.endswith(".dmg")
+
         if name.endswith(".zip"):
             if any(bad in name for bad in _NON_PATCH_ZIP_TAGS):
                 continue
-            has_win = any(t in name for t in _WIN_ASSET_TAGS)
-            has_linux = any(t in name for t in _LINUX_ASSET_TAGS)
-            has_mac = any(t in name for t in _MAC_ASSET_TAGS)
 
             if is_win and (has_linux or has_mac):
                 continue
@@ -98,25 +107,56 @@ def _pick_github_assets(assets: list) -> Tuple[str, str]:
             if is_mac and (has_win or has_linux):
                 continue
 
-            if any(k in name for k in ("patch", "delta", "update", "fixed")):
-                patch_url = dl
-            elif is_linux and has_linux and not fallback_zip:
-                fallback_zip = dl
-            elif is_win and "launcher" in name and not has_linux and not has_mac and not patch_url:
-                patch_url = dl
-            elif not fallback_zip and "client" not in name and not has_linux and not has_mac:
-                fallback_zip = dl
-        elif is_win and name.endswith(".exe") and "setup" not in name and "installer" not in name:
-            exe_url = dl
-    return (patch_url or fallback_zip), exe_url
+            is_patch_name = any(k in name for k in ("patch", "delta", "update", "fixed"))
+            if is_win:
+                if is_patch_name and not patch_url:
+                    patch_url = dl
+                elif "launcher" in name and not patch_url:
+                    patch_url = dl
+                elif (has_win or "setup" in name or "client" in name) and not fallback_zip:
+                    fallback_zip = dl
+            elif is_linux:
+                if has_linux and is_patch_name and not patch_url:
+                    patch_url = dl
+                elif has_linux and not fallback_zip:
+                    fallback_zip = dl
+                elif is_patch_name and not has_win and not has_mac and not patch_url:
+                    patch_url = dl
+            elif is_mac:
+                if has_mac and is_patch_name and not patch_url:
+                    patch_url = dl
+                elif has_mac and not fallback_zip:
+                    fallback_zip = dl
+        elif is_win and name.endswith(".exe"):
+            if "setup" in name or "installer" in name:
+                if not installer_url:
+                    installer_url = dl
+            else:
+                if not exe_url:
+                    exe_url = dl
+        elif is_win and name.endswith(".msi") and not installer_url:
+            installer_url = dl
+        elif is_linux and name.endswith((".appimage", ".deb", ".rpm", ".tar.gz", ".tar.xz")):
+            has_os_pkg = True
+            if not installer_url:
+                installer_url = dl
+        elif is_mac and name.endswith(".dmg"):
+            has_os_pkg = True
+            if not installer_url:
+                installer_url = dl
+
+    chosen_zip = patch_url or fallback_zip
+    has_os_asset = bool(chosen_zip or exe_url or installer_url or has_os_pkg)
+    return chosen_zip, exe_url, installer_url, has_os_asset
 
 
 def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) -> dict:
-    """Inspect release metadata and select the most lightweight in-place update mode."""
+    """Inspect release metadata and select the most lightweight in-place update mode for the current OS."""
     if not manifest_url.lower().startswith("https://"):
         raise ValueError("The update address must start with https://")
 
-    res = requests.get(manifest_url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}, timeout=timeout)
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    res = requests.get(manifest_url, headers=headers, timeout=timeout)
     if res.status_code == 404 and "api.github.com" in manifest_url:
         raise ValueError("No release has been published on GitHub yet.")
     if res.status_code == 403 and "api.github.com" in manifest_url:
@@ -130,15 +170,49 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
     tag = ""
     patch_url = ""
     exe_url = ""
+    installer_url = ""
     files_map = {}
+    release_available = True
 
     if "tag_name" in data:  # GitHub release API
-        tag = str(data.get("tag_name", ""))
+        selected = data
+        assets = selected.get("assets", []) or []
+        patch_url, exe_url, installer_url, has_os_asset = _pick_github_assets(assets)
+
+        # If Latest release only contains assets for a different OS (e.g. Windows-only release when user is on Linux),
+        # scan recent releases to find the newest release targeting this OS — otherwise do NOT notify this OS.
+        if assets and not has_os_asset:
+            matched_os_release = None
+            if repo and manifest_url.rstrip("/").endswith("/releases/latest"):
+                try:
+                    rel_list_url = f"https://api.github.com/repos/{repo}/releases?per_page=25"
+                    r2 = requests.get(rel_list_url, headers=headers, timeout=timeout)
+                    if r2.ok and isinstance(r2.json(), list):
+                        for rel in r2.json():
+                            if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+                                continue
+                            rel_assets = rel.get("assets", []) or []
+                            if not rel_assets:
+                                continue
+                            p2, e2, i2, ok2 = _pick_github_assets(rel_assets)
+                            if ok2:
+                                matched_os_release = (rel, p2, e2, i2)
+                                break
+                except Exception:
+                    matched_os_release = None
+            if matched_os_release is not None:
+                selected, patch_url, exe_url, installer_url = matched_os_release
+                has_os_asset = True
+            else:
+                release_available = False
+
+        tag = str(selected.get("tag_name", ""))
         latest = tag
-        url = str(data.get("html_url", ""))
-        notes = _notes_list(data.get("body", ""))
+        url = str(selected.get("html_url", ""))
+        notes = _notes_list(selected.get("body", ""))
         revoked = []
-        patch_url, exe_url = _pick_github_assets(data.get("assets", []))
+        if not has_os_asset and not assets and getattr(sys, "frozen", False):
+            release_available = False
     else:
         latest = str(data.get("version", ""))
         tag = str(data.get("tag", latest))
@@ -154,14 +228,16 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
 
     if not latest:
         raise ValueError("The update data has no version.")
-    for u_name, u_val in (("url", url), ("patch_url", patch_url), ("exe_url", exe_url)):
+    for u_name, u_val in (("url", url), ("patch_url", patch_url), ("exe_url", exe_url), ("installer_url", installer_url)):
         if u_val and not u_val.lower().startswith("https://"):
             if u_name == "url":
                 url = ""
             elif u_name == "patch_url":
                 patch_url = ""
-            else:
+            elif u_name == "exe_url":
                 exe_url = ""
+            else:
+                installer_url = ""
 
     is_frozen = bool(getattr(sys, "frozen", False))
     frozen_dir = os.path.dirname(os.path.abspath(sys.executable)) if is_frozen else ""
@@ -184,7 +260,7 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
             mode = "browser"
 
     return {
-        "available": is_newer(latest, current_version),
+        "available": bool(release_available and is_newer(latest, current_version)),
         "latest": latest.lstrip("vV"),
         "current": current_version,
         "url": url,
@@ -193,6 +269,7 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
         "mode": mode,
         "patch_url": patch_url,
         "exe_url": exe_url,
+        "installer_url": installer_url,
         "files": files_map,
         "repo": repo,
         "tag": tag,

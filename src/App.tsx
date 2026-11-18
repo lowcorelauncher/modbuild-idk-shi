@@ -30,18 +30,18 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'ui/main_window.py',
     filename: 'main_window.py',
     downloadUrl: '/downloads/ui/main_window.py',
-    bytes: 512657,
+    bytes: 555529,
     summary:
-      'LowCore Client v1.2 UI: Compact Premium benefits overview at the top of Settings -> Premium, Animated glowing LowCoreLoadingBar (gradient, shimmer wave, stage text & percentage) on Play launch and Fully Optimized installer, Lunar Client instance import dialog, Play tab Client Launch Optimization Profile selector, Settings -> General manual RAM override, persistent Update Banner, Premium Features + Donations tabs, tier+username launch signing, in-place delta self-updater, 1-use access code lock, and 10-language live retranslation.',
+      'LowCore Client v1.3 UI: Automatic Full Optimization across new, imported & launched instances (no prompt/toggle choice), one-time LowCore v1.3 Update Changelog popup replacing What\'s New, clean branding without Beta badge/suffix, full-bleed assets/logo.png taskbar & 70px header logo, reworked 2-card Content Browser with Modrinth ↗ buttons, hover full-description tooltip & pixel-elided clickable "Read more" Modrinth details dialog, LowCoreLoadingBar animated bars everywhere, smooth sliding Settings tabs, idle-throttled RGB rendering, compact Premium summary, and persistent Update Banner.',
   },
   {
     id: 'updater',
     path: 'core/updater.py',
     filename: 'updater.py',
     downloadUrl: '/downloads/core/updater.py',
-    bytes: 21752,
+    bytes: 25339,
     summary:
-      'OS-aware in-place & delta launcher updater: skips cross-OS archives, updates Windows standalone builds in-place via staged .bat swap on exit (never needing to re-run Setup), compares SHA-1/SHA-256 checksums, and preserves Linux +x permissions.',
+      'OS-aware in-place & delta launcher updater: strictly filters GitHub releases by OS assets so uploading Windows-only releases never notifies Linux users (and falls back cleanly to the latest matching-OS release), updates Windows standalone builds via staged .bat swap on exit, compares SHA-1/SHA-256 checksums, and preserves Linux +x permissions.',
   },
   {
     id: 'license',
@@ -75,9 +75,9 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/i18n.py',
     filename: 'i18n.py',
     downloadUrl: '/downloads/core/i18n.py',
-    bytes: 156821,
+    bytes: 166359,
     summary:
-      '10-language localization (English, Spanish, Russian, Lithuanian, German, French, Portuguese, Polish, Ukrainian, Arabic) with 214 verified keys per language covering the compact Premium features summary, Client Launch Optimization Profiles (including Fully Optimized), Auto RAM, Pro Hardware Auto-Tuner & Multicore, Direct Server Quick-Launch, Pro Modpack Kits, Spotify + Custom Discord RPC, persistent update bar & "Do not ask me again" prompt, Donations, and every tab, card, and dialog.',
+      '10-language localization (English, Spanish, Russian, Lithuanian, German, French, Portuguese, Polish, Ukrainian, Arabic) with 227 verified keys per language covering Content Browser Read more & hover descriptions, LowCore v1.3 Update Changelog titles, Modrinth website links, compact Premium features summary, Client Launch Optimization Profiles, Auto RAM, Pro Hardware Auto-Tuner & Multicore, Direct Server Quick-Launch, Pro Modpack Kits, Spotify + Custom Discord RPC, persistent update bar & "Do not ask me again" prompt, Donations, and every tab, card, and dialog.',
   },
   {
     id: 'version',
@@ -86,7 +86,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     downloadUrl: '/downloads/core/version.py',
     bytes: 517,
     summary:
-      'Centralized LowCore Client version constants (APP_VERSION = "1.2") and UPDATE_MANIFEST_URL pointing to lowcorelauncher/LowCore-Launcher-WEBSITE-/releases/latest.',
+      'Centralized LowCore Client version constants (APP_VERSION = "1.3") and UPDATE_MANIFEST_URL pointing to lowcorelauncher/LowCore-Launcher-WEBSITE-/releases/latest.',
   },
   {
     id: 'avatar_service',
@@ -111,9 +111,9 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/theme_manager.py',
     filename: 'theme_manager.py',
     downloadUrl: '/downloads/core/theme_manager.py',
-    bytes: 28042,
+    bytes: 27793,
     summary:
-      'Translucent QDialog shell support, tightened QLineEdit & QSpinBox rules, opaque SettingsTable / QHeaderView QSS rules, and 8 Premium [PRO] themes including 5 live animated RGB themes (RGB Dark Purple, RGB Dark Red, RGB Spectrum, RGB Dark Blue, RGB Dark Emerald) gated until Premium is active.',
+      'Translucent QDialog shell support, tightened QLineEdit & QSpinBox rules, fast solid pre-blended RGB-tinted QFrame#Card surfaces (eliminating costly QSS gradient rasterization), opaque SettingsTable / QHeaderView QSS rules, and 8 Premium [PRO] themes including 5 live animated RGB themes gated until Premium is active.',
   },
   {
     id: 'discord_rpc',
@@ -165,9 +165,9 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'linux/build-linux.yml',
     filename: 'build-linux.yml',
     downloadUrl: '/downloads/linux/build-linux.yml',
-    bytes: 4931,
+    bytes: 6881,
     summary:
-      'GitHub Actions workflow (.github/workflows/build-linux.yml) that compiles the standalone PyQt6 Linux binary via Nuitka on ubuntu-latest, packs LowCoreClient-Linux.zip with install.sh, and auto-attaches it to tag releases.',
+      'GitHub Actions workflow (.github/workflows/build-linux.yml) that overlays the v1.3 modules, generates full-bleed 512x512 logo.png + logo.ico via Pillow, compiles the standalone PyQt6 Linux binary via Nuitka on ubuntu-latest, packs LowCoreClient-Linux.zip with install.sh, and auto-attaches it to tag releases.',
   },
 ];
 
@@ -416,6 +416,62 @@ const RESOLVED_ISSUES: IssueFix[] = [
     files: 'core/game_launcher.py · .github/workflows/build-clients.yml',
     details:
       'Fixed _find_bundled_mod_jar() checking legacy LowCore-<ver>.jar before modern Gradle-built lowcore-mc<ver>-2.0.0+mc<ver>.jar files so updated jars always win over stale ones in bundled/. Updated .github/workflows/build-clients.yml with a build-mod-jars matrix job that compiles all 8 LowCore 2.0 jars (1.21.1–26.3) from lowcore_multiversion/ and copies them into bundled/ (removing old LowCore-*.jar files) before packaging Windows and Linux installers.',
+  },
+  {
+    id: 36,
+    title: 'Upgraded every loading indicator across the launcher to LowCoreLoadingBar',
+    files: 'ui/main_window.py · core/i18n.py',
+    details:
+      'Replaced the remaining plain QProgressBar widgets in ImportInstancesDialog (launcher scan bar & file copy progress) with LowCoreLoadingBar, and added collapsible animated LowCoreLoadingBars inside Content Browser (live Modrinth search loading & dependency downloads), Software Updates (both Settings and Updates tab check + delta download progress), and 1-Click Pro Modpack Kits.',
+  },
+  {
+    id: 37,
+    title: 'Reworked Content Browser menu + added "Open on Modrinth ↗" buttons',
+    files: 'ui/main_window.py · core/i18n.py',
+    details:
+      'Redesigned the Content Browser into a crisp two-card workspace featuring a top controls card (MODRINTH CONTENT BROWSER eyebrow, live MC version & loader badge, target instance picker, segmented Mods/Resource Packs/Shaders switcher, clearable search bar, and collapsible LowCoreLoadingBar), 76px ModItemCards with Installed pill badges and inline Modrinth ↗ buttons, plus a selection footer with an "Open on Modrinth ↗" button alongside the install CTA (localized across all 10 languages).',
+  },
+  {
+    id: 38,
+    title: 'Smooth sliding Settings tab bar indicator',
+    files: 'ui/main_window.py',
+    details:
+      'Upgraded SettingsTabBar and SettingsTabItem with a QVariantAnimation-driven _SlidingTabIndicator overlay and animated tab pill cross-fade so clicking between tabs (e.g., General -> Accounts) smoothly glides the bottom accent bar and glow across the Settings strip.',
+  },
+  {
+    id: 39,
+    title: 'Deep RGB theme performance optimization (single-pass painting + idle/in-game pause)',
+    files: 'ui/main_window.py · core/theme_manager.py',
+    details:
+      'Eliminated double full-window QPainterPath alpha overdraw inside RoundedRoot by switching to pre-parsed RGB color lookup tables and a single opaque drawRoundedRect gradient pass; cached QColor stops on AnimatedButton and QPainterPath clips on LowCoreLoadingBar (throttled to 28ms + auto-stopped when hidden); replaced QSS qlineargradient on RGB QFrame#Card surfaces with pre-blended solid RGB-tinted fills; and updated _on_rgb_tick (110ms) to pause completely while Minecraft or a modal dialog is open and throttle 4x when unfocused.',
+  },
+  {
+    id: 40,
+    title: 'Removed Beta tag & upgraded taskbar icon to full-bleed assets/logo.png',
+    files: 'ui/main_window.py · .github/workflows/build-clients.yml',
+    details:
+      'Removed the BETA header badge, "Beta" suffix from the window title and tray tooltip, and .beta from the Windows AppUserModelID; updated crop_transparent_padding to center tightly onto a full-bleed transparent square (v2 cache), expanded QIcon sizes up to 256px, enlarged header_logo to 70x70, added a native Win32 WM_SETICON/HICON override on window show so the taskbar shows the large full-bleed assets/logo.png immediately, and added a Pillow build step in build-clients.yml to regenerate full-bleed 512px logo.png and multi-res logo.ico from assets/logo.png for EXE and installer shortcuts.',
+  },
+  {
+    id: 41,
+    title: 'Automatic Full Optimization & one-time LowCore v1.3 Update Changelog',
+    files: 'core/version.py · core/i18n.py · ui/main_window.py',
+    details:
+      'Bumped APP_VERSION to "1.3"; made Full Optimization automatic with no user prompt/toggle when creating instances, importing instances, switching launch profiles, or launching unoptimized instances in LaunchWorker (cached via .lowcore_auto_opt.json so repeat launches stay instant); defaulted launch_profile to fully_optimized; and replaced What\'s New titles/copy across all 10 languages with a one-time "LowCore v1.3 — Update Changelog" dialog (update_changelog_shown_v1_3).',
+  },
+  {
+    id: 42,
+    title: 'OS-specific GitHub release filtering in updater (Windows-only releases won\'t notify Linux)',
+    files: 'core/updater.py',
+    details:
+      'Updated _pick_github_assets() and check_for_update() to require matching OS assets (Windows .exe/.zip vs Linux .zip/.AppImage/.deb/.tar.gz) before marking an update available, and added automatic fallback to the latest non-draft release containing matching OS assets when Latest only contains another OS\'s build.',
+  },
+  {
+    id: 43,
+    title: 'Content Browser hover full-description tooltip & clickable "Read more" Modrinth dialog',
+    files: 'ui/main_window.py · core/i18n.py',
+    details:
+      'Added a fast 220ms HTML hover tooltip on ModItemCard displaying the mod title, author, and full untruncated description; added a clickable "Read more" button with QFontMetrics dynamic resize eliding right beside the card description (localized in all 10 languages); and built ModDescriptionDialog with ModDetailWorker (cached Modrinth /v2/project/{id} lookup), LowCoreLoadingBar, full markdown body viewer, and "Open on Modrinth ↗" link.',
   },
 ];
 
@@ -910,7 +966,7 @@ export default function App() {
                 Drop your built LowCore mod jars into your existing <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">bundled/</code> folder (either <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">lowcore-mc&lt;ver&gt;-2.0.0.jar</code> from GitHub Actions or <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">LowCore-1_21_11.jar</code>), place your screenshot at <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">assets/rshift.png</code> for the first-launch What&apos;s New modal, keep all other files unchanged, and launch with <code className="px-1.5 py-0.5 rounded bg-[#111214] text-xs text-white">python main.py</code>.
               </li>
               <li>
-                <strong className="text-white">Linux Build Kit (optional):</strong> Download <code className="text-[#FF8822]">Linux Kit (.zip)</code> from the header and extract <code className="text-[#FF8822]">install.sh</code> + <code className="text-[#FF8822]">.github/workflows/build-linux.yml</code> into the root of your launcher repository so GitHub Actions builds <code className="text-[#FF8822]">LowCoreClient-Linux.zip</code> automatically on tag pushes.
+                <strong className="text-white">Linux Build Kit (all-in-one):</strong> Download <code className="text-[#FF8822]">Linux Kit (.zip)</code> from the header — it bundles <code className="text-[#FF8822]">install.sh</code>, <code className="text-[#FF8822]">.github/workflows/build-linux.yml</code>, and all 15 updated v1.3 launcher files (<code className="text-[#FF8822]">ui/</code>, <code className="text-[#FF8822]">core/</code>, <code className="text-[#FF8822]">assets/rshift.png</code>). Extract into your launcher repo root so GitHub Actions builds <code className="text-[#FF8822]">LowCoreClient-Linux.zip</code> automatically on tag pushes (or workflow dispatch).
               </li>
             </ol>
           </div>
