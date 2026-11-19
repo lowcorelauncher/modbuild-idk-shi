@@ -56,20 +56,31 @@ class AuthService:
         return resp.json()
 
     @staticmethod
-    def poll_for_login(device_code: str, interval: int = 5, expires_in: int = 900, status_cb=None) -> dict:
+    def poll_for_login(device_code: str, interval: int = 5, expires_in: int = 900, status_cb=None, cancel_event=None) -> dict:
         start_time = time.time()
         poll_interval = max(interval, 5)
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
         while time.time() - start_time < expires_in:
-            time.sleep(poll_interval)
+            if cancel_event is not None:
+                if cancel_event.wait(poll_interval):
+                    raise RuntimeError("Sign-in cancelled.")
+            else:
+                time.sleep(poll_interval)
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Sign-in cancelled.")
             payload = {
                 "client_id": MS_CLIENT_ID,
                 "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
                 "device_code": device_code
             }
             res = requests.post(TOKEN_URL, data=payload, headers=headers, timeout=15)
-            data = res.json()
+            try:
+                data = res.json()
+            except ValueError:
+                if res.status_code >= 500:
+                    continue
+                raise RuntimeError(f"Unexpected authentication response (HTTP {res.status_code}).")
 
             if "access_token" in data:
                 ms_token = data["access_token"]

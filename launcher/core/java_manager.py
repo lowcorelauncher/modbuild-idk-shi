@@ -58,20 +58,21 @@ class JavaManager:
                 major = (data.get("javaVersion") or {}).get("majorVersion")
                 major = int(major) if major else None
         except Exception:
-            major = None
-        JavaManager._remote_cache[mc_version] = major
+            return None
+        if major is not None:
+            JavaManager._remote_cache[mc_version] = major
         return major
 
     @staticmethod
     def _fallback_java_major(mc_version: str) -> int:
+        import re
         clean = mc_version.strip().lower()
-        parts = clean.split(".")
-        try:
-            first = int(parts[0])
-            minor = int(parts[1]) if len(parts) > 1 else 0
-            patch = int(parts[2]) if len(parts) > 2 else 0
-        except ValueError:
+        nums = [int(n) for n in re.findall(r"\d+", clean.split("-", 1)[0])]
+        if not nums:
             return 21
+        first = nums[0]
+        minor = nums[1] if len(nums) > 1 else 0
+        patch = nums[2] if len(nums) > 2 else 0
 
         # New year-based versioning (26.x and later): best guess, the version JSON normally decides.
         if first >= 26:
@@ -105,49 +106,58 @@ class JavaManager:
         # Check standard runtime directory structure
         for root, dirs, files in os.walk(java_root):
             if exe_name in files and os.path.basename(root) == bin_dir:
-                return os.path.join(root, exe_name)
+                found_exe = os.path.join(root, exe_name)
+                if platform.system() != "Windows":
+                    try:
+                        os.chmod(found_exe, 0o755)
+                    except OSError:
+                        pass
+                return found_exe
 
         if status_cb:
             status_cb(f"Downloading OpenJDK {required_major} runtime...", 0, 100)
 
         os.makedirs(java_root, exist_ok=True)
         os_name = "windows" if platform.system() == "Windows" else ("mac" if platform.system() == "Darwin" else "linux")
-        arch = "x64" if platform.machine() in ["AMD64", "x86_64"] else "aarch64"
+        arch = "x64" if platform.machine().lower() in ("amd64", "x86_64") else "aarch64"
 
         # Adoptium Temurin API endpoint for automated binary download
         api_url = f"https://api.adoptium.net/v3/binary/latest/{required_major}/ga/{os_name}/{arch}/jdk/hotspot/normal/eclipse"
 
         archive_path = os.path.join(base_dir, "java", f"temp_jdk_{required_major}.zip" if os_name == "windows" else f"temp_jdk_{required_major}.tar.gz")
 
-        res = requests.get(api_url, stream=True, timeout=30)
-        res.raise_for_status()
+        try:
+            with requests.get(api_url, stream=True, timeout=30) as res:
+                res.raise_for_status()
+                total_size = int(res.headers.get("content-length", 0))
+                downloaded = 0
 
-        total_size = int(res.headers.get("content-length", 0))
-        downloaded = 0
+                with open(archive_path, "wb") as f:
+                    for chunk in res.iter_content(chunk_size=65536):
+                        if chunk:
+                            f.write(chunk)
+                            downloaded += len(chunk)
+                            if status_cb and total_size > 0:
+                                status_cb(f"Downloading Java {required_major}...", downloaded, total_size)
 
-        with open(archive_path, "wb") as f:
-            for chunk in res.iter_content(chunk_size=65536):
-                if chunk:
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if status_cb and total_size > 0:
-                        status_cb(f"Downloading Java {required_major}...", downloaded, total_size)
+            if status_cb:
+                status_cb(f"Extracting Java {required_major} runtime...", 0, 0)
 
-        if status_cb:
-            status_cb(f"Extracting Java {required_major} runtime...", 0, 0)
-
-        if zipfile.is_zipfile(archive_path):
-            with zipfile.ZipFile(archive_path, "r") as zip_ref:
-                zip_ref.extractall(java_root)
-        elif tarfile.is_tarfile(archive_path):
-            with tarfile.open(archive_path, "r:*") as tar_ref:
+            if zipfile.is_zipfile(archive_path):
+                with zipfile.ZipFile(archive_path, "r") as zip_ref:
+                    zip_ref.extractall(java_root)
+            elif tarfile.is_tarfile(archive_path):
+                with tarfile.open(archive_path, "r:*") as tar_ref:
+                    try:
+                        tar_ref.extractall(java_root, filter="data")
+                    except TypeError:  # Python without extraction filters
+                        tar_ref.extractall(java_root)
+        finally:
+            if os.path.exists(archive_path):
                 try:
-                    tar_ref.extractall(java_root, filter="data")
-                except TypeError:  # Python without extraction filters
-                    tar_ref.extractall(java_root)
-
-        if os.path.exists(archive_path):
-            os.remove(archive_path)
+                    os.remove(archive_path)
+                except OSError:
+                    pass
 
         for root, dirs, files in os.walk(java_root):
             if exe_name in files and os.path.basename(root) == bin_dir:

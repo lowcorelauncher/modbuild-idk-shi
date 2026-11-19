@@ -184,16 +184,16 @@ class VersionDownloader:
                 return True
 
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-        temp_path = f"{dest_path}.tmp"
+        temp_path = f"{dest_path}.{threading.get_ident()}.tmp"
 
         for attempt in range(max_attempts):
             try:
-                res = self.session.get(url, stream=True, timeout=25)
-                res.raise_for_status()
-                with open(temp_path, "wb") as f:
-                    for chunk in res.iter_content(chunk_size=32768):
-                        if chunk:
-                            f.write(chunk)
+                with self.session.get(url, stream=True, timeout=25) as res:
+                    res.raise_for_status()
+                    with open(temp_path, "wb") as f:
+                        for chunk in res.iter_content(chunk_size=32768):
+                            if chunk:
+                                f.write(chunk)
 
                 if sha1 and not self.verify_sha1(temp_path, sha1):
                     if os.path.exists(temp_path):
@@ -361,8 +361,12 @@ class VersionDownloader:
 
                 objects = index_data.get("objects", {})
                 obj_tasks = []
+                seen_hashes = set()
                 for _, info in objects.items():
                     h = info["hash"]
+                    if h in seen_hashes:
+                        continue
+                    seen_hashes.add(h)
                     prefix = h[:2]
                     obj_url = f"https://resources.download.minecraft.net/{prefix}/{h}"
                     obj_dest = os.path.join(self.game_dir, "assets", "objects", prefix, h)

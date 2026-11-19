@@ -112,11 +112,13 @@ jobs:
             ls -la "$LAUNCHER_DIR/bundled/"
           fi
           if [ "$LAUNCHER_DIR" != "." ]; then
+            if [ -f "main.py" ]; then cp -f main.py "$LAUNCHER_DIR/main.py"; fi
             if [ -d "ui" ] && ls ui/*.py >/dev/null 2>&1; then cp -f ui/*.py "$LAUNCHER_DIR/ui/"; fi
             if [ -d "core" ] && ls core/*.py >/dev/null 2>&1; then cp -f core/*.py "$LAUNCHER_DIR/core/"; fi
             if [ -f "assets/rshift.png" ]; then cp -f assets/rshift.png "$LAUNCHER_DIR/assets/rshift.png"; fi
             if [ -f "install.sh" ]; then cp -f install.sh "$LAUNCHER_DIR/install.sh"; fi
           fi
+          if [ -f "public/downloads/main.py" ]; then cp -f public/downloads/main.py "$LAUNCHER_DIR/main.py"; fi
           if [ -d "public/downloads/ui" ]; then cp -f public/downloads/ui/*.py "$LAUNCHER_DIR/ui/"; fi
           if [ -d "public/downloads/core" ]; then cp -f public/downloads/core/*.py "$LAUNCHER_DIR/core/"; fi
           if [ -f "public/downloads/assets/rshift.png" ]; then cp -f public/downloads/assets/rshift.png "$LAUNCHER_DIR/assets/rshift.png"; fi
@@ -268,10 +270,12 @@ jobs:
             Get-ChildItem "$dir/bundled"
           }
           if ($dir -ne ".") {
+            if (Test-Path "main.py") { Copy-Item -Force "main.py" "$dir/main.py" }
             if (Test-Path "ui/*.py") { Copy-Item -Force "ui/*.py" "$dir/ui/" }
             if (Test-Path "core/*.py") { Copy-Item -Force "core/*.py" "$dir/core/" }
             if (Test-Path "assets/rshift.png") { Copy-Item -Force "assets/rshift.png" "$dir/assets/rshift.png" }
           }
+          if (Test-Path "public/downloads/main.py") { Copy-Item -Force "public/downloads/main.py" "$dir/main.py" }
           if (Test-Path "public/downloads/ui") { Copy-Item -Force "public/downloads/ui/*.py" "$dir/ui/" }
           if (Test-Path "public/downloads/core") { Copy-Item -Force "public/downloads/core/*.py" "$dir/core/" }
           if (Test-Path "public/downloads/assets/rshift.png") {

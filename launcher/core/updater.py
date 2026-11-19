@@ -47,12 +47,24 @@ def is_newer(latest: str, current: str) -> bool:
     return a + (0,) * (size - len(a)) > b + (0,) * (size - len(b))
 
 
+def _clean_note_line(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s or re.fullmatch(r"[-_*=]{3,}", s):
+        return ""
+    # Strip markdown heading markers (#) or list bullets (-, *, •) without eating bold **...**
+    s = re.sub(r"^\s*(?:[#>]+\s+|[\-\u2022]\s+|\*(?!\*)\s+)", "", s).strip()
+    # Strip paired markdown bold/italic/code wrappers cleanly
+    s = re.sub(r"\*\*(.+?)\*\*", r"\1", s)
+    s = re.sub(r"__(.+?)__", r"\1", s)
+    s = re.sub(r"`([^`]+)`", r"\1", s)
+    return s.strip()
+
+
 def _notes_list(value) -> list:
     if isinstance(value, list):
-        return [str(x).strip() for x in value if str(x).strip()]
+        return [c for c in (_clean_note_line(x) for x in value) if c]
     if isinstance(value, str):
-        lines = [re.sub(r"^[\s\-*\u2022#]+", "", ln).strip() for ln in value.splitlines()]
-        return [ln for ln in lines if ln]
+        return [c for c in (_clean_note_line(ln) for ln in value.splitlines()) if c]
     return []
 
 
@@ -70,6 +82,21 @@ _WIN_ASSET_TAGS = ("win32", "win64", "windows", "-win", "_win", "win_x64", "win-
 _LINUX_ASSET_TAGS = ("linux", "ubuntu", "debian", "appimage", "x86_64-linux")
 _MAC_ASSET_TAGS = ("macos", "darwin", "osx")
 _NON_PATCH_ZIP_TAGS = ("sources", "source", "multiversion", "all-versions", "-jars", "_jars", "fabric-mod")
+
+
+def _is_compiled_binary() -> bool:
+    """True when running inside a PyInstaller or Nuitka compiled executable (Nuitka does not set sys.frozen)."""
+    if getattr(sys, "frozen", False):
+        return True
+    if "__compiled__" in globals():
+        return True
+    main_mod = sys.modules.get("__main__")
+    if main_mod is not None and hasattr(main_mod, "__compiled__"):
+        return True
+    exe_name = os.path.basename(sys.executable or "").lower()
+    if exe_name and not re.match(r"^python(\d+(\.\d+)*)?w?(\.exe)?$", exe_name):
+        return True
+    return False
 
 
 def _pick_github_assets(assets: list) -> Tuple[str, str, str, bool]:
@@ -183,6 +210,7 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
         # scan recent releases to find the newest release targeting this OS — otherwise do NOT notify this OS.
         if assets and not has_os_asset:
             matched_os_release = None
+            best_ver = (-1,)
             if repo and manifest_url.rstrip("/").endswith("/releases/latest"):
                 try:
                     rel_list_url = f"https://api.github.com/repos/{repo}/releases?per_page=25"
@@ -196,8 +224,10 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
                                 continue
                             p2, e2, i2, ok2 = _pick_github_assets(rel_assets)
                             if ok2:
-                                matched_os_release = (rel, p2, e2, i2)
-                                break
+                                ver_t = parse_version(str(rel.get("tag_name", "")))
+                                if matched_os_release is None or ver_t > best_ver:
+                                    best_ver = ver_t
+                                    matched_os_release = (rel, p2, e2, i2)
                 except Exception:
                     matched_os_release = None
             if matched_os_release is not None:
@@ -211,7 +241,7 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
         url = str(selected.get("html_url", ""))
         notes = _notes_list(selected.get("body", ""))
         revoked = []
-        if not has_os_asset and not assets and getattr(sys, "frozen", False):
+        if not has_os_asset and not assets and _is_compiled_binary():
             release_available = False
     else:
         latest = str(data.get("version", ""))
@@ -239,14 +269,16 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
             else:
                 installer_url = ""
 
-    is_frozen = bool(getattr(sys, "frozen", False))
-    frozen_dir = os.path.dirname(os.path.abspath(sys.executable)) if is_frozen else ""
+    is_frozen = _is_compiled_binary()
+    frozen_dir = os.path.dirname(os.path.realpath(sys.executable)) if is_frozen else ""
     can_write = _is_dir_writable(frozen_dir) if is_frozen else True
     if is_frozen:
         if exe_url and can_write:
             mode = "exe_swap"
         elif patch_url and can_write:
             mode = "patch_zip"
+        elif sys.platform == "win32" and installer_url.lower().endswith(".exe"):
+            mode = "installer_exec"
         else:
             mode = "browser"
     else:
@@ -337,12 +369,42 @@ def _atomic_write_bytes(dest_path: str, data: bytes):
         raise
 
 
-def _download_bytes(url: str, timeout: int = 20) -> bytes:
+def _download_bytes(
+    url: str,
+    timeout: int = 30,
+    progress_cb=None,
+    label: str = "Downloading update...",
+    pct_start: int = 5,
+    pct_end: int = 75,
+) -> bytes:
     if not url.lower().startswith("https://"):
         raise ValueError(f"Blocked non-HTTPS update URL: {url}")
-    r = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout)
-    r.raise_for_status()
-    return r.content
+    req_timeout = (min(15, timeout), max(timeout, 120)) if progress_cb else timeout
+    with requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=req_timeout, stream=True) as r:
+        r.raise_for_status()
+        total = int(r.headers.get("content-length") or 0)
+        chunks = []
+        downloaded = 0
+        last_pct = -1
+        for chunk in r.iter_content(chunk_size=131072):
+            if not chunk:
+                continue
+            chunks.append(chunk)
+            downloaded += len(chunk)
+            if progress_cb:
+                if total > 0:
+                    frac = min(1.0, downloaded / total)
+                    pct = pct_start + int((pct_end - pct_start) * frac)
+                    if pct != last_pct:
+                        last_pct = pct
+                        progress_cb(
+                            f"{label} ({downloaded / 1048576:.1f} / {total / 1048576:.1f} MB)",
+                            pct,
+                            100,
+                        )
+                elif downloaded % (524288) < len(chunk):
+                    progress_cb(f"{label} ({downloaded / 1048576:.1f} MB)", 0, 0)
+        return b"".join(chunks)
 
 
 def _apply_delta_manifest(info: dict, app_dir: str, progress_cb=None) -> dict:
@@ -457,17 +519,25 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
     if not patch_url:
         raise ValueError("No patch archive URL available.")
 
-    is_win_frozen = bool(getattr(sys, "frozen", False)) and sys.platform == "win32"
-    if getattr(sys, "frozen", False):
-        app_dir = os.path.dirname(os.path.abspath(sys.executable))
+    is_compiled = _is_compiled_binary()
+    is_win_frozen = is_compiled and sys.platform == "win32"
+    if is_compiled:
+        app_dir = os.path.dirname(os.path.realpath(sys.executable))
 
     if progress_cb:
-        progress_cb("Downloading update package...", 10, 100)
-    raw_zip = _download_bytes(patch_url, timeout=60)
+        progress_cb("Downloading update package...", 5, 100)
+    raw_zip = _download_bytes(
+        patch_url,
+        timeout=300,
+        progress_cb=progress_cb,
+        label="Downloading update package",
+        pct_start=5,
+        pct_end=70,
+    )
 
     updated = []
     skipped = 0
-    stage_dir = tempfile.mkdtemp(prefix="lowcore_stage_") if is_win_frozen else ""
+    stage_dir = tempfile.mkdtemp(prefix="lowcore_stage_") if is_compiled else ""
     relaunch_script = ""
 
     try:
@@ -499,12 +569,18 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
                     except OSError:
                         pass
                 if progress_cb:
-                    progress_cb(f"Preparing {i}/{len(members)}: {rel}", i, total)
-                if is_win_frozen:
+                    pct = 70 + int(28 * (i / total))
+                    progress_cb(f"Applying {i}/{len(members)}: {rel}", pct, 100)
+                if is_compiled:
                     staged_target = _safe_target_path(stage_dir, rel)
                     if not staged_target:
                         continue
                     _atomic_write_bytes(staged_target, data)
+                    if sys.platform != "win32" and (rel.endswith(".sh") or data.startswith((b"\x7fELF", b"#!"))):
+                        try:
+                            os.chmod(staged_target, 0o755)
+                        except OSError:
+                            pass
                 else:
                     _atomic_write_bytes(target, data)
                     if sys.platform != "win32" and (rel.endswith(".sh") or data.startswith((b"\x7fELF", b"#!"))):
@@ -518,27 +594,54 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
             shutil.rmtree(stage_dir, ignore_errors=True)
         raise
 
-    if is_win_frozen:
+    if is_compiled:
         if updated:
             pid = os.getpid()
-            current_exe = os.path.abspath(sys.executable)
+            current_exe = os.path.realpath(sys.executable)
             app_abs = os.path.abspath(app_dir)
-            relaunch_script = os.path.join(tempfile.gettempdir(), f"lowcore_swap_{pid}.bat")
-            bat = (
-                "@echo off\r\n"
-                f":waitloop\r\n"
-                f"tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n"
-                f"if not errorlevel 1 (\r\n"
-                f"  ping -n 2 127.0.0.1 >nul\r\n"
-                f"  goto waitloop\r\n"
-                f")\r\n"
-                f"xcopy \"{stage_dir}\\*\" \"{app_abs}\\\" /E /H /I /Y /Q >nul\r\n"
-                f"rmdir /S /Q \"{stage_dir}\" >nul 2>&1\r\n"
-                f"start \"\" \"{current_exe}\"\r\n"
-                f"del \"%~f0\"\r\n"
-            )
-            with open(relaunch_script, "w", encoding="utf-8") as f:
-                f.write(bat)
+            if is_win_frozen:
+                relaunch_script = os.path.join(tempfile.gettempdir(), f"lowcore_swap_{pid}.bat")
+                bat = (
+                    "@echo off\r\n"
+                    "setlocal\r\n"
+                    "set /a tries=0\r\n"
+                    ":waitloop\r\n"
+                    f"tasklist /FI \"PID eq {pid}\" /NH 2>nul | findstr /R /C:\" {pid} \" >nul\r\n"
+                    "if not errorlevel 1 (\r\n"
+                    "  set /a tries+=1\r\n"
+                    "  if %tries% GEQ 45 goto docopy\r\n"
+                    "  ping -n 2 127.0.0.1 >nul\r\n"
+                    "  goto waitloop\r\n"
+                    ")\r\n"
+                    ":docopy\r\n"
+                    "ping -n 2 127.0.0.1 >nul\r\n"
+                    f"robocopy \"{stage_dir}\" \"{app_abs}\" /E /IS /IT /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul\r\n"
+                    f"if errorlevel 8 xcopy \"{stage_dir}\\*\" \"{app_abs}\\\" /E /H /I /Y /Q >nul\r\n"
+                    f"rmdir /S /Q \"{stage_dir}\" >nul 2>&1\r\n"
+                    f"if /I not \"%~1\"==\"--no-relaunch\" start \"\" \"{current_exe}\"\r\n"
+                    "del \"%~f0\"\r\n"
+                )
+                with open(relaunch_script, "w", encoding="utf-8") as f:
+                    f.write(bat)
+            else:
+                relaunch_script = os.path.join(tempfile.gettempdir(), f"lowcore_swap_{pid}.sh")
+                sh = (
+                    "#!/bin/sh\n"
+                    f"tries=0\n"
+                    f"while kill -0 {pid} 2>/dev/null && [ \"$tries\" -lt 60 ]; do\n"
+                    "  tries=$((tries + 1))\n"
+                    "  sleep 0.25\n"
+                    "done\n"
+                    "sleep 0.3\n"
+                    f"cp -af \"{stage_dir}/.\" \"{app_abs}/\"\n"
+                    f"rm -rf \"{stage_dir}\"\n"
+                    f"chmod +x \"{current_exe}\" 2>/dev/null || true\n"
+                    f"if [ \"$1\" != \"--no-relaunch\" ]; then cd \"{app_abs}\" && \"{current_exe}\" >/dev/null 2>&1 & fi\n"
+                    "rm -f \"$0\"\n"
+                )
+                with open(relaunch_script, "w", encoding="utf-8") as f:
+                    f.write(sh)
+                os.chmod(relaunch_script, 0o755)
         elif stage_dir and os.path.isdir(stage_dir):
             shutil.rmtree(stage_dir, ignore_errors=True)
 
@@ -552,16 +655,56 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
     }
 
 
+def _apply_installer_exec(info: dict, progress_cb=None) -> dict:
+    """Download a Windows Setup .exe into TEMP so LowCore can launch it cleanly on exit."""
+    installer_url = info.get("installer_url", "")
+    if not installer_url:
+        raise ValueError("No Windows installer URL available.")
+    ver = re.sub(r"[^0-9A-Za-z._-]", "", str(info.get("latest", "latest"))) or "latest"
+    dest_path = os.path.join(tempfile.gettempdir(), f"LowCoreClientSetup-v{ver}.exe")
+
+    if progress_cb:
+        progress_cb("Downloading Windows update installer...", 5, 100)
+    raw = _download_bytes(
+        installer_url,
+        timeout=300,
+        progress_cb=progress_cb,
+        label="Downloading Windows update installer",
+        pct_start=5,
+        pct_end=95,
+    )
+    if not raw.startswith(b"MZ"):
+        raise ValueError("Downloaded installer is not a valid Windows executable.")
+    _atomic_write_bytes(dest_path, raw)
+
+    return {
+        "mode": "installer_exec",
+        "updated_files": [os.path.basename(dest_path)],
+        "skipped_files": 0,
+        "bytes_downloaded": len(raw),
+        "needs_restart": True,
+        "relaunch_script": "",
+        "installer_path": dest_path,
+    }
+
+
 def _apply_exe_swap(info: dict, progress_cb=None) -> dict:
     exe_url = info.get("exe_url", "")
     if not exe_url:
         raise ValueError("No standalone executable URL available.")
-    current_exe = os.path.abspath(sys.executable)
+    current_exe = os.path.realpath(sys.executable)
     new_exe = current_exe + ".update.tmp"
 
     if progress_cb:
-        progress_cb("Downloading updated LowCore executable...", 15, 100)
-    raw = _download_bytes(exe_url, timeout=60)
+        progress_cb("Downloading updated LowCore executable...", 5, 100)
+    raw = _download_bytes(
+        exe_url,
+        timeout=300,
+        progress_cb=progress_cb,
+        label="Downloading updated LowCore executable",
+        pct_start=5,
+        pct_end=90,
+    )
     if sys.platform == "win32" and not raw.startswith(b"MZ"):
         raise ValueError("Downloaded binary is not a valid Windows executable.")
     _atomic_write_bytes(new_exe, raw)
@@ -571,15 +714,21 @@ def _apply_exe_swap(info: dict, progress_cb=None) -> dict:
         script_path = os.path.join(tempfile.gettempdir(), f"lowcore_swap_{pid}.bat")
         bat = (
             "@echo off\r\n"
-            f":waitloop\r\n"
-            f"tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n"
-            f"if not errorlevel 1 (\r\n"
-            f"  ping -n 2 127.0.0.1 >nul\r\n"
-            f"  goto waitloop\r\n"
-            f")\r\n"
+            "setlocal\r\n"
+            "set /a tries=0\r\n"
+            ":waitloop\r\n"
+            f"tasklist /FI \"PID eq {pid}\" /NH 2>nul | findstr /R /C:\" {pid} \" >nul\r\n"
+            "if not errorlevel 1 (\r\n"
+            "  set /a tries+=1\r\n"
+            "  if %tries% GEQ 45 goto doswap\r\n"
+            "  ping -n 2 127.0.0.1 >nul\r\n"
+            "  goto waitloop\r\n"
+            ")\r\n"
+            ":doswap\r\n"
+            "ping -n 2 127.0.0.1 >nul\r\n"
             f"move /Y \"{new_exe}\" \"{current_exe}\" >nul\r\n"
-            f"start \"\" \"{current_exe}\"\r\n"
-            f"del \"%~f0\"\r\n"
+            f"if /I not \"%~1\"==\"--no-relaunch\" start \"\" \"{current_exe}\"\r\n"
+            "del \"%~f0\"\r\n"
         )
         with open(script_path, "w", encoding="utf-8") as f:
             f.write(bat)
@@ -591,8 +740,8 @@ def _apply_exe_swap(info: dict, progress_cb=None) -> dict:
             f"while kill -0 {pid} 2>/dev/null; do sleep 0.3; done\n"
             f"mv -f \"{new_exe}\" \"{current_exe}\"\n"
             f"chmod +x \"{current_exe}\"\n"
-            f"\"{current_exe}\" &\n"
-            f"rm -f \"$0\"\n"
+            f"if [ \"$1\" != \"--no-relaunch\" ]; then \"{current_exe}\" & fi\n"
+            "rm -f \"$0\"\n"
         )
         with open(script_path, "w", encoding="utf-8") as f:
             f.write(sh)
@@ -619,20 +768,72 @@ def apply_in_place_update(info: dict, app_dir: str, progress_cb: Optional[Callab
         return _apply_github_tree_delta(info, app_dir, progress_cb)
     if mode == "exe_swap":
         return _apply_exe_swap(info, progress_cb)
+    if mode == "installer_exec":
+        return _apply_installer_exec(info, progress_cb)
     raise ValueError("This release does not have an in-place patch or direct download URL.")
 
 
-def spawn_relaunch(relaunch_script: str = ""):
-    """Launch a delayed restart helper so single-instance QLocalServer closes before relaunch."""
+def launch_installer(installer_path: str):
+    """Launch a downloaded Windows Setup installer using ShellExecute (handles UAC cleanly)."""
+    if not installer_path or not os.path.isfile(installer_path):
+        raise FileNotFoundError("Downloaded installer file is missing.")
+    if sys.platform == "win32":
+        os.startfile(installer_path)
+    else:
+        subprocess.Popen([installer_path], start_new_session=True, close_fds=True)
+
+
+def spawn_relaunch(relaunch_script: str = "", no_relaunch: bool = False):
+    """Launch a delayed restart/swap helper so single-instance QLocalServer closes before relaunch."""
     if relaunch_script and os.path.isfile(relaunch_script):
         if sys.platform == "win32":
+            cmd = ["cmd", "/c", relaunch_script]
+            if no_relaunch:
+                cmd.append("--no-relaunch")
             subprocess.Popen(
-                ["cmd", "/c", relaunch_script],
+                cmd,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0),
                 close_fds=True,
             )
         else:
-            subprocess.Popen(["/bin/sh", relaunch_script], start_new_session=True, close_fds=True)
+            cmd = ["/bin/sh", relaunch_script]
+            if no_relaunch:
+                cmd.append("--no-relaunch")
+            subprocess.Popen(cmd, start_new_session=True, close_fds=True)
+        return
+    if no_relaunch:
+        return
+
+    if _is_compiled_binary():
+        exe = os.path.realpath(sys.executable)
+        pid = os.getpid()
+        if sys.platform == "win32":
+            bat_path = os.path.join(tempfile.gettempdir(), f"lowcore_relaunch_{pid}.bat")
+            bat = (
+                "@echo off\r\n"
+                "ping -n 2 127.0.0.1 >nul\r\n"
+                f"start \"\" \"{exe}\"\r\n"
+                "del \"%~f0\"\r\n"
+            )
+            with open(bat_path, "w", encoding="utf-8") as f:
+                f.write(bat)
+            subprocess.Popen(
+                ["cmd", "/c", bat_path],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0),
+                close_fds=True,
+            )
+        else:
+            sh_path = os.path.join(tempfile.gettempdir(), f"lowcore_relaunch_{pid}.sh")
+            sh = (
+                "#!/bin/sh\n"
+                f"while kill -0 {pid} 2>/dev/null; do sleep 0.25; done\n"
+                f"\"{exe}\" &\n"
+                "rm -f \"$0\"\n"
+            )
+            with open(sh_path, "w", encoding="utf-8") as f:
+                f.write(sh)
+            os.chmod(sh_path, 0o755)
+            subprocess.Popen(["/bin/sh", sh_path], start_new_session=True, close_fds=True)
         return
 
     args = [sys.executable] + sys.argv

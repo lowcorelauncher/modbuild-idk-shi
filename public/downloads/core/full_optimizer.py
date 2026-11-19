@@ -596,22 +596,19 @@ def apply_full_optimization(
     if norm_loader.lower() == "vanilla":
         if upgrade_vanilla_to_fabric:
             norm_loader = "Fabric"
-            if inst_mgr is not None:
+            meta_path = os.path.join(instance_dir, "instance.json")
+            if os.path.isfile(meta_path):
                 try:
-                    inst_mgr.update_instance(instance_dir, loader="Fabric")
+                    with open(meta_path, "r", encoding="utf-8") as f:
+                        meta = json.load(f) or {}
+                    meta["loader"] = "Fabric"
+                    meta.pop("loader_version", None)
+                    tmp_meta = meta_path + ".tmp"
+                    with open(tmp_meta, "w", encoding="utf-8") as f:
+                        json.dump(meta, f, indent=4)
+                    os.replace(tmp_meta, meta_path)
                 except Exception:
                     pass
-            else:
-                meta_path = os.path.join(instance_dir, "instance.json")
-                if os.path.isfile(meta_path):
-                    try:
-                        with open(meta_path, "r", encoding="utf-8") as f:
-                            meta = json.load(f) or {}
-                        meta["loader"] = "Fabric"
-                        with open(meta_path, "w", encoding="utf-8") as f:
-                            json.dump(meta, f, indent=4)
-                    except Exception:
-                        pass
             emit_log(f"[OPT] Upgraded instance loader Vanilla -> Fabric so FPS optimization mods can load.")
         else:
             return {
@@ -769,8 +766,18 @@ def apply_full_optimization(
             # Recursively install any `required` dependencies first
             for dep in deps:
                 dtype = str(dep.get("dependency_type") or "").lower()
+                if dtype != "required":
+                    continue
                 dep_pid = str(dep.get("project_id") or "")
-                if dtype != "required" or not dep_pid:
+                dep_vid = str(dep.get("version_id") or "")
+                if not dep_pid and dep_vid:
+                    try:
+                        vres = session.get(f"https://api.modrinth.com/v2/version/{dep_vid}", timeout=10)
+                        if vres.status_code == 200:
+                            dep_pid = str((vres.json() or {}).get("project_id") or "")
+                    except Exception:
+                        dep_pid = ""
+                if not dep_pid:
                     continue
                 dinfo = fetch_project_info(dep_pid)
                 dep_slug = dinfo.get("slug") or dep_pid
@@ -788,25 +795,17 @@ def apply_full_optimization(
             if not primary or not primary.get("url"):
                 return ("unavailable", None)
 
-            orig = primary.get("filename") or f"{resolved_slug}-{mc_version}.jar"
+            orig = os.path.basename(primary.get("filename") or f"{resolved_slug}-{mc_version}.jar")
             prefix = f"{resolved_slug}-"
             chosen_fname = orig if orig.lower().startswith(prefix.lower()) else f"{prefix}{orig}"
 
-            # Check local disk caches first (loader-specific cache + shared mc_version cache)
-            cached_src = None
-            for cdir in (cache_dir, legacy_cache_dir):
-                if os.path.isdir(cdir):
-                    exact = os.path.join(cdir, chosen_fname)
-                    if os.path.isfile(exact):
-                        cached_src = exact
-                        break
-                    for cf in os.listdir(cdir):
-                        if cf.lower().startswith(prefix.lower()) and cf.lower().endswith(".jar"):
-                            cached_src = os.path.join(cdir, cf)
-                            chosen_fname = cf
-                            break
-                if cached_src:
-                    break
+            # Check loader-specific disk cache for the exact version filename (prevents sodium/sodium-extra & cross-loader collisions)
+            exact_cached = os.path.join(cache_dir, chosen_fname)
+            cached_src = exact_cached if (os.path.isfile(exact_cached) and os.path.getsize(exact_cached) > 0) else None
+            if not cached_src and loader_key == "fabric":
+                legacy_exact = os.path.join(legacy_cache_dir, chosen_fname)
+                if os.path.isfile(legacy_exact) and os.path.getsize(legacy_exact) > 0:
+                    cached_src = legacy_exact
 
             target_jar = os.path.join(mods_dir, chosen_fname)
             if cached_src:
@@ -814,14 +813,21 @@ def apply_full_optimization(
             else:
                 cpath = os.path.join(cache_dir, chosen_fname)
                 tmp_path = cpath + ".tmp"
-                dl = session.get(primary["url"], stream=True, timeout=30)
-                dl.raise_for_status()
-                with open(tmp_path, "wb") as out:
-                    for chunk in dl.iter_content(chunk_size=65536):
-                        if chunk:
-                            out.write(chunk)
-                os.replace(tmp_path, cpath)
-                shutil.copy2(cpath, target_jar)
+                try:
+                    with session.get(primary["url"], stream=True, timeout=30) as dl:
+                        dl.raise_for_status()
+                        with open(tmp_path, "wb") as out:
+                            for chunk in dl.iter_content(chunk_size=65536):
+                                if chunk:
+                                    out.write(chunk)
+                    os.replace(tmp_path, cpath)
+                    shutil.copy2(cpath, target_jar)
+                finally:
+                    if os.path.exists(tmp_path):
+                        try:
+                            os.remove(tmp_path)
+                        except OSError:
+                            pass
 
             _record_installed_tokens(installed, pid, resolved_slug, display_name, mod_ids, chosen_fname)
             _save_manifest_entry(instance_dir, pid, resolved_slug, display_name, chosen_fname)
@@ -837,47 +843,53 @@ def apply_full_optimization(
         finally:
             resolving_stack.discard(slug)
 
-    for idx, spec in enumerate(catalog, start=1):
-        slug = spec["slug"]
-        display = spec["name"]
-        emit_progress(f"Checking {display} ({idx}/{total_steps}) for MC {mc_version}...", idx - 1, total_steps)
+    try:
+        for idx, spec in enumerate(catalog, start=1):
+            slug = spec["slug"]
+            display = spec["name"]
+            emit_progress(f"Checking {display} ({idx}/{total_steps}) for MC {mc_version}...", idx - 1, total_steps)
 
-        # Check explicit mutual exclusions (e.g. ScalableLux vs Starlight, Sodium vs Embeddium)
-        conflict_hit = None
-        for cname in spec.get("conflicts_with") or []:
-            cnt = norm_token(cname)
-            if cnt in installed["mod_ids"] or cnt in installed["names"]:
-                conflict_hit = cname
-                break
-        if conflict_hit:
-            skipped_conflicts.append(f"{display} (replaced/covered by {conflict_hit})")
-            continue
+            # Check explicit mutual exclusions (e.g. ScalableLux vs Starlight, Sodium vs Embeddium)
+            conflict_hit = None
+            for cname in spec.get("conflicts_with") or []:
+                cnt = norm_token(cname)
+                if cnt in installed["mod_ids"] or cnt in installed["names"]:
+                    conflict_hit = cname
+                    break
+            if conflict_hit:
+                skipped_conflicts.append(f"{display} (replaced/covered by {conflict_hit})")
+                continue
 
-        # Fast local duplicate detection before any network call
-        existing_file = find_existing_match(spec, installed)
-        if existing_file:
-            already_present.append({"name": display, "slug": slug, "file": existing_file})
-            emit_log(f"[OPT] Kept existing (no duplicate): {display} -> {existing_file}")
-            continue
+            # Fast local duplicate detection before any network call
+            existing_file = find_existing_match(spec, installed)
+            if existing_file:
+                already_present.append({"name": display, "slug": slug, "file": existing_file})
+                emit_log(f"[OPT] Kept existing (no duplicate): {display} -> {existing_file}")
+                continue
 
-        emit_progress(f"Installing {display} ({idx}/{total_steps}) for MC {mc_version}...", idx - 1, total_steps)
-        status, detail = install_one_slug(
-            slug=slug,
-            display_name=display,
-            mod_ids=spec.get("mod_ids") or [slug],
-            alt_slugs=spec.get("alt_slugs") or [],
-            is_dependency=False,
-        )
-        if status == "exists":
-            already_present.append({"name": display, "slug": slug, "file": detail or display})
-            emit_log(f"[OPT] Kept existing (no duplicate): {display}")
-        elif status == "added":
-            newly_added.append({"name": display, "slug": slug, "file": detail})
-            emit_log(f"[OPT] + Added {display}: {detail}")
-        elif status == "conflict":
-            skipped_conflicts.append(f"{display} ({detail})")
-        else:
-            skipped_unavailable.append(display)
+            emit_progress(f"Installing {display} ({idx}/{total_steps}) for MC {mc_version}...", idx - 1, total_steps)
+            status, detail = install_one_slug(
+                slug=slug,
+                display_name=display,
+                mod_ids=spec.get("mod_ids") or [slug],
+                alt_slugs=spec.get("alt_slugs") or [],
+                is_dependency=False,
+            )
+            if status == "exists":
+                already_present.append({"name": display, "slug": slug, "file": detail or display})
+                emit_log(f"[OPT] Kept existing (no duplicate): {display}")
+            elif status == "added":
+                newly_added.append({"name": display, "slug": slug, "file": detail})
+                emit_log(f"[OPT] + Added {display}: {detail}")
+            elif status == "conflict":
+                skipped_conflicts.append(f"{display} ({detail})")
+            else:
+                skipped_unavailable.append(display)
+    finally:
+        try:
+            session.close()
+        except Exception:
+            pass
 
     emit_progress(f"Fully Optimized complete for MC {mc_version}!", total_steps, total_steps)
 

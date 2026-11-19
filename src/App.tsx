@@ -30,18 +30,18 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'ui/main_window.py',
     filename: 'main_window.py',
     downloadUrl: '/downloads/ui/main_window.py',
-    bytes: 555529,
+    bytes: 574717,
     summary:
-      'LowCore Client v1.3 UI: Automatic Full Optimization across new, imported & launched instances (no prompt/toggle choice), one-time LowCore v1.3 Update Changelog popup replacing What\'s New, clean branding without Beta badge/suffix, full-bleed assets/logo.png taskbar & 70px header logo, reworked 2-card Content Browser with Modrinth ↗ buttons, hover full-description tooltip & pixel-elided clickable "Read more" Modrinth details dialog, LowCoreLoadingBar animated bars everywhere, smooth sliding Settings tabs, idle-throttled RGB rendering, compact Premium summary, and persistent Update Banner.',
+      'LowCore Client v1.3 UI: Automatic Full Optimization, one-time v1.3 Update Changelog, clean branding & full-bleed logo, reworked 2-card Content Browser with Modrinth ↗ buttons, hover tooltips & clickable Read more dialog, LowCoreLoadingBar everywhere, sliding Settings tabs, idle-throttled RGB, granular Discord Rich Presence & Privacy toggles in Settings -> General, in-app Windows installer_exec update flow, plus whole-launcher audit fixes.',
   },
   {
     id: 'updater',
     path: 'core/updater.py',
     filename: 'updater.py',
     downloadUrl: '/downloads/core/updater.py',
-    bytes: 25339,
+    bytes: 33554,
     summary:
-      'OS-aware in-place & delta launcher updater: strictly filters GitHub releases by OS assets so uploading Windows-only releases never notifies Linux users (and falls back cleanly to the latest matching-OS release), updates Windows standalone builds via staged .bat swap on exit, compares SHA-1/SHA-256 checksums, and preserves Linux +x permissions.',
+      'Nuitka-aware & OS-aware streaming in-place updater: supports in-app Windows Setup.exe download & UAC-safe launch (installer_exec), Windows robocopy patch-zip swaps, Linux staged post-exit swaps with symlink realpath resolution & +x preservation, live MB streaming progress (300s read timeout), clean Markdown release notes, and automatic browser fallback.',
   },
   {
     id: 'license',
@@ -57,27 +57,27 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/optimization.py',
     filename: 'optimization.py',
     downloadUrl: '/downloads/core/optimization.py',
-    bytes: 9862,
+    bytes: 10017,
     summary:
-      'True Multicore CPU engine setting -XX:ActiveProcessorCount, physical/logical core detection, G1GC/ZGC/JIT thread scaling, Hardware Auto-Tuner profile recommendation, and OS process CPU core affinity + priority via Windows SetProcessAffinityMask / Linux sched_setaffinity.',
+      'True Multicore CPU engine setting -XX:ActiveProcessorCount, physical/logical core detection, G1GC/ZGC/JIT thread scaling (with HotSpot-safe CICompilerCount >= 2 when Multicore is OFF and 1024 MB RAM floor), Hardware Auto-Tuner profile recommendation, and OS process CPU core affinity + priority.',
   },
   {
     id: 'game_launcher',
     path: 'core/game_launcher.py',
     filename: 'game_launcher.py',
     downloadUrl: '/downloads/core/game_launcher.py',
-    bytes: 16845,
+    bytes: 17289,
     summary:
-      'PyInstaller/Nuitka-safe launcher execution, OS CPU core affinity injection on the launched JVM PID, single-JAR HMAC launch handshake signing ts:nonce:tier:username (LOWCORE_LAUNCH_SIG / TIER / USER), --quickPlayMultiplayer Direct Server Quick-Launch + Java Server List Ping helper, modern lowcore-mc<ver>-2.0.0+mc<ver>.jar priority over legacy LowCore-*.jar, and bundled/ mod injection for all 8 Fabric MC targets (1.21.1–26.3).',
+      'PyInstaller/Nuitka/Linux-symlink-safe launcher execution, OS CPU core affinity injection on the launched JVM PID, single-JAR HMAC launch handshake signing ts:nonce:tier:username, --quickPlayMultiplayer Direct Server Quick-Launch + bounded Java Server List Ping helper, modern lowcore-mc<ver>-2.0.0+mc<ver>.jar priority, and bundled/ mod injection for all 8 Fabric MC targets (1.21.1–26.3).',
   },
   {
     id: 'i18n',
     path: 'core/i18n.py',
     filename: 'i18n.py',
     downloadUrl: '/downloads/core/i18n.py',
-    bytes: 166359,
+    bytes: 174659,
     summary:
-      '10-language localization (English, Spanish, Russian, Lithuanian, German, French, Portuguese, Polish, Ukrainian, Arabic) with 227 verified keys per language covering Content Browser Read more & hover descriptions, LowCore v1.3 Update Changelog titles, Modrinth website links, compact Premium features summary, Client Launch Optimization Profiles, Auto RAM, Pro Hardware Auto-Tuner & Multicore, Direct Server Quick-Launch, Pro Modpack Kits, Spotify + Custom Discord RPC, persistent update bar & "Do not ask me again" prompt, Donations, and every tab, card, and dialog.',
+      '10-language localization (English, Spanish, Russian, Lithuanian, German, French, Portuguese, Polish, Ukrainian, Arabic) with 237 verified keys per language covering Discord Rich Presence & Privacy controls, Content Browser Read more & hover descriptions, LowCore v1.3 Update Changelog titles, Modrinth website links, compact Premium features summary, Client Launch Optimization Profiles, Auto RAM, Pro Hardware Auto-Tuner & Multicore, Direct Server Quick-Launch, Pro Modpack Kits, Spotify + Custom Discord RPC, persistent update bar & "Do not ask me again" prompt, Donations, and every tab, card, and dialog.',
   },
   {
     id: 'version',
@@ -93,9 +93,9 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/avatar_service.py',
     filename: 'avatar_service.py',
     downloadUrl: '/downloads/core/avatar_service.py',
-    bytes: 5903,
+    bytes: 6569,
     summary:
-      'Lazy-imports requests inside _download_head() so cached account avatars do not load OpenSSL/urllib3/certifi at startup.',
+      'Lazy-imports requests inside _download_head(), validates PNG/JPEG/GIF/WEBP magic bytes before caching, and uses thread-unique atomic .part writes with cleanup.',
   },
   {
     id: 'instance_manager',
@@ -120,9 +120,9 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/discord_rpc.py',
     filename: 'discord_rpc.py',
     downloadUrl: '/downloads/core/discord_rpc.py',
-    bytes: 6381,
+    bytes: 15573,
     summary:
-      'Discord Rich Presence supporting LowCore Client PRO hover badge, custom supporter status lines, and live 6-second background polling for Spotify Now Playing ("Listening to <Track> by <Artist> while playing LowCore MC") while preserving game elapsed timers.',
+      'Single-threaded asyncio Discord Rich Presence worker with full user privacy toggles (master on/off with instant rpc.clear(), skin face icon, Minecraft username, MC version/loader, instance/menu activity, elapsed playtime timer), clean Windows ProactorBasePipeTransport shutdown, live Minecraft player head small_image corner badge, LowCore Client / LowCore Client PRO branding, custom supporter status lines, and live 6-second Spotify Now Playing polling.',
   },
   {
     id: 'spotify_presence',
@@ -138,9 +138,9 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/full_optimizer.py',
     filename: 'full_optimizer.py',
     downloadUrl: '/downloads/core/full_optimizer.py',
-    bytes: 35060,
+    bytes: 35877,
     summary:
-      'Fully Optimized Mod Suite engine: scans existing mods/ via fabric.mod.json, quilt.mod.json, mods.toml, manifests, and filenames so existing FPS mods are kept without duplicates, then downloads every missing optimization mod (Sodium, Sodium Extra, Reese\'s Sodium Options, Indium, ImmediatelyFast, EntityCulling, More Culling, Enhanced Block Entities, Dynamic FPS, Lithium, C2ME, Noisium, ScalableLux/Starlight, ThreadTweak, VMP, FerriteCore, ModernFix, MemoryLeakFix, Fastload, FastQuit, BadOptimizations, Krypton, Clumps, Particle Core, Let Me Despawn, Debugify, Language Reload, RRLS, Mod Menu) plus recursive Modrinth required dependencies.',
+      'Fully Optimized Mod Suite engine: atomically upgrades Vanilla instances to Fabric in instance.json, isolates mod cache by loader and exact filename (fixing sodium vs sodium-extra collisions), resolves Modrinth version_id required dependencies, and installs 30+ compatible FPS mods with zero duplicates.',
   },
   {
     id: 'importer',
@@ -165,9 +165,72 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'linux/build-linux.yml',
     filename: 'build-linux.yml',
     downloadUrl: '/downloads/linux/build-linux.yml',
-    bytes: 6953,
+    bytes: 7191,
     summary:
       'GitHub Actions workflow (.github/workflows/build-linux.yml) that overlays the v1.3 modules, generates full-bleed 512x512 logo.png + logo.ico via Pillow, compiles the standalone PyQt6 Linux binary via Nuitka on ubuntu-latest, packs LowCoreClient-Linux.zip with install.sh, and auto-attaches it to tag releases.',
+  },
+  {
+    id: 'main',
+    path: 'main.py',
+    filename: 'main.py',
+    downloadUrl: '/downloads/main.py',
+    bytes: 3615,
+    summary:
+      'Launcher entry point with Nuitka/PyInstaller/Linux-symlink-aware assets/logo.png lookup for crisp window and taskbar icons.',
+  },
+  {
+    id: 'version_downloader',
+    path: 'core/version_downloader.py',
+    filename: 'version_downloader.py',
+    downloadUrl: '/downloads/core/version_downloader.py',
+    bytes: 16768,
+    summary:
+      'Minecraft version, library, and asset downloader with SHA-1 asset deduplication, thread-unique temp files (fixing parallel FileNotFoundError/PermissionError races on Windows), and closed streaming HTTP responses.',
+  },
+  {
+    id: 'auth_service',
+    path: 'core/auth_service.py',
+    filename: 'auth_service.py',
+    downloadUrl: '/downloads/core/auth_service.py',
+    bytes: 8991,
+    summary:
+      'Microsoft Device Code OAuth service with immediate cancel_event abort on dialog cancel and safe handling of non-JSON HTTP 5xx responses.',
+  },
+  {
+    id: 'config',
+    path: 'core/config.py',
+    filename: 'config.py',
+    downloadUrl: '/downloads/core/config.py',
+    bytes: 5585,
+    summary:
+      'Thread-safe atomic JSON configuration manager using a save lock, thread-unique .tmp writes, and guaranteed temp cleanup.',
+  },
+  {
+    id: 'java_manager',
+    path: 'core/java_manager.py',
+    filename: 'java_manager.py',
+    downloadUrl: '/downloads/core/java_manager.py',
+    bytes: 7152,
+    summary:
+      'Adoptium JDK manager with pre-release MC version parsing (26.1.2-rc1 -> Java 25), no permanent offline None caching, Linux +x enforcement, and guaranteed temp archive cleanup.',
+  },
+  {
+    id: 'horizon_bridge',
+    path: 'core/horizon_bridge.py',
+    filename: 'horizon_bridge.py',
+    downloadUrl: '/downloads/core/horizon_bridge.py',
+    bytes: 11532,
+    summary:
+      'Horizon bridge with stdout pipe closure in finally (preventing FD leaks) and null-safe HorizonSession guards.',
+  },
+  {
+    id: 'modrinth_service',
+    path: 'core/modrinth_service.py',
+    filename: 'modrinth_service.py',
+    downloadUrl: '/downloads/core/modrinth_service.py',
+    bytes: 7742,
+    summary:
+      'Modrinth API client with v1.3 User-Agent, Oculus shader loader support, and context-managed streaming downloads.',
   },
 ];
 
@@ -472,6 +535,20 @@ const RESOLVED_ISSUES: IssueFix[] = [
     files: 'ui/main_window.py · core/i18n.py',
     details:
       'Added a fast 220ms HTML hover tooltip on ModItemCard displaying the mod title, author, and full untruncated description; added a clickable "Read more" button with QFontMetrics dynamic resize eliding right beside the card description (localized in all 10 languages); and built ModDescriptionDialog with ModDetailWorker (cached Modrinth /v2/project/{id} lookup), LowCoreLoadingBar, full markdown body viewer, and "Open on Modrinth ↗" link.',
+  },
+  {
+    id: 44,
+    title: 'Full updater hardening (Nuitka detection, streaming MB progress, robocopy retries, clean notes & Later-on-exit swap)',
+    files: 'core/updater.py · ui/main_window.py',
+    details:
+      'Replaced sys.frozen-only checks with _is_compiled_binary() so Nuitka binaries never fall back to github_tree_delta source patching; added 128KB chunked streaming downloads with live MB progress and 300s read timeout for 70MB+ update packages; upgraded Windows post-exit swap to exact PID matching + retry cap + robocopy /R:5 /W:1 + --no-relaunch so clicking Later applies silently on app quit; fixed Markdown release-note stripping; sorted OS-fallback releases by highest semantic version; and retained strong worker references against PyQt6 GC.',
+  },
+  {
+    id: 45,
+    title: 'Whole-launcher bug audit across all 24 Python files (13 modules hardened)',
+    files: 'main.py · ui/main_window.py · core/optimization.py · core/full_optimizer.py · core/version_downloader.py · core/auth_service.py · core/discord_rpc.py · core/game_launcher.py · core/config.py · core/java_manager.py · core/horizon_bridge.py · core/avatar_service.py · core/modrinth_service.py',
+    details:
+      'Fixed HotSpot JVM startup crash when Multicore is OFF (-XX:CICompilerCount >= 2); fixed Vanilla-to-Fabric upgrade silently failing in full_optimizer.py; fixed sodium vs sodium-extra mod cache/jar prefix collisions; deduplicated SHA-1 asset downloads with thread-unique temp files in version_downloader.py; made Discord RPC non-blocking with auto-reconnect; added cancel_event + sip.isdeleted guards to Microsoft sign-in; fixed active_process stale PID/blocking Quit modal/false crash-log bugs; retained strong Python references on all QRunnable workers; fixed Qt mnemonic & escaping ("Terms of Service & Disclaimer") and Updates tab right-edge clipping; fixed Linux symlink & Nuitka icon/bundled lookup; and added thread-safe config saves, avatar image validation, Java pre-release parsing, and Horizon stdout FD cleanup.',
   },
 ];
 

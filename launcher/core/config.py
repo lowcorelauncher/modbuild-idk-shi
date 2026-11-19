@@ -1,6 +1,7 @@
 import os
 import copy
 import json
+import threading
 from typing import Any, Dict
 
 try:  # optional: pip install keyring  (tokens then live in Windows Credential Manager / Keychain)
@@ -18,6 +19,7 @@ class ConfigManager:
         self.config_dir = os.path.join(user_home, ".lowcorelauncher")
         self.config_file = os.path.join(self.config_dir, "launcher_config.json")
         os.makedirs(self.config_dir, exist_ok=True)
+        self._save_lock = threading.Lock()
         self._kr_cache: Dict[str, str] = {}
         self._known_accounts = set()
         self.data = self._load()
@@ -100,33 +102,41 @@ class ConfigManager:
             return self._default_config()
 
     def _atomic_write(self, payload: Dict[str, Any]):
-        tmp_path = self.config_file + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=4)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, self.config_file)
+        tmp_path = f"{self.config_file}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=4)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, self.config_file)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
     def _save(self, data: Dict[str, Any]) -> None:
-        try:
-            payload = copy.deepcopy(data)
-            accounts = payload.get("accounts") or {}
+        with self._save_lock:
+            try:
+                payload = copy.deepcopy(data)
+                accounts = payload.get("accounts") or {}
 
-            if keyring is not None:
-                for acc_id, acc in accounts.items():
-                    if acc.get("type") != "ms":
-                        continue
-                    for field in self.SECRET_FIELDS:
-                        value = acc.get(field)
-                        if value and self._kr_store(acc_id, field, value):
-                            acc[field] = ""  # secret lives in the OS vault, not in the JSON file
-                for removed in self._known_accounts - set(accounts.keys()):
-                    self._kr_forget(removed)
-                self._known_accounts = set(accounts.keys())
+                if keyring is not None:
+                    for acc_id, acc in accounts.items():
+                        if acc.get("type") != "ms":
+                            continue
+                        for field in self.SECRET_FIELDS:
+                            value = acc.get(field)
+                            if value and self._kr_store(acc_id, field, value):
+                                acc[field] = ""  # secret lives in the OS vault, not in the JSON file
+                    for removed in self._known_accounts - set(accounts.keys()):
+                        self._kr_forget(removed)
+                    self._known_accounts = set(accounts.keys())
 
-            self._atomic_write(payload)
-        except Exception as e:
-            print(f"[Config Save Error] {e}")
+                self._atomic_write(payload)
+            except Exception as e:
+                print(f"[Config Save Error] {e}")
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.data.get(key, default)

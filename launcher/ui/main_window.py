@@ -10,6 +10,7 @@ import ctypes
 import html
 import math
 import re
+import threading
 from collections import OrderedDict, deque
 from PyQt6 import sip
 from PyQt6.QtWidgets import (
@@ -85,7 +86,7 @@ PATREON_DONATE_URL = (
 
 
 def _find_launcher_asset(rel_path: str, base_dir: str = None):
-    """Locate an asset file (e.g. assets/rshift.png) across source, PyInstaller, and Nuitka layouts."""
+    """Locate an asset file (e.g. assets/rshift.png) across source, PyInstaller, Linux symlink, and Nuitka layouts."""
     candidates = []
     if base_dir:
         candidates.append(os.path.join(base_dir, "assets", rel_path))
@@ -94,14 +95,34 @@ def _find_launcher_asset(rel_path: str, base_dir: str = None):
     if meipass:
         candidates.append(os.path.join(meipass, "assets", rel_path))
         candidates.append(os.path.join(meipass, rel_path))
-    exe_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
-    candidates.append(os.path.join(exe_dir, "assets", rel_path))
-    candidates.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", rel_path))
-    candidates.append(os.path.join(os.getcwd(), "assets", rel_path))
+    for root in (
+        os.path.dirname(os.path.realpath(sys.executable)),
+        os.path.dirname(os.path.realpath(sys.argv[0])),
+        os.path.dirname(os.path.abspath(sys.argv[0])),
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        os.getcwd(),
+    ):
+        if root:
+            candidates.append(os.path.join(root, "assets", rel_path))
     for path in candidates:
         if path and os.path.isfile(path):
             return path
     return None
+
+
+def _jar_matches_slug(filename: str, slug: str) -> bool:
+    """Match a mod jar to an exact Modrinth slug so 'sodium' never matches 'sodium-extra'."""
+    low = os.path.basename(filename or "").lower()
+    if not low.endswith(".jar"):
+        return False
+    prefix = f"{(slug or '').lower()}-"
+    if not low.startswith(prefix):
+        return False
+    rest = low[len(prefix):]
+    if not rest:
+        return False
+    # Typical Modrinth jar filenames start the remainder with a loader tag (fabric/mc/v/r) or version digit
+    return bool(re.match(r"^(?:mc\d|fabric[-_.\d]|quilt[-_.\d]|neoforge[-_.\d]|forge[-_.\d]|v?\d|r\d)", rest))
 
 
 if sys.platform == "win32":
@@ -123,7 +144,7 @@ def _get_icon_session():
         import requests
         sess = requests.Session()
         sess.headers.update({
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 LowCoreLauncher/1.2"
+            "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 LowCoreClient/{APP_VERSION}"
         })
         _ICON_SESSION = sess
     return _ICON_SESSION
@@ -440,8 +461,19 @@ class AnimatedButton(QPushButton):
     light_theme = False
     _RADII = {"PlayButton": 10, "PillButton": 8}
 
+    @staticmethod
+    def _escape_amp(text: str) -> str:
+        s = str(text or "")
+        if "&" not in s:
+            return s
+        return re.sub(r"(?<!&)&(?!&)", "&&", s)
+
+    @staticmethod
+    def _unescape_amp(text: str) -> str:
+        return str(text or "").replace("&&", "&")
+
     def __init__(self, text="", parent=None):
-        super().__init__(text, parent)
+        super().__init__(self._escape_amp(text), parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._hover = 0.0
         self._press = 0.0
@@ -457,6 +489,9 @@ class AnimatedButton(QPushButton):
         self._press_anim.setDuration(120)
         self._press_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._press_anim.valueChanged.connect(self._on_press)
+
+    def setText(self, text: str):
+        super().setText(self._escape_amp(text))
 
     def set_rgb_theme(self, stops: list = None, text_col: str = "#FFFFFF"):
         self._rgb_stops = list(stops) if stops else []
@@ -543,10 +578,11 @@ class AnimatedButton(QPushButton):
             f.setPixelSize(15)
             f.setWeight(QFont.Weight.Black)
             p.setFont(f)
+            display_txt = self._unescape_amp(self.text())
             p.setPen(QColor(0, 0, 0, 110))
-            p.drawText(r.translated(0, 1), int(Qt.AlignmentFlag.AlignCenter), self.text())
+            p.drawText(r.translated(0, 1), int(Qt.AlignmentFlag.AlignCenter), display_txt)
             p.setPen(QColor(self._rgb_text_col))
-            p.drawText(r, int(Qt.AlignmentFlag.AlignCenter), self.text())
+            p.drawText(r, int(Qt.AlignmentFlag.AlignCenter), display_txt)
             p.end()
             return
 
@@ -3382,7 +3418,8 @@ class LaunchWorker(QRunnable):
             self.signals.progress.emit(f"Preparing {self.loader} profile...", 0, 100)
             launch_version = self.inst_mgr.prepare_instance_loader(
                 self.instance_dir, target_version, self.loader,
-                status_cb=lambda desc, cur, tot: self.signals.progress.emit(desc, cur, tot)
+                status_cb=lambda desc, cur, tot: self.signals.progress.emit(desc, cur, tot),
+                java_bin=java_bin,
             )
 
             if launch_version != target_version:
@@ -3475,14 +3512,31 @@ class LaunchWorker(QRunnable):
             if is_prem and cfg and bool(cfg.get("pro_rpc_enabled", False)):
                 rpc_custom = str(cfg.get("pro_rpc_text", "") or "").strip()
 
-            DiscordRPCManager.get_instance().set_game_presence(
-                version=target_version,
-                loader=self.loader,
-                instance_name=os.path.basename(self.instance_dir),
-                custom_state=rpc_custom,
-                is_premium=is_prem,
-                spotify_enabled=spotify_on,
-            )
+            acc_name = str((self.account or {}).get("name", "") or "").strip()
+            acc_uuid = str((self.account or {}).get("id") or (self.account or {}).get("uuid") or "").strip()
+            acc_type = str((self.account or {}).get("type", "offline") or "offline").strip()
+            rpc_privacy = {
+                "rpc_enabled": bool(cfg.get("rpc_enabled", True)) if cfg else True,
+                "rpc_show_skin": bool(cfg.get("rpc_show_skin", True)) if cfg else True,
+                "rpc_show_username": bool(cfg.get("rpc_show_username", True)) if cfg else True,
+                "rpc_show_version": bool(cfg.get("rpc_show_version", True)) if cfg else True,
+                "rpc_show_instance": bool(cfg.get("rpc_show_instance", True)) if cfg else True,
+                "rpc_show_timer": bool(cfg.get("rpc_show_timer", True)) if cfg else True,
+            }
+
+            if rpc_privacy["rpc_enabled"] or "core.discord_rpc" in sys.modules:
+                DiscordRPCManager.get_instance().set_game_presence(
+                    version=target_version,
+                    loader=self.loader,
+                    instance_name=os.path.basename(self.instance_dir),
+                    custom_state=rpc_custom,
+                    is_premium=is_prem,
+                    spotify_enabled=spotify_on,
+                    player_name=acc_name,
+                    player_uuid=acc_uuid,
+                    account_type=acc_type,
+                    privacy=rpc_privacy,
+                )
 
             qp_srv = ""
             if is_prem and cfg and bool(cfg.get("pro_quickplay_enabled", False)):
@@ -3515,37 +3569,62 @@ class LaunchWorker(QRunnable):
                 )
 
             if self.parent_win and proc:
+                self.parent_win._user_killed_game = False
                 self.parent_win.active_process = proc
                 self.signals.finished.emit()
 
-            ret = proc.wait()
+            try:
+                ret = proc.wait()
+            finally:
+                if self.parent_win and getattr(self.parent_win, "active_process", None) is proc:
+                    self.parent_win.active_process = None
             elapsed_seconds = int(time.time() - start_timestamp)
             self._record_playtime(elapsed_seconds)
 
-            DiscordRPCManager.get_instance().set_menu_presence(
-                custom_state=rpc_custom,
-                is_premium=is_prem,
-                spotify_enabled=spotify_on,
-            )
+            if rpc_privacy["rpc_enabled"] or "core.discord_rpc" in sys.modules:
+                DiscordRPCManager.get_instance().set_menu_presence(
+                    custom_state=rpc_custom,
+                    is_premium=is_prem,
+                    spotify_enabled=spotify_on,
+                    player_name=acc_name,
+                    player_uuid=acc_uuid,
+                    account_type=acc_type,
+                    privacy=rpc_privacy,
+                )
 
-            if ret != 0:
+            killed_by_user = bool(self.parent_win and getattr(self.parent_win, "_user_killed_game", False))
+            if self.parent_win:
+                self.parent_win._user_killed_game = False
+            if ret != 0 and not killed_by_user:
                 self.signals.error.emit(f"Minecraft exited with error code {ret}. Check Console Log.")
+            elif killed_by_user:
+                self.signals.progress.emit("Minecraft closed.", 0, 0)
             else:
                 self.signals.progress.emit("Minecraft closed cleanly.", 0, 0)
         except Exception as e:
             try:
-                from core.discord_rpc import DiscordRPCManager
-                is_prem_err = bool(
-                    self.parent_win
-                    and hasattr(self.parent_win, "experimental_active")
-                    and self.parent_win.experimental_active()
-                )
                 cfg_err = self.parent_win.config if (self.parent_win and hasattr(self.parent_win, "config")) else None
-                spotify_err = bool(is_prem_err and cfg_err and cfg_err.get("pro_spotify_rpc_enabled", True))
-                DiscordRPCManager.get_instance().set_menu_presence(
-                    is_premium=is_prem_err,
-                    spotify_enabled=spotify_err,
-                )
+                rpc_err_priv = {
+                    "rpc_enabled": bool(cfg_err.get("rpc_enabled", True)) if cfg_err else True,
+                    "rpc_show_skin": bool(cfg_err.get("rpc_show_skin", True)) if cfg_err else True,
+                    "rpc_show_username": bool(cfg_err.get("rpc_show_username", True)) if cfg_err else True,
+                    "rpc_show_version": bool(cfg_err.get("rpc_show_version", True)) if cfg_err else True,
+                    "rpc_show_instance": bool(cfg_err.get("rpc_show_instance", True)) if cfg_err else True,
+                    "rpc_show_timer": bool(cfg_err.get("rpc_show_timer", True)) if cfg_err else True,
+                }
+                if rpc_err_priv["rpc_enabled"] or "core.discord_rpc" in sys.modules:
+                    from core.discord_rpc import DiscordRPCManager
+                    is_prem_err = bool(
+                        self.parent_win
+                        and hasattr(self.parent_win, "experimental_active")
+                        and self.parent_win.experimental_active()
+                    )
+                    spotify_err = bool(is_prem_err and cfg_err and cfg_err.get("pro_spotify_rpc_enabled", True))
+                    DiscordRPCManager.get_instance().set_menu_presence(
+                        is_premium=is_prem_err,
+                        spotify_enabled=spotify_err,
+                        privacy=rpc_err_priv,
+                    )
             except Exception:
                 pass
             self.signals.error.emit(str(e))
@@ -3616,13 +3695,13 @@ class LaunchWorker(QRunnable):
     def _ensure_modrinth_mod_for_version(self, slug: str, display_name: str, mc_version: str, mods_dir: str, cache_dir: str):
         prefix = f"{slug}-"
         for existing in os.listdir(mods_dir):
-            if existing.lower().startswith(prefix) and existing.lower().endswith(".jar"):
+            if _jar_matches_slug(existing, slug):
                 return existing
 
         # Check disk cache first for instant offline launches
         cached = [
             f for f in os.listdir(cache_dir)
-            if f.lower().startswith(prefix) and f.lower().endswith(".jar")
+            if _jar_matches_slug(f, slug)
         ]
         if cached:
             src = os.path.join(cache_dir, cached[0])
@@ -3659,20 +3738,27 @@ class LaunchWorker(QRunnable):
         if not primary or not primary.get("url"):
             return None
 
-        orig_name = primary.get("filename") or f"{slug}-{mc_version}.jar"
+        orig_name = os.path.basename(primary.get("filename") or f"{slug}-{mc_version}.jar")
         cache_name = orig_name if orig_name.lower().startswith(prefix) else f"{prefix}{orig_name}"
         cache_path = os.path.join(cache_dir, cache_name)
 
         self.signals.progress.emit(f"Downloading {display_name} ({mc_version})...", 0, 100)
-        dl = requests.get(primary["url"], headers=headers, stream=True, timeout=30)
-        dl.raise_for_status()
         tmp_path = cache_path + ".tmp"
-        with open(tmp_path, "wb") as f:
-            for chunk in dl.iter_content(chunk_size=65536):
-                if chunk:
-                    f.write(chunk)
-        os.replace(tmp_path, cache_path)
-        shutil.copy2(cache_path, os.path.join(mods_dir, cache_name))
+        try:
+            with requests.get(primary["url"], headers=headers, stream=True, timeout=30) as dl:
+                dl.raise_for_status()
+                with open(tmp_path, "wb") as f:
+                    for chunk in dl.iter_content(chunk_size=65536):
+                        if chunk:
+                            f.write(chunk)
+            os.replace(tmp_path, cache_path)
+            shutil.copy2(cache_path, os.path.join(mods_dir, cache_name))
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
         self.signals.log.emit(f"[{display_name.upper()}] Paired {cache_name} for MC {mc_version}")
         return cache_name
 
@@ -3703,32 +3789,64 @@ class LaunchWorker(QRunnable):
         if is_prem and cfg and bool(cfg.get("pro_rpc_enabled", False)):
             rpc_custom = str(cfg.get("pro_rpc_text", "") or "").strip()
 
-        DiscordRPCManager.get_instance().set_game_presence(
-            version=hb.HORIZON_MC_VERSION,
-            loader="Horizon (Rust)",
-            instance_name=os.path.basename(self.instance_dir),
-            custom_state=rpc_custom,
-            is_premium=is_prem,
-            spotify_enabled=spotify_on,
-        )
+        acc_name = str((self.account or {}).get("name", "") or "").strip()
+        acc_uuid = str((self.account or {}).get("id") or (self.account or {}).get("uuid") or "").strip()
+        acc_type = str((self.account or {}).get("type", "offline") or "offline").strip()
+        rpc_privacy = {
+            "rpc_enabled": bool(cfg.get("rpc_enabled", True)) if cfg else True,
+            "rpc_show_skin": bool(cfg.get("rpc_show_skin", True)) if cfg else True,
+            "rpc_show_username": bool(cfg.get("rpc_show_username", True)) if cfg else True,
+            "rpc_show_version": bool(cfg.get("rpc_show_version", True)) if cfg else True,
+            "rpc_show_instance": bool(cfg.get("rpc_show_instance", True)) if cfg else True,
+            "rpc_show_timer": bool(cfg.get("rpc_show_timer", True)) if cfg else True,
+        }
+
+        if rpc_privacy["rpc_enabled"] or "core.discord_rpc" in sys.modules:
+            DiscordRPCManager.get_instance().set_game_presence(
+                version=hb.HORIZON_MC_VERSION,
+                loader="Horizon (Rust)",
+                instance_name=os.path.basename(self.instance_dir),
+                custom_state=rpc_custom,
+                is_premium=is_prem,
+                spotify_enabled=spotify_on,
+                player_name=acc_name,
+                player_uuid=acc_uuid,
+                account_type=acc_type,
+                privacy=rpc_privacy,
+            )
 
         start_timestamp = time.time()
         session = hb.start_play(launcher, instance_name, log_cb=lambda line: self.signals.log.emit(f"[HORIZON] {line}"))
 
         if self.parent_win:
+            self.parent_win._user_killed_game = False
             self.parent_win.active_process = session
             self.signals.finished.emit()
 
-        ret = session.wait()
+        try:
+            ret = session.wait()
+        finally:
+            if self.parent_win and getattr(self.parent_win, "active_process", None) is session:
+                self.parent_win.active_process = None
         self._record_playtime(int(time.time() - start_timestamp))
-        DiscordRPCManager.get_instance().set_menu_presence(
-            custom_state=rpc_custom,
-            is_premium=is_prem,
-            spotify_enabled=spotify_on,
-        )
+        if rpc_privacy["rpc_enabled"] or "core.discord_rpc" in sys.modules:
+            DiscordRPCManager.get_instance().set_menu_presence(
+                custom_state=rpc_custom,
+                is_premium=is_prem,
+                spotify_enabled=spotify_on,
+                player_name=acc_name,
+                player_uuid=acc_uuid,
+                account_type=acc_type,
+                privacy=rpc_privacy,
+            )
 
-        if ret != 0:
+        killed_by_user = bool(self.parent_win and getattr(self.parent_win, "_user_killed_game", False))
+        if self.parent_win:
+            self.parent_win._user_killed_game = False
+        if ret != 0 and not killed_by_user:
             self.signals.error.emit(f"Horizon exited with error code {ret}. Check Console Log.")
+        elif killed_by_user:
+            self.signals.progress.emit("Minecraft closed.", 0, 0)
         else:
             self.signals.progress.emit("Minecraft closed cleanly.", 0, 0)
 
@@ -3876,7 +3994,7 @@ class ProKitInstallerWorker(QRunnable):
                 prefix = f"{slug}-"
                 cached = [
                     f for f in os.listdir(cache_dir)
-                    if f.lower().startswith(prefix) and f.lower().endswith(".jar")
+                    if _jar_matches_slug(f, slug)
                 ]
                 chosen_fname = None
                 if cached:
@@ -3900,18 +4018,25 @@ class ProKitInstallerWorker(QRunnable):
                                 files = chosen.get("files") or []
                                 primary = next((f for f in files if f.get("primary")), files[0] if files else None)
                                 if primary and primary.get("url"):
-                                    orig = primary.get("filename") or f"{slug}-{mc_version}.jar"
+                                    orig = os.path.basename(primary.get("filename") or f"{slug}-{mc_version}.jar")
                                     chosen_fname = orig if orig.lower().startswith(prefix) else f"{prefix}{orig}"
                                     cpath = os.path.join(cache_dir, chosen_fname)
                                     tmp_path = cpath + ".tmp"
-                                    dl = requests.get(primary["url"], headers=headers, stream=True, timeout=30)
-                                    dl.raise_for_status()
-                                    with open(tmp_path, "wb") as out:
-                                        for chunk in dl.iter_content(chunk_size=65536):
-                                            if chunk:
-                                                out.write(chunk)
-                                    os.replace(tmp_path, cpath)
-                                    shutil.copy2(cpath, os.path.join(mods_dir, chosen_fname))
+                                    try:
+                                        with requests.get(primary["url"], headers=headers, stream=True, timeout=30) as dl:
+                                            dl.raise_for_status()
+                                            with open(tmp_path, "wb") as out:
+                                                for chunk in dl.iter_content(chunk_size=65536):
+                                                    if chunk:
+                                                        out.write(chunk)
+                                        os.replace(tmp_path, cpath)
+                                        shutil.copy2(cpath, os.path.join(mods_dir, chosen_fname))
+                                    finally:
+                                        if os.path.exists(tmp_path):
+                                            try:
+                                                os.remove(tmp_path)
+                                            except OSError:
+                                                pass
                     except Exception:
                         chosen_fname = None
 
@@ -3941,11 +4066,12 @@ class ProKitInstallerWorker(QRunnable):
 
 
 class DeviceAuthWorker(QRunnable):
-    def __init__(self, device_code: str, interval: int, expires_in: int):
+    def __init__(self, device_code: str, interval: int, expires_in: int, cancel_event=None):
         super().__init__()
         self.device_code = device_code
         self.interval = interval
         self.expires_in = expires_in
+        self.cancel_event = cancel_event
         self.signals = WorkerSignals()
         self.account_data = None
 
@@ -3956,11 +4082,14 @@ class DeviceAuthWorker(QRunnable):
                 self.device_code,
                 self.interval,
                 self.expires_in,
-                status_cb=lambda msg: self.signals.progress.emit(msg, 0, 0)
+                status_cb=lambda msg: self.signals.progress.emit(msg, 0, 0),
+                cancel_event=self.cancel_event,
             )
-            self.signals.finished.emit()
+            if self.cancel_event is None or not self.cancel_event.is_set():
+                self.signals.finished.emit()
         except Exception as e:
-            self.signals.error.emit(str(e))
+            if self.cancel_event is None or not self.cancel_event.is_set():
+                self.signals.error.emit(str(e))
 
 
 class UpdateSignals(QObject):
@@ -4427,6 +4556,7 @@ class FullOptimizeProgressDialog(FramelessDialog):
         lay.addLayout(btn_row)
 
         worker = FullOptimizeWorker(root_dir, inst_mgr, instances, upgrade_vanilla=upgrade_vanilla)
+        self._active_worker = worker
         worker.signals.progress.connect(self._on_progress)
         worker.signals.log.connect(self._on_log)
         worker.signals.done.connect(self._on_done)
@@ -6756,6 +6886,7 @@ class ImportInstancesDialog(FramelessDialog):
         self._fade(self.scan_bar, 0.0, 1.0, 200)
         self._set_busy(True)
         worker = ImportScanWorker(folder)
+        self._scan_worker = worker
         worker.signals.scanned.connect(self._on_scanned)
         worker.signals.error.connect(self._on_scan_error)
         QThreadPool.globalInstance().start(worker)
@@ -6887,6 +7018,7 @@ class ImportInstancesDialog(FramelessDialog):
         self._fade_text(self.status_lbl, f"Importing {len(chosen)} instance(s)...")
 
         worker = ImportCopyWorker(chosen, self.inst_mgr, self.worlds_toggle.isChecked())
+        self._copy_worker = worker
         worker.signals.progress.connect(self._on_progress)
         worker.signals.item_done.connect(self._on_item_done)
         worker.signals.finished.connect(self._on_finished)
@@ -7593,6 +7725,7 @@ class ModDescriptionDialog(FramelessDialog):
         slug_or_id = str(self.item_data.get("project_id") or self.item_data.get("slug") or "").strip()
         if slug_or_id:
             worker = ModDetailWorker(slug_or_id)
+            self._detail_worker = worker
             worker.signals.loaded.connect(self._on_detail_loaded)
             worker.signals.failed.connect(self._on_detail_failed)
             QThreadPool.globalInstance().start(worker)
@@ -7981,6 +8114,8 @@ class MainWindow(QMainWindow):
         self.setFixedSize(760 + 2 * _shadow, 728 + 2 * _shadow)
 
         self.easter_egg_buffer = ""
+        self._active_workers = set()
+        self._user_killed_game = False
 
         self.base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
         self.leclerc_images = []
@@ -8134,19 +8269,52 @@ class MainWindow(QMainWindow):
             if lbl is not None:
                 lbl.setText(status_txt)
 
+    def _get_active_account_dict(self) -> dict:
+        accounts = self.config.get("accounts", {}) or {}
+        active_id = self.config.get("active_account", "")
+        if active_id and active_id in accounts and isinstance(accounts[active_id], dict):
+            return accounts[active_id]
+        for acc in accounts.values():
+            if isinstance(acc, dict):
+                return acc
+        return {}
+
+    def _get_rpc_privacy_options(self) -> dict:
+        return {
+            "rpc_enabled": bool(self.config.get("rpc_enabled", True)),
+            "rpc_show_skin": bool(self.config.get("rpc_show_skin", True)),
+            "rpc_show_username": bool(self.config.get("rpc_show_username", True)),
+            "rpc_show_version": bool(self.config.get("rpc_show_version", True)),
+            "rpc_show_instance": bool(self.config.get("rpc_show_instance", True)),
+            "rpc_show_timer": bool(self.config.get("rpc_show_timer", True)),
+        }
+
     def _sync_discord_rpc(self):
         try:
+            privacy = self._get_rpc_privacy_options()
+            if not privacy["rpc_enabled"] and "core.discord_rpc" not in sys.modules:
+                if hasattr(self, "lbl_pro_spotify_msg"):
+                    self.lbl_pro_spotify_msg.setText("")
+                return
             from core.discord_rpc import DiscordRPCManager
             is_prem = self.experimental_active()
-            spotify_on = bool(is_prem and self.config.get("pro_spotify_rpc_enabled", True))
+            spotify_on = bool(is_prem and privacy["rpc_enabled"] and self.config.get("pro_spotify_rpc_enabled", True))
             rpc_custom = ""
             if is_prem and bool(self.config.get("pro_rpc_enabled", False)):
                 rpc_custom = str(self.config.get("pro_rpc_text", "") or "").strip()
+            acc = self._get_active_account_dict()
+            acc_name = str(acc.get("name", "") or "").strip()
+            acc_uuid = str(acc.get("id") or acc.get("uuid") or "").strip()
+            acc_type = str(acc.get("type", "offline") or "offline").strip()
             rpc_mgr = DiscordRPCManager.get_instance()
             rpc_mgr.set_menu_presence(
                 custom_state=rpc_custom,
                 is_premium=is_prem,
                 spotify_enabled=spotify_on,
+                player_name=acc_name,
+                player_uuid=acc_uuid,
+                account_type=acc_type,
+                privacy=privacy,
             )
             if hasattr(self, "lbl_pro_spotify_msg"):
                 song = getattr(rpc_mgr, "current_spotify_song", "")
@@ -8160,6 +8328,7 @@ class MainWindow(QMainWindow):
             pass
 
     def _init_discord_rpc(self):
+        self._rpc_initialized = True
         self._sync_discord_rpc()
         _trim_process_memory(clear_pixmap_cache=True)
 
@@ -8285,7 +8454,20 @@ class MainWindow(QMainWindow):
             self._persist_active_instance(self.instance_box.currentData())
         self._cleanup_tray_icon()
         if self.active_process:
-            self.kill_active_instance()
+            self.kill_active_instance(silent=True)
+        try:
+            if "core.discord_rpc" in sys.modules:
+                sys.modules["core.discord_rpc"].DiscordRPCManager.shutdown()
+        except Exception:
+            pass
+        pending_swap = getattr(self, "_pending_update_swap_script", "")
+        if pending_swap:
+            self._pending_update_swap_script = ""
+            try:
+                from core import updater as app_updater
+                app_updater.spawn_relaunch(pending_swap, no_relaunch=True)
+            except Exception:
+                pass
         QApplication.quit()
 
     def keyPressEvent(self, event: QKeyEvent):
@@ -9489,6 +9671,53 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(mc_card)
 
+        # ---- Card 3c: Discord Rich Presence & Privacy ----
+        rpc_card = QFrame()
+        rpc_card.setObjectName("Card")
+        rpc_l = QVBoxLayout(rpc_card)
+        rpc_l.setContentsMargins(18, 16, 18, 16)
+        rpc_l.setSpacing(10)
+
+        self.lbl_rpc_priv_hdr = QLabel(self._rpc_priv_text("rpc_priv_hdr"))
+        self.lbl_rpc_priv_hdr.setObjectName("SectionLabel")
+        rpc_l.addWidget(self.lbl_rpc_priv_hdr)
+
+        self.lbl_rpc_priv_sub = QLabel(self._rpc_priv_text("rpc_priv_sub"))
+        self.lbl_rpc_priv_sub.setObjectName("MutedLabel")
+        self.lbl_rpc_priv_sub.setWordWrap(True)
+        rpc_l.addWidget(self.lbl_rpc_priv_sub)
+
+        rpc_on = bool(self.config.get("rpc_enabled", True))
+        self.chk_rpc_enabled = SwitchCheckBox(self._rpc_priv_text("rpc_priv_enable"))
+        self.chk_rpc_enabled.setChecked(rpc_on)
+        self.chk_rpc_enabled.toggled.connect(lambda v: self._on_rpc_privacy_toggled("rpc_enabled", v))
+        rpc_l.addWidget(self.chk_rpc_enabled)
+
+        self._rpc_sub_toggles = []
+        for cfg_key, i18n_key, attr_name in (
+            ("rpc_show_skin", "rpc_priv_skin", "chk_rpc_show_skin"),
+            ("rpc_show_username", "rpc_priv_username", "chk_rpc_show_username"),
+            ("rpc_show_version", "rpc_priv_version", "chk_rpc_show_version"),
+            ("rpc_show_instance", "rpc_priv_instance", "chk_rpc_show_instance"),
+            ("rpc_show_timer", "rpc_priv_timer", "chk_rpc_show_timer"),
+        ):
+            chk = SwitchCheckBox(self._rpc_priv_text(i18n_key))
+            chk.setChecked(bool(self.config.get(cfg_key, True)))
+            chk.setEnabled(rpc_on)
+            chk.toggled.connect(lambda v, k=cfg_key: self._on_rpc_privacy_toggled(k, v))
+            setattr(self, attr_name, chk)
+            self._rpc_sub_toggles.append((i18n_key, chk))
+            rpc_l.addWidget(chk)
+
+        self.lbl_rpc_priv_preview = QLabel("")
+        self.lbl_rpc_priv_preview.setObjectName("MutedLabel")
+        self.lbl_rpc_priv_preview.setWordWrap(True)
+        self.lbl_rpc_priv_preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        rpc_l.addWidget(self.lbl_rpc_priv_preview)
+        self._refresh_rpc_privacy_preview()
+
+        layout.addWidget(rpc_card)
+
         # ---- Card 3d: Terms of Service & lowcore.jar Disclaimer ----
         tos_card = QFrame()
         tos_card.setObjectName("Card")
@@ -9599,6 +9828,59 @@ class MainWindow(QMainWindow):
             val = int(self.multicore_cores_dropdown.currentData() or 0)
             self.config.set("multicore_cores", val)
             self._apply_multicore_pools()
+
+    _RPC_PRIV_FALLBACKS = {
+        "rpc_priv_hdr": "DISCORD RICH PRESENCE & PRIVACY",
+        "rpc_priv_sub": "Choose exactly what LowCore Client shares with Discord — or turn Rich Presence off completely.",
+        "rpc_priv_enable": "Enable Discord Rich Presence",
+        "rpc_priv_skin": "Show Minecraft skin face icon",
+        "rpc_priv_username": "Show Minecraft username",
+        "rpc_priv_version": "Show Minecraft version & mod loader",
+        "rpc_priv_instance": "Show instance name & menu activity",
+        "rpc_priv_timer": "Show elapsed playtime timer",
+        "rpc_priv_off_preview": "Rich Presence is OFF — nothing is shared with Discord.",
+        "rpc_priv_on_preview": "Sharing with Discord: {items}",
+    }
+
+    def _rpc_priv_text(self, key: str, **kw) -> str:
+        val = I18n.t(key, **kw)
+        if val == key and key in self._RPC_PRIV_FALLBACKS:
+            raw = self._RPC_PRIV_FALLBACKS[key]
+            try:
+                return raw.format(**kw) if kw else raw
+            except Exception:
+                return raw
+        return val
+
+    def _on_rpc_privacy_toggled(self, key: str, val: bool):
+        self.config.set(key, bool(val))
+        if key == "rpc_enabled":
+            for _, chk in getattr(self, "_rpc_sub_toggles", []):
+                if not sip.isdeleted(chk):
+                    chk.setEnabled(bool(val))
+        self._refresh_rpc_privacy_preview()
+        self._sync_discord_rpc()
+
+    def _refresh_rpc_privacy_preview(self):
+        lbl = getattr(self, "lbl_rpc_priv_preview", None)
+        if lbl is None or sip.isdeleted(lbl):
+            return
+        priv = self._get_rpc_privacy_options()
+        if not priv["rpc_enabled"]:
+            lbl.setText(self._rpc_priv_text("rpc_priv_off_preview"))
+            return
+        parts = ["LowCore Client"]
+        if priv["rpc_show_skin"]:
+            parts.append("Skin")
+        if priv["rpc_show_username"]:
+            parts.append("Username")
+        if priv["rpc_show_version"]:
+            parts.append("MC Version")
+        if priv["rpc_show_instance"]:
+            parts.append("Instance/Menu")
+        if priv["rpc_show_timer"]:
+            parts.append("Timer")
+        lbl.setText(self._rpc_priv_text("rpc_priv_on_preview", items=" · ".join(parts)))
 
     def _on_multicore_threads_changed(self):
         if hasattr(self, "multicore_dropdown"):
@@ -9896,6 +10178,16 @@ class MainWindow(QMainWindow):
         self._populate_multicore_dropdown()
         if hasattr(self, "lbl_mc_tip"):
             self.lbl_mc_tip.setText(I18n.t("multicore_tip"))
+        if hasattr(self, "lbl_rpc_priv_hdr"):
+            self.lbl_rpc_priv_hdr.setText(self._rpc_priv_text("rpc_priv_hdr"))
+        if hasattr(self, "lbl_rpc_priv_sub"):
+            self.lbl_rpc_priv_sub.setText(self._rpc_priv_text("rpc_priv_sub"))
+        if hasattr(self, "chk_rpc_enabled"):
+            self.chk_rpc_enabled.setText(self._rpc_priv_text("rpc_priv_enable"))
+        for i18n_key, chk in getattr(self, "_rpc_sub_toggles", []):
+            if not sip.isdeleted(chk):
+                chk.setText(self._rpc_priv_text(i18n_key))
+        self._refresh_rpc_privacy_preview()
         for c in getattr(self, "card_widgets", []):
             if not sip.isdeleted(c) and hasattr(c, "retranslate_ui"):
                 c.retranslate_ui()
@@ -10626,10 +10918,11 @@ class MainWindow(QMainWindow):
         self.btn_horizon_setup.setEnabled(False)
         self.horizon_msg.setText("Setting up Horizon. This can take several minutes...")
         worker = HorizonSetupWorker(launcher, self.config.get("game_dir"), self.inst_mgr)
+        self._active_workers.add(worker)
         worker.signals.progress.connect(lambda desc, cur, tot: self.horizon_msg.setText(desc))
         worker.signals.log.connect(self.append_log_line)
-        worker.signals.finished.connect(self._horizon_setup_done)
-        worker.signals.error.connect(self._horizon_setup_failed)
+        worker.signals.finished.connect(lambda w=worker: (self._active_workers.discard(w), self._horizon_setup_done()))
+        worker.signals.error.connect(lambda err, w=worker: (self._active_workers.discard(w), self._horizon_setup_failed(err)))
         self.threadpool.start(worker)
 
     def _horizon_setup_done(self):
@@ -10723,7 +11016,8 @@ class MainWindow(QMainWindow):
             self.btn_pro_qp_save.setEnabled(False)
 
         worker = ServerPingWorker(srv)
-        worker.signals.done.connect(self._on_pro_qp_ping_done)
+        self._active_workers.add(worker)
+        worker.signals.done.connect(lambda res, w=worker: (self._active_workers.discard(w), self._on_pro_qp_ping_done(res)))
         self.threadpool.start(worker)
 
     def _on_pro_qp_ping_done(self, res: dict):
@@ -10879,9 +11173,10 @@ class MainWindow(QMainWindow):
             self.lbl_pro_kits_msg.setText(f"Creating '{spec['name']}' (MC {spec['version']}) and downloading mods…")
 
         worker = ProKitInstallerWorker(self.config.get("game_dir"), self.inst_mgr, spec)
+        self._active_workers.add(worker)
         worker.signals.progress.connect(self._on_pro_kit_progress)
-        worker.signals.done.connect(self._on_pro_kit_done)
-        worker.signals.error.connect(self._on_pro_kit_error)
+        worker.signals.done.connect(lambda res, w=worker: (self._active_workers.discard(w), self._on_pro_kit_done(res)))
+        worker.signals.error.connect(lambda err, w=worker: (self._active_workers.discard(w), self._on_pro_kit_error(err)))
         self.threadpool.start(worker)
 
     def _on_pro_kit_progress(self, msg: str):
@@ -11093,11 +11388,13 @@ class MainWindow(QMainWindow):
         self.upd_tab_status = QLabel(I18n.t("updates_idle"))
         self.upd_tab_status.setObjectName("MutedLabel")
         self.upd_tab_status.setWordWrap(True)
+        self.upd_tab_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         uc_l.addWidget(self.upd_tab_status)
 
         self.upd_tab_notes = QLabel("")
         self.upd_tab_notes.setObjectName("MutedLabel")
         self.upd_tab_notes.setWordWrap(True)
+        self.upd_tab_notes.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.upd_tab_notes.setVisible(False)
         uc_l.addWidget(self.upd_tab_notes)
 
@@ -11145,6 +11442,7 @@ class MainWindow(QMainWindow):
         self.lbl_tab_vers_sub = QLabel(I18n.t("supported_versions_sub", versions=", ".join(SUPPORTED_MC_VERSIONS)))
         self.lbl_tab_vers_sub.setObjectName("MutedLabel")
         self.lbl_tab_vers_sub.setWordWrap(True)
+        self.lbl_tab_vers_sub.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         vc_l.addWidget(self.lbl_tab_vers_sub)
 
         hl_row = QHBoxLayout()
@@ -11174,6 +11472,7 @@ class MainWindow(QMainWindow):
         disc_lbl = QLabel(LOWCORE_JAR_DISCLAIMER_TEXT)
         disc_lbl.setObjectName("MutedLabel")
         disc_lbl.setWordWrap(True)
+        disc_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         dc_l.addWidget(disc_lbl)
 
         self.lbl_tab_tos_status = QLabel("")
@@ -11277,6 +11576,7 @@ class MainWindow(QMainWindow):
                 if b is not None:
                     b.setEnabled(False)
         worker = UpdateCheckWorker(UPDATE_MANIFEST_URL, APP_VERSION)
+        self._active_update_check_worker = worker
         worker.signals.done.connect(self._on_update_result)
         worker.signals.failed.connect(self._on_update_failed)
         QThreadPool.globalInstance().start(worker)
@@ -11290,6 +11590,7 @@ class MainWindow(QMainWindow):
 
     def _on_update_failed(self, err: str):
         self._update_check_running = False
+        self._active_update_check_worker = None
         self._hide_update_bars()
         for btn_name in ("btn_check_update", "btn_tab_check_update"):
             b = getattr(self, btn_name, None)
@@ -11309,6 +11610,7 @@ class MainWindow(QMainWindow):
 
     def _on_update_result(self, info: dict):
         self._update_check_running = False
+        self._active_update_check_worker = None
         self._hide_update_bars()
         for btn_name in ("btn_check_update", "btn_tab_check_update"):
             b = getattr(self, btn_name, None)
@@ -11326,11 +11628,15 @@ class MainWindow(QMainWindow):
             notes = info.get("notes") or []
             notes_txt = "\n".join(f"•  {n}" for n in notes[:8]) if notes else ""
             mode = info.get("mode", "browser")
-            can_install = mode in ("delta_manifest", "patch_zip", "github_tree_delta", "exe_swap") or bool(info.get("url"))
+            can_install = mode in ("delta_manifest", "patch_zip", "github_tree_delta", "exe_swap", "installer_exec") or bool(info.get("installer_url") or info.get("url"))
             mode_hint = (
                 "  (In-place delta patch — only changed files will be downloaded)"
                 if mode in ("delta_manifest", "patch_zip", "github_tree_delta")
-                else ("  (Direct in-place executable update)" if mode == "exe_swap" else "")
+                else (
+                    "  (Direct in-place executable update)"
+                    if mode == "exe_swap"
+                    else ("  (In-app Windows installer download)" if mode == "installer_exec" else "")
+                )
             )
             self._pending_update_ui = {
                 "status": f"Version {latest} is available (you have {info['current']}).{mode_hint}",
@@ -11359,7 +11665,7 @@ class MainWindow(QMainWindow):
         notes = info.get("notes") or []
         info_text = "\n".join(f"•  {n}" for n in notes[:6]) if notes else ""
         mode = info.get("mode", "browser")
-        can_install = mode in ("delta_manifest", "patch_zip", "github_tree_delta", "exe_swap") or bool(info.get("url"))
+        can_install = mode in ("delta_manifest", "patch_zip", "github_tree_delta", "exe_swap", "installer_exec") or bool(info.get("installer_url") or info.get("url"))
         if can_install:
             btns = [("Later", "secondary", False), ("Install Update", "primary", True)]
         else:
@@ -11407,32 +11713,35 @@ class MainWindow(QMainWindow):
     def open_update_download(self):
         info = self._update_info or {}
         mode = info.get("mode", "browser")
-        if mode in ("delta_manifest", "patch_zip", "github_tree_delta", "exe_swap"):
+        if mode in ("delta_manifest", "patch_zip", "github_tree_delta", "exe_swap", "installer_exec"):
             if getattr(self, "_update_install_running", False):
                 return
             self._update_install_running = True
             self._set_update_buttons_enabled(False)
-            self._set_update_status_text("Preparing incremental update...")
+            prep_msg = "Downloading Windows installer..." if mode == "installer_exec" else "Preparing incremental update..."
+            self._set_update_status_text(prep_msg)
             for _bname in ("upd_settings_loading_bar", "upd_tab_loading_bar"):
                 _ub = getattr(self, _bname, None)
                 if _ub is not None:
-                    _ub.reset_for_run("Preparing incremental update...")
+                    _ub.reset_for_run(prep_msg)
                     _ub.setMaximum(0)
                     self._animate_bar_height(_ub, True, target_h=22)
             app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             worker = UpdateInstallWorker(info, app_dir)
+            self._active_update_install_worker = worker
             worker.signals.progress.connect(self._on_update_download_progress)
             worker.signals.done.connect(self._on_in_place_update_done)
             worker.signals.failed.connect(self._on_in_place_update_failed)
             QThreadPool.globalInstance().start(worker)
             return
 
-        url = info.get("url", "")
+        url = info.get("installer_url") or info.get("url", "")
         if url.lower().startswith("https://"):
             webbrowser.open(url)
 
     def _on_in_place_update_done(self, res: dict):
         self._update_install_running = False
+        self._active_update_install_worker = None
         self._set_update_buttons_enabled(True)
         for _bname in ("upd_settings_loading_bar", "upd_tab_loading_bar"):
             _ub = getattr(self, _bname, None)
@@ -11446,6 +11755,30 @@ class MainWindow(QMainWindow):
         skipped = int(res.get("skipped_files", 0) or 0)
         kb = max(1, round(int(res.get("bytes_downloaded", 0) or 0) / 1024))
         relaunch_script = res.get("relaunch_script", "")
+        installer_path = res.get("installer_path", "")
+
+        if installer_path and os.path.isfile(installer_path):
+            mb = kb / 1024.0
+            summary = f"Downloaded {os.path.basename(installer_path)} ({mb:.1f} MB)."
+            self._set_update_status_text(summary)
+            dlg = StyledMessageDialog(
+                "Update Ready",
+                f"LowCore Client v{(self._update_info or {}).get('latest', '')} installer is ready.",
+                kind="info",
+                buttons=[("Later", "secondary", False), ("Install Now", "primary", True)],
+                informative_text=summary + "\nLowCore Client will close and run the update installer.",
+                theme_name=self.current_theme,
+                parent=self,
+            )
+            dlg.exec()
+            if dlg.clicked_label == "Install Now":
+                try:
+                    from core import updater as app_updater
+                    app_updater.launch_installer(installer_path)
+                    self.quit_application()
+                except Exception as exc:
+                    self._on_in_place_update_failed(str(exc))
+            return
 
         if not updated:
             self._set_update_status_text("All local launcher files are already up to date.")
@@ -11465,16 +11798,21 @@ class MainWindow(QMainWindow):
         )
         dlg.exec()
         if dlg.clicked_label == "Restart Now":
+            self._pending_update_swap_script = ""
             from core import updater as app_updater
             app_updater.spawn_relaunch(relaunch_script)
             self.quit_application()
+        elif relaunch_script:
+            # Apply the staged swap silently when the user later exits LowCore.
+            self._pending_update_swap_script = relaunch_script
 
     def _on_in_place_update_failed(self, err: str):
         self._update_install_running = False
+        self._active_update_install_worker = None
         self._hide_update_bars()
         self._set_update_buttons_enabled(True)
         self._set_update_status_text(f"Incremental update failed: {err}")
-        url = (self._update_info or {}).get("url", "")
+        url = (self._update_info or {}).get("installer_url") or (self._update_info or {}).get("url", "")
         if url.lower().startswith("https://"):
             dlg = StyledMessageDialog(
                 "Update Error",
@@ -11705,6 +12043,8 @@ class MainWindow(QMainWindow):
         for card in getattr(self, "_settings_acc_cards", []):
             if not sip.isdeleted(card):
                 card.set_active(card.acc_id == acc_id)
+        if getattr(self, "_rpc_initialized", False):
+            self._sync_discord_rpc()
 
     def delete_selected_settings_instance(self):
         if not hasattr(self, "settings_inst_list"):
@@ -12436,8 +12776,9 @@ class MainWindow(QMainWindow):
         self.mod_results_list.addItem(loading_item)
 
         worker = ModSearchWorker(query, ver, loader, p_type)
-        worker.signals.results_ready.connect(lambda hits, s=seq: self.display_mod_results(hits, seq=s))
-        worker.signals.error.connect(lambda _err, s=seq: self.display_mod_results([], seq=s))
+        self._active_workers.add(worker)
+        worker.signals.results_ready.connect(lambda hits, s=seq, w=worker: (self._active_workers.discard(w), self.display_mod_results(hits, seq=s)))
+        worker.signals.error.connect(lambda _err, s=seq, w=worker: (self._active_workers.discard(w), self.display_mod_results([], seq=s)))
         self.threadpool.start(worker)
 
     @staticmethod
@@ -12771,6 +13112,7 @@ class MainWindow(QMainWindow):
             self._animate_bar_height(self.browser_loading_bar, True, target_h=24)
 
         worker = ModInstallWorker(project_id, chosen_version, chosen_loader, final_dest)
+        self._active_workers.add(worker)
 
         def on_status(txt):
             self.btn_install_mod.setText(txt)
@@ -12778,6 +13120,7 @@ class MainWindow(QMainWindow):
                 self.browser_loading_bar.setStageText(txt)
 
         def on_done(installed_files):
+            self._active_workers.discard(worker)
             if hasattr(self, "browser_loading_bar"):
                 self.browser_loading_bar.setRange(0, 100)
                 self.browser_loading_bar.setValue(100)
@@ -12795,6 +13138,7 @@ class MainWindow(QMainWindow):
             )
 
         def on_err(err_msg):
+            self._active_workers.discard(worker)
             if hasattr(self, "browser_loading_bar"):
                 self.browser_loading_bar.setActive(False)
                 self._animate_bar_height(self.browser_loading_bar, False)
@@ -12807,21 +13151,40 @@ class MainWindow(QMainWindow):
         worker.signals.error.connect(on_err)
         self.threadpool.start(worker)
 
-    def kill_active_instance(self):
-        if self.active_process:
-            try:
-                import psutil
-                from core.discord_rpc import DiscordRPCManager
-                proc = psutil.Process(self.active_process.pid)
-                for child in proc.children(recursive=True):
-                    child.kill()
-                proc.kill()
+    def kill_active_instance(self, silent: bool = False):
+        active = self.active_process
+        if not active:
+            return
+        try:
+            if active.poll() is not None:
+                self.active_process = None
+                return
+        except Exception:
+            pass
+        self._user_killed_game = True
+        self.active_process = None
+        try:
+            import psutil
+            pid = getattr(active, "pid", 0)
+            if pid:
+                try:
+                    proc = psutil.Process(pid)
+                    for child in proc.children(recursive=True):
+                        try:
+                            child.kill()
+                        except psutil.NoSuchProcess:
+                            pass
+                    proc.kill()
+                except psutil.NoSuchProcess:
+                    pass
+            if not silent:
                 self.status_lbl.setText("Game terminated.")
                 self.launch_btn.setEnabled(True)
                 self.animate_progress_bar(expand=False)
                 self._sync_discord_rpc()
                 self.show_alert("Terminated", "Minecraft process was force-closed.")
-            except Exception as e:
+        except Exception as e:
+            if not silent:
                 self.show_alert("Error", f"Could not kill process: {e}", is_error=True)
 
     def on_theme_changed(self, theme_name: str):
@@ -12905,6 +13268,8 @@ class MainWindow(QMainWindow):
         if self.account_box.count() > 0:
             self.account_box.setCurrentIndex(target)
         self.account_box.blockSignals(False)
+        if getattr(self, "_rpc_initialized", False):
+            self._sync_discord_rpc()
 
     def on_account_changed(self, index: int):
         acc_id = self.account_box.itemData(index)
@@ -12913,6 +13278,8 @@ class MainWindow(QMainWindow):
             for card in getattr(self, "_settings_acc_cards", []):
                 if not sip.isdeleted(card):
                     card.set_active(card.acc_id == acc_id)
+            if getattr(self, "_rpc_initialized", False):
+                self._sync_discord_rpc()
 
     def add_offline_account(self):
         name, ok = StyledInputDialog.get_text(self, "New Offline Player", "Username (3–16 characters):")
@@ -12925,7 +13292,7 @@ class MainWindow(QMainWindow):
         if not (3 <= len(cleaned_name) <= 16) or not all(c.isalnum() or c == '_' for c in cleaned_name):
             self.show_alert(
                 "Invalid Username",
-                "Minecraft offline usernames must be between **3 and 16 characters** long and can only contain letters, numbers, and underscores (_).",
+                "Minecraft offline usernames must be between 3 and 16 characters long and can only contain letters, numbers, and underscores (_).",
                 is_error=True
             )
             return
@@ -12987,28 +13354,44 @@ class MainWindow(QMainWindow):
             cancel_btn.clicked.connect(dialog.reject)
             d_layout.addWidget(cancel_btn)
 
-            worker = DeviceAuthWorker(device_code, interval, expires_in)
+            cancel_event = threading.Event()
+            worker = DeviceAuthWorker(device_code, interval, expires_in, cancel_event=cancel_event)
+            self._active_workers.add(worker)
+
+            def on_progress_auth(msg, cur, tot):
+                if cancel_event.is_set() or sip.isdeleted(status):
+                    return
+                status.setText(msg)
 
             def on_success():
+                self._active_workers.discard(worker)
+                if cancel_event.is_set():
+                    return
                 acc = worker.account_data
                 accs = self.config.get("accounts", {})
                 accs[acc["id"]] = acc
                 self.config.set("accounts", accs)
                 self.config.set("active_account", acc["id"])
                 self.refresh_accounts()
-                dialog.accept()
+                if not sip.isdeleted(dialog):
+                    dialog.accept()
                 self.show_alert("Welcome", f"Logged in successfully as {acc['name']}!")
 
             def on_failure(err_msg):
-                dialog.reject()
+                self._active_workers.discard(worker)
+                if cancel_event.is_set():
+                    return
+                if not sip.isdeleted(dialog):
+                    dialog.reject()
                 self.show_alert("Sign-In Failed", str(err_msg), is_error=True)
 
-            worker.signals.progress.connect(lambda msg, cur, tot: status.setText(msg))
+            worker.signals.progress.connect(on_progress_auth)
             worker.signals.finished.connect(on_success)
             worker.signals.error.connect(on_failure)
 
             self.threadpool.start(worker)
             dialog.exec()
+            cancel_event.set()
 
         except Exception as e:
             self.show_alert("Error", f"Failed to start device sign-in: {e}", is_error=True)
@@ -13100,6 +13483,7 @@ class MainWindow(QMainWindow):
             custom_res=custom_res,
             parent_win=self
         )
+        self._active_launch_worker = worker
         worker.signals.progress.connect(self.on_progress)
         worker.signals.log.connect(self.append_log_line)
         worker.signals.account_updated.connect(self._save_refreshed_account)
@@ -13140,6 +13524,7 @@ class MainWindow(QMainWindow):
             custom_res={},
             parent_win=self
         )
+        self._active_launch_worker = worker
         worker.signals.progress.connect(self.on_progress)
         worker.signals.log.connect(self.append_log_line)
         worker.signals.account_updated.connect(self._save_refreshed_account)

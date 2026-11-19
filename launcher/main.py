@@ -82,12 +82,24 @@ def main():
     server.newConnection.connect(on_new_connection)
     server.listen(key)
 
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    png_path = os.path.join(base_dir, "assets", "logo.png")
-    ico_path = os.path.join(base_dir, "assets", "logo.ico")
-
-    target_icon = png_path if os.path.exists(png_path) else ico_path
-    if os.path.exists(target_icon):
+    candidate_roots = [
+        getattr(sys, "_MEIPASS", None),
+        os.path.dirname(os.path.realpath(sys.executable)),
+        os.path.dirname(os.path.realpath(sys.argv[0])),
+        os.path.dirname(os.path.abspath(__file__)),
+    ]
+    target_icon = ""
+    for root in candidate_roots:
+        if not root:
+            continue
+        for fname in ("logo.png", "logo.ico"):
+            p = os.path.join(root, "assets", fname)
+            if os.path.isfile(p):
+                target_icon = p
+                break
+        if target_icon:
+            break
+    if target_icon:
         app.setWindowIcon(QIcon(target_icon))
 
     config = ConfigManager()

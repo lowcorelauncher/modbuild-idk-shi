@@ -74,13 +74,20 @@ BUNDLED_MODS = [
 
 
 def _bundled_base_dirs():
-    """Candidate root folders containing bundled/ in PyInstaller, Nuitka, or source runs."""
+    """Candidate root folders containing bundled/ in PyInstaller, Nuitka, Linux symlink, or source runs."""
     here = os.path.dirname(os.path.abspath(__file__))
-    return [
-        getattr(sys, "_MEIPASS", None),                 # PyInstaller
-        os.path.dirname(os.path.abspath(sys.argv[0])),  # Nuitka standalone / next to the .exe
-        os.path.dirname(here),                          # running from source (project root)
+    raw = [
+        getattr(sys, "_MEIPASS", None),                      # PyInstaller
+        os.path.dirname(os.path.realpath(sys.executable)),   # Nuitka standalone / Linux symlink real target
+        os.path.dirname(os.path.realpath(sys.argv[0])),      # Symlink-resolved launch path
+        os.path.dirname(os.path.abspath(sys.argv[0])),       # Next to launcher entry
+        os.path.dirname(here),                               # Running from source (project root)
     ]
+    out = []
+    for d in raw:
+        if d and d not in out:
+            out.append(d)
+    return out
 
 
 def _find_bundled(rel_path: str):
@@ -280,6 +287,8 @@ def ping_minecraft_server(address: str, timeout: float = 3.0) -> dict:
         if pkt_id != 0:
             return {"online": False, "error": f"unexpected packet id {pkt_id}"}
         str_len = _read_varint(sock)
+        if str_len <= 0 or str_len > 1_048_576:
+            return {"online": False, "error": "invalid status payload size"}
         chunks = bytearray()
         while len(chunks) < str_len:
             part = sock.recv(min(4096, str_len - len(chunks)))

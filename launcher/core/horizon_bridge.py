@@ -123,6 +123,12 @@ def _pump(proc: subprocess.Popen, lines: List[str], log_cb: Optional[Callable[[s
                     log_cb(line)
         except Exception:
             pass
+        finally:
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:
+                pass
     t = threading.Thread(target=reader, daemon=True)
     t.start()
     return t
@@ -199,7 +205,9 @@ class HorizonSession:
 
     @property
     def pid(self) -> int:
-        return self.client.pid if self.client is not None else self.launcher_proc.pid
+        if self.client is not None:
+            return self.client.pid
+        return self.launcher_proc.pid if self.launcher_proc is not None else 0
 
     def poll(self):
         try:
@@ -207,7 +215,7 @@ class HorizonSession:
                 return None if self.client.is_running() and self.client.status() != psutil.STATUS_ZOMBIE else 0
         except psutil.NoSuchProcess:
             return 0
-        return self.launcher_proc.poll()
+        return self.launcher_proc.poll() if self.launcher_proc is not None else 0
 
     def wait(self) -> int:
         if self.client is not None:
@@ -215,8 +223,10 @@ class HorizonSession:
                 code = self.client.wait()
             except psutil.NoSuchProcess:
                 code = None
-        else:
+        elif self.launcher_proc is not None:
             code = self.launcher_proc.wait()
+        else:
+            code = 0
         return code if isinstance(code, int) else 0
 
 

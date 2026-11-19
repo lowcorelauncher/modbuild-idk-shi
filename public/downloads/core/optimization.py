@@ -143,9 +143,11 @@ class OptimizationEngine:
         active_cores = OptimizationEngine.resolve_core_count(multicore_enabled, cpu_cores)
         threads = OptimizationEngine.resolve_thread_count(multicore_enabled, cpu_threads, cpu_cores)
         conc_threads = max(1, threads // 2)
-        jit_threads = max(2, min(8, active_cores)) if multicore_enabled else 1
+        # HotSpot TieredCompilation requires CICompilerCount >= 2 (1 causes immediate JVM startup failure)
+        jit_threads = max(2, min(8, active_cores)) if multicore_enabled else 2
         forkjoin_parallelism = max(1, active_cores - 1) if multicore_enabled else 1
 
+        ram_mb = max(1024, int(ram_mb or 2048))
         total_mb, _ = OptimizationEngine._memory_info()
         if total_mb:
             # Never hand the game more than 75% of the machine's RAM.

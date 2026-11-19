@@ -3,11 +3,13 @@ import json
 import hashlib
 import requests
 
+from core.version import APP_VERSION
+
 MODRINTH_API = "https://api.modrinth.com/v2"
-USER_AGENT = "LowCoreLauncher/1.0 (Minecraft Client Manager; support@lowcore.client)"
+USER_AGENT = f"LowCoreClient/{APP_VERSION} (Minecraft Client Manager; support@lowcore.client)"
 
 # "Loaders" Modrinth uses for resource packs / shader packs / datapacks (they are not mod loaders).
-PACK_LOADERS = {"minecraft", "iris", "optifine", "canvas", "vanilla", "datapack"}
+PACK_LOADERS = {"minecraft", "iris", "oculus", "optifine", "canvas", "vanilla", "datapack"}
 _TYPE_RANK = {"release": 0, "beta": 1, "alpha": 2}
 
 
@@ -102,15 +104,15 @@ class ModrinthService:
     @staticmethod
     def _download_file(url: str, out_path: str, sha1: str = ""):
         tmp_path = out_path + ".part"
-        resp = requests.get(url, headers=ModrinthService._headers(), stream=True, timeout=25)
-        resp.raise_for_status()
         digest = hashlib.sha1()
         try:
-            with open(tmp_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=16384):
-                    if chunk:
-                        f.write(chunk)
-                        digest.update(chunk)
+            with requests.get(url, headers=ModrinthService._headers(), stream=True, timeout=25) as resp:
+                resp.raise_for_status()
+                with open(tmp_path, "wb") as f:
+                    for chunk in resp.iter_content(chunk_size=16384):
+                        if chunk:
+                            f.write(chunk)
+                            digest.update(chunk)
             if sha1 and digest.hexdigest().lower() != sha1.lower():
                 raise RuntimeError(f"Checksum mismatch for {os.path.basename(out_path)}")
             os.replace(tmp_path, out_path)
