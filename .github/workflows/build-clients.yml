@@ -192,6 +192,8 @@ jobs:
             --standalone \
             --assume-yes-for-downloads \
             --enable-plugin=pyqt6 \
+            --include-package=core \
+            --include-package=ui \
             --output-filename=LowCoreClient \
             --output-dir=nuitka_linux_dist \
             $EXTRA_ARGS \
@@ -344,6 +346,8 @@ jobs:
             "--standalone",
             "--assume-yes-for-downloads",
             "--enable-plugin=pyqt6",
+            "--include-package=core",
+            "--include-package=ui",
             "--windows-console-mode=disable",
             "--output-filename=main.exe",
             "--output-dir=nuitka_dist",
