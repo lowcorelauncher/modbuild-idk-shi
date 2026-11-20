@@ -672,7 +672,21 @@ def apply_full_optimization(
     session = requests.Session()
     session.headers.update(headers)
 
+    legacy_gpu = ""
+    try:
+        from core.optimization import OptimizationEngine
+        legacy_gpu = OptimizationEngine.detect_legacy_gpu()
+    except Exception:
+        legacy_gpu = ""
+
+    legacy_skip_slugs = {"immediatelyfast", "rrls", "moreculling", "enhanced-block-entities", "c2me-fabric"}
     catalog = [m for m in FULL_OPTIMIZATION_CATALOG if loader_key in m.get("loaders", [])]
+    if legacy_gpu:
+        emit_log(
+            f"[GPU] Legacy GPU detected ({legacy_gpu}) — skipping OpenGL 4.4+/heavy-thread mods "
+            f"(ImmediatelyFast, RRLS, MoreCulling, EBE, C2ME) for crash-free stability."
+        )
+        catalog = [m for m in catalog if m.get("slug") not in legacy_skip_slugs]
     total_steps = max(1, len(catalog))
 
     already_present: List[dict] = []
@@ -916,3 +930,57 @@ def apply_full_optimization(
         "loader": norm_loader,
         "mc_version": mc_version,
     }
+
+
+def sanitize_legacy_gpu_mods(instance_dir: str, log_cb: Optional[Callable[[str], None]] = None) -> List[str]:
+    """
+    On legacy Intel HD 2000–4600 / Microsoft Basic Display Adapter GPUs (e.g. ThinkPad T430),
+    disable LowCore-installed ImmediatelyFast / RRLS / C2ME jars that crash ig7icd64.dll on launch.
+    Only touches jars recorded in .lowcore_content_manifest.json so user-added mods are respected.
+    """
+    disabled: List[str] = []
+    try:
+        from core.optimization import OptimizationEngine
+        legacy_gpu = OptimizationEngine.detect_legacy_gpu()
+    except Exception:
+        legacy_gpu = ""
+    if not legacy_gpu:
+        return disabled
+
+    mods_dir = os.path.join(instance_dir, "mods")
+    manifest_path = os.path.join(instance_dir, ".lowcore_content_manifest.json")
+    if not (os.path.isdir(mods_dir) and os.path.isfile(manifest_path)):
+        return disabled
+
+    risky_slugs = {"immediatelyfast", "rrls", "remove-reloading-screen", "c2me-fabric", "c2me"}
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            mdata = json.load(f) or {}
+        mods_bucket = mdata.get("mods") or {}
+        for meta in mods_bucket.values():
+            if not isinstance(meta, dict):
+                continue
+            slug = str(meta.get("slug") or "").strip().lower()
+            if slug not in risky_slugs:
+                continue
+            for rf in meta.get("files") or []:
+                fname = os.path.basename(str(rf))
+                if not fname.lower().endswith(".jar"):
+                    continue
+                src = os.path.join(mods_dir, fname)
+                dst = src + ".disabled"
+                if os.path.isfile(src) and not os.path.exists(dst):
+                    try:
+                        os.replace(src, dst)
+                        disabled.append(fname)
+                    except OSError:
+                        pass
+        if disabled and log_cb:
+            log_cb(
+                f"[GPU] Legacy GPU ({legacy_gpu}): disabled incompatible auto-opt mod(s) "
+                f"{', '.join(disabled)} to prevent OpenGL driver crashes."
+            )
+    except Exception:
+        pass
+    return disabled
+

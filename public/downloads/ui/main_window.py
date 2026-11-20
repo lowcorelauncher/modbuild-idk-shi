@@ -44,8 +44,28 @@ from core.i18n import I18n, LANGUAGE_META
 
 
 TOS_VERSION = "1.2"
-WHATS_NEW_KEY = "update_changelog_shown_v1_3"
+WHATS_NEW_KEY = "update_changelog_shown_v1_3_1"
 SUPPORTED_MC_VERSIONS = ("1.21.1", "1.21.4", "1.21.5", "1.21.8", "1.21.11", "26.1.2", "26.2", "26.3")
+
+IN_APP_CHANGELOG_SECTIONS = (
+    (
+        "NEW IN v1.3.1",
+        (
+            "Discord Rich Presence Skin Face & Branding: Shows your live Minecraft player head next to the LowCore icon and displays LowCore Client (or LowCore Client PRO).",
+            "Discord Privacy Controls (Settings -> General): Turn Discord Rich Presence completely off (clears immediately) or individually toggle Skin Icon, Username, MC Version & Loader, Instance/Menu Activity, and Playtime Timer.",
+            "In-App Changelog: Added a dedicated Changelog section right inside the Updates tab.",
+        ),
+    ),
+    (
+        "CRASH & STABILITY FIXES",
+        (
+            "Fixed Windows Event ID 1005 Crash (Older PCs / ThinkPad T430): Removed aggressive EmptyWorkingSet memory-page eviction that caused Windows to close LowCore during downloads.",
+            "Fixed Java Runtime Download Freezes: Throttled OpenJDK download progress callbacks with live MB readouts so downloading Java 21 never locks up the UI.",
+            "Legacy Intel HD GPU & Low-RAM Protection: Automatically skips/disables driver-crashing mods (ImmediatelyFast, RRLS, MoreCulling, EBE, C2ME) on Intel HD 2000–4600 GPUs and scales initial -Xms & G1HeapRegionSize safely for 4–8 GB laptops.",
+            "Windows Stability & Diagnostics: Fixed 64-bit Windows process handle types in CPU affinity & Spotify detection, fixed Discord RPC exit pipe teardown, added built-in English fallbacks for new labels, and added automatic crash logging (~/.lowcorelauncher/launcher_crash.log).",
+        ),
+    ),
+)
 
 LOWCORE_JAR_DISCLAIMER_TEXT = (
     "IMPORTANT DISCLAIMER FOR LOWCORE.JAR USERS\n"
@@ -164,25 +184,6 @@ def _get_win_mem_api():
         kernel32.GetProcessHeap.restype = wintypes.HANDLE
         kernel32.HeapCompact.argtypes = [wintypes.HANDLE, wintypes.DWORD]
         kernel32.HeapCompact.restype = ctypes.c_size_t
-        kernel32.GetCurrentProcess.argtypes = []
-        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-        kernel32.SetProcessWorkingSetSizeEx.argtypes = [
-            wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t, wintypes.DWORD
-        ]
-        kernel32.SetProcessWorkingSetSizeEx.restype = wintypes.BOOL
-        k32_empty = getattr(kernel32, "K32EmptyWorkingSet", None)
-        if k32_empty is not None:
-            k32_empty.argtypes = [wintypes.HANDLE]
-            k32_empty.restype = wintypes.BOOL
-        psapi_empty = None
-        try:
-            psapi = ctypes.WinDLL("psapi", use_last_error=False)
-            psapi_empty = getattr(psapi, "EmptyWorkingSet", None)
-            if psapi_empty is not None:
-                psapi_empty.argtypes = [wintypes.HANDLE]
-                psapi_empty.restype = wintypes.BOOL
-        except Exception:
-            pass
         ucrt_heapmin = None
         try:
             ucrt = ctypes.CDLL("ucrtbase")
@@ -192,14 +193,14 @@ def _get_win_mem_api():
                 ucrt_heapmin.restype = ctypes.c_int
         except Exception:
             pass
-        _WIN_MEM_PROTOS = (kernel32, k32_empty, psapi_empty, ucrt_heapmin)
+        _WIN_MEM_PROTOS = (kernel32, ucrt_heapmin)
     except Exception:
         _WIN_MEM_PROTOS = ()
     return _WIN_MEM_PROTOS
 
 
 def _trim_process_memory(clear_pixmap_cache: bool = True):
-    """Releases dead Python objects, Qt pixmap caches, and cold OS working-set pages."""
+    """Releases dead Python objects, Qt pixmap caches, and unused C heap pages safely without evicting live code pages to disk."""
     try:
         if clear_pixmap_cache:
             QPixmapCache.clear()
@@ -211,7 +212,7 @@ def _trim_process_memory(clear_pixmap_cache: bool = True):
         if sys.platform == "win32":
             api = _get_win_mem_api()
             if api:
-                kernel32, k32_empty, psapi_empty, ucrt_heapmin = api
+                kernel32, ucrt_heapmin = api
                 try:
                     heap = kernel32.GetProcessHeap()
                     if heap:
@@ -223,16 +224,6 @@ def _trim_process_memory(clear_pixmap_cache: bool = True):
                         ucrt_heapmin()
                     except Exception:
                         pass
-                try:
-                    proc = kernel32.GetCurrentProcess()
-                    kernel32.SetProcessWorkingSetSizeEx(proc, ctypes.c_size_t(-1), ctypes.c_size_t(-1), 0)
-                    ok = False
-                    if k32_empty is not None:
-                        ok = bool(k32_empty(proc))
-                    if not ok and psapi_empty is not None:
-                        psapi_empty(proc)
-                except Exception:
-                    pass
         elif sys.platform.startswith("linux"):
             try:
                 ctypes.CDLL("libc.so.6").malloc_trim(0)
@@ -3412,6 +3403,11 @@ class LaunchWorker(QRunnable):
                                 json.dump({"mc_version": target_version, "loader": self.loader, "ts": int(time.time())}, mf, indent=2)
                         except Exception:
                             pass
+                    try:
+                        from core.full_optimizer import sanitize_legacy_gpu_mods
+                        sanitize_legacy_gpu_mods(self.instance_dir, log_cb=lambda line: self.signals.log.emit(line))
+                    except Exception:
+                        pass
             except Exception as opt_err:
                 self.signals.log.emit(f"[OPT] Auto-optimize skipped ({opt_err}); continuing launch.")
 
@@ -7575,18 +7571,18 @@ class WhatsNewDialog(FramelessDialog):
         n_hdr.setObjectName("SectionLabel")
         nl.addWidget(n_hdr)
 
-        highlights = [
-            "Automatic Full Optimization: New, imported, and launched instances now automatically install all compatible FPS mods (+ dependencies) without duplicate mods or prompts.",
-            "Clean Branding & Large Taskbar Logo: Removed Beta tags/titles and upgraded the taskbar & header icons to full-bleed high-resolution logo.png.",
-            "Latest lowcore.jar (2.0.0) & Instance Persistence: Prioritizes modern lowcore-mc<ver>-2.0.0+mc<ver>.jar builds (1.21.1–26.3) and remembers your selected instance cleanly across restarts.",
-            "Content Browser, Sliding Settings & Smooth RGB: Added Open on Modrinth ↗ buttons, animated LowCoreLoadingBar progress bars everywhere, gliding Settings tabs, and single-pass idle-throttled RGB themes.",
-            "In-Place Updates & Pro Suite: Persistent top Update Banner with 'Do not ask me again', simplified Premium benefits summary, Hardware Auto-Tuner, Pro Kits, Quick-Launch, and Spotify Discord RPC.",
-        ]
-        for h in highlights:
-            item = QLabel(f"•  {h}")
-            item.setWordWrap(True)
-            item.setStyleSheet(f"color: {t['text_sub']}; font-size: 12px; border: none; background: transparent;")
-            nl.addWidget(item)
+        for sec_idx, (sec_title, sec_items) in enumerate(IN_APP_CHANGELOG_SECTIONS):
+            sec_lbl = QLabel(sec_title)
+            sec_lbl.setStyleSheet(
+                f"color: {t['accent']}; font-size: 11px; font-weight: 800; letter-spacing: 0.8px; "
+                f"margin-top: {0 if sec_idx == 0 else 6}px; border: none; background: transparent;"
+            )
+            nl.addWidget(sec_lbl)
+            for h in sec_items:
+                item = QLabel(f"•  {h}")
+                item.setWordWrap(True)
+                item.setStyleSheet(f"color: {t['text_sub']}; font-size: 12px; border: none; background: transparent;")
+                nl.addWidget(item)
         bl.addWidget(notes_card)
 
         scroll.setWidget(body)
@@ -11461,6 +11457,31 @@ class MainWindow(QMainWindow):
         hl_row.addStretch(1)
         vc_l.addLayout(hl_row)
         layout.addWidget(vers_card)
+
+        # ---- Card 2.5: Full In-App Changelog ----
+        cl_card = QFrame()
+        cl_card.setObjectName("Card")
+        cl_l = QVBoxLayout(cl_card)
+        cl_l.setContentsMargins(18, 16, 18, 16)
+        cl_l.setSpacing(8)
+
+        self.lbl_tab_changelog_hdr = QLabel(f"CHANGELOG — LOWCORE CLIENT v{APP_VERSION}")
+        self.lbl_tab_changelog_hdr.setObjectName("SectionLabel")
+        cl_l.addWidget(self.lbl_tab_changelog_hdr)
+
+        for sec_idx, (sec_title, sec_items) in enumerate(IN_APP_CHANGELOG_SECTIONS):
+            sub_hdr = QLabel(sec_title)
+            sub_hdr.setObjectName("SectionLabel")
+            if sec_idx > 0:
+                sub_hdr.setContentsMargins(0, 6, 0, 0)
+            cl_l.addWidget(sub_hdr)
+            for entry in sec_items:
+                row_lbl = QLabel(f"•  {entry}")
+                row_lbl.setObjectName("MutedLabel")
+                row_lbl.setWordWrap(True)
+                row_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                cl_l.addWidget(row_lbl)
+        layout.addWidget(cl_card)
 
         # ---- Card 3: lowcore.jar Disclaimer ----
         disc_card = QFrame()

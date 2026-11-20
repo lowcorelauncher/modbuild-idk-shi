@@ -2,11 +2,43 @@ import sys
 import os
 import platform
 import getpass
+import faulthandler
+import traceback
+from datetime import datetime
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QIcon
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from core.config import ConfigManager
 from ui.main_window import MainWindow
+
+_CRASH_LOG_FH = None
+
+
+def _install_crash_handlers():
+    """Record native segfaults and uncaught Python exceptions to ~/.lowcorelauncher/launcher_crash.log."""
+    global _CRASH_LOG_FH
+    try:
+        log_dir = os.path.join(os.path.expanduser("~"), ".lowcorelauncher")
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, "launcher_crash.log")
+        _CRASH_LOG_FH = open(log_path, "a", encoding="utf-8", errors="replace")
+        faulthandler.enable(file=_CRASH_LOG_FH, all_threads=True)
+
+        prev_hook = sys.excepthook
+
+        def _hook(exc_type, exc_val, exc_tb):
+            try:
+                _CRASH_LOG_FH.write(f"\n=== Uncaught Exception ({datetime.now().isoformat()}) ===\n")
+                traceback.print_exception(exc_type, exc_val, exc_tb, file=_CRASH_LOG_FH)
+                _CRASH_LOG_FH.flush()
+            except Exception:
+                pass
+            if prev_hook:
+                prev_hook(exc_type, exc_val, exc_tb)
+
+        sys.excepthook = _hook
+    except Exception:
+        pass
 
 
 def instance_key() -> str:
@@ -43,6 +75,7 @@ def notify_running_instance(key: str) -> bool:
 
 
 def main():
+    _install_crash_handlers()
     # Keep the official App ID so Windows binds the taskbar icon cleanly
     if platform.system() == "Windows":
         try:

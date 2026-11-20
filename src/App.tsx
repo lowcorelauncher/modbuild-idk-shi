@@ -30,7 +30,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'ui/main_window.py',
     filename: 'main_window.py',
     downloadUrl: '/downloads/ui/main_window.py',
-    bytes: 574717,
+    bytes: 575723,
     summary:
       'LowCore Client v1.3 UI: Automatic Full Optimization, one-time v1.3 Update Changelog, clean branding & full-bleed logo, reworked 2-card Content Browser with Modrinth ↗ buttons, hover tooltips & clickable Read more dialog, LowCoreLoadingBar everywhere, sliding Settings tabs, idle-throttled RGB, granular Discord Rich Presence & Privacy toggles in Settings -> General, in-app Windows installer_exec update flow, plus whole-launcher audit fixes.',
   },
@@ -39,7 +39,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/updater.py',
     filename: 'updater.py',
     downloadUrl: '/downloads/core/updater.py',
-    bytes: 33554,
+    bytes: 33556,
     summary:
       'Nuitka-aware & OS-aware streaming in-place updater: supports in-app Windows Setup.exe download & UAC-safe launch (installer_exec), Windows robocopy patch-zip swaps, Linux staged post-exit swaps with symlink realpath resolution & +x preservation, live MB streaming progress (300s read timeout), clean Markdown release notes, and automatic browser fallback.',
   },
@@ -57,7 +57,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/optimization.py',
     filename: 'optimization.py',
     downloadUrl: '/downloads/core/optimization.py',
-    bytes: 10017,
+    bytes: 13833,
     summary:
       'True Multicore CPU engine setting -XX:ActiveProcessorCount, physical/logical core detection, G1GC/ZGC/JIT thread scaling (with HotSpot-safe CICompilerCount >= 2 when Multicore is OFF and 1024 MB RAM floor), Hardware Auto-Tuner profile recommendation, and OS process CPU core affinity + priority.',
   },
@@ -66,7 +66,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/game_launcher.py',
     filename: 'game_launcher.py',
     downloadUrl: '/downloads/core/game_launcher.py',
-    bytes: 17289,
+    bytes: 17478,
     summary:
       'PyInstaller/Nuitka/Linux-symlink-safe launcher execution, OS CPU core affinity injection on the launched JVM PID, single-JAR HMAC launch handshake signing ts:nonce:tier:username, --quickPlayMultiplayer Direct Server Quick-Launch + bounded Java Server List Ping helper, modern lowcore-mc<ver>-2.0.0+mc<ver>.jar priority, and bundled/ mod injection for all 8 Fabric MC targets (1.21.1–26.3).',
   },
@@ -75,7 +75,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/i18n.py',
     filename: 'i18n.py',
     downloadUrl: '/downloads/core/i18n.py',
-    bytes: 174659,
+    bytes: 174739,
     summary:
       '10-language localization (English, Spanish, Russian, Lithuanian, German, French, Portuguese, Polish, Ukrainian, Arabic) with 237 verified keys per language covering Discord Rich Presence & Privacy controls, Content Browser Read more & hover descriptions, LowCore v1.3 Update Changelog titles, Modrinth website links, compact Premium features summary, Client Launch Optimization Profiles, Auto RAM, Pro Hardware Auto-Tuner & Multicore, Direct Server Quick-Launch, Pro Modpack Kits, Spotify + Custom Discord RPC, persistent update bar & "Do not ask me again" prompt, Donations, and every tab, card, and dialog.',
   },
@@ -84,9 +84,9 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/version.py',
     filename: 'version.py',
     downloadUrl: '/downloads/core/version.py',
-    bytes: 517,
+    bytes: 519,
     summary:
-      'Centralized LowCore Client version constants (APP_VERSION = "1.3") and UPDATE_MANIFEST_URL pointing to lowcorelauncher/LowCore-Launcher-WEBSITE-/releases/latest.',
+      'Centralized LowCore Client version constants (APP_VERSION = "1.3.1") and UPDATE_MANIFEST_URL pointing to lowcorelauncher/LowCore-Launcher-WEBSITE-/releases/latest.',
   },
   {
     id: 'avatar_service',
@@ -129,7 +129,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/spotify_presence.py',
     filename: 'spotify_presence.py',
     downloadUrl: '/downloads/core/spotify_presence.py',
-    bytes: 8382,
+    bytes: 9494,
     summary:
       'Zero-dependency Spotify Now Playing detector for Windows (Win32 Spotify.exe + Chrome/Edge/Firefox/Brave Spotify Web Player tabs) and Linux (MPRIS via playerctl/gdbus) — no Spotify API credentials required.',
   },
@@ -138,7 +138,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/full_optimizer.py',
     filename: 'full_optimizer.py',
     downloadUrl: '/downloads/core/full_optimizer.py',
-    bytes: 35877,
+    bytes: 38697,
     summary:
       'Fully Optimized Mod Suite engine: atomically upgrades Vanilla instances to Fabric in instance.json, isolates mod cache by loader and exact filename (fixing sodium vs sodium-extra collisions), resolves Modrinth version_id required dependencies, and installs 30+ compatible FPS mods with zero duplicates.',
   },
@@ -174,7 +174,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'main.py',
     filename: 'main.py',
     downloadUrl: '/downloads/main.py',
-    bytes: 3615,
+    bytes: 4763,
     summary:
       'Launcher entry point with Nuitka/PyInstaller/Linux-symlink-aware assets/logo.png lookup for crisp window and taskbar icons.',
   },
@@ -210,7 +210,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/java_manager.py',
     filename: 'java_manager.py',
     downloadUrl: '/downloads/core/java_manager.py',
-    bytes: 7152,
+    bytes: 7911,
     summary:
       'Adoptium JDK manager with pre-release MC version parsing (26.1.2-rc1 -> Java 25), no permanent offline None caching, Linux +x enforcement, and guaranteed temp archive cleanup.',
   },

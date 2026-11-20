@@ -127,18 +127,29 @@ class JavaManager:
         archive_path = os.path.join(base_dir, "java", f"temp_jdk_{required_major}.zip" if os_name == "windows" else f"temp_jdk_{required_major}.tar.gz")
 
         try:
-            with requests.get(api_url, stream=True, timeout=30) as res:
+            import time
+            with requests.get(api_url, stream=True, timeout=(15, 180)) as res:
                 res.raise_for_status()
-                total_size = int(res.headers.get("content-length", 0))
+                total_size = int(res.headers.get("content-length", 0) or 0)
                 downloaded = 0
+                last_emit = 0.0
 
                 with open(archive_path, "wb") as f:
-                    for chunk in res.iter_content(chunk_size=65536):
+                    for chunk in res.iter_content(chunk_size=131072):
                         if chunk:
                             f.write(chunk)
                             downloaded += len(chunk)
-                            if status_cb and total_size > 0:
-                                status_cb(f"Downloading Java {required_major}...", downloaded, total_size)
+                            if status_cb:
+                                now = time.monotonic()
+                                if (now - last_emit) >= 0.15 or (total_size > 0 and downloaded >= total_size):
+                                    last_emit = now
+                                    dl_mb = downloaded / (1024 * 1024)
+                                    if total_size > 0:
+                                        tot_mb = total_size / (1024 * 1024)
+                                        pct = min(1000, int((downloaded * 1000) / total_size))
+                                        status_cb(f"Downloading Java {required_major} ({dl_mb:.1f} / {tot_mb:.1f} MB)...", pct, 1000)
+                                    else:
+                                        status_cb(f"Downloading Java {required_major} ({dl_mb:.1f} MB)...", 0, 0)
 
             if status_cb:
                 status_cb(f"Extracting Java {required_major} runtime...", 0, 0)

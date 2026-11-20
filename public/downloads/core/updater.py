@@ -25,7 +25,7 @@ import requests
 try:
     from core.version import APP_VERSION as _APP_VERSION
 except Exception:
-    _APP_VERSION = "1.3"
+    _APP_VERSION = "1.3.1"
 
 USER_AGENT = f"LowCoreClient-Updater/{_APP_VERSION}"
 

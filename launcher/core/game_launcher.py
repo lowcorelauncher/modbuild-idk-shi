@@ -446,10 +446,17 @@ class GameLauncher:
             pass
 
         def stream_logs():
-            for line in iter(process.stdout.readline, ''):
-                if self.log_callback:
-                    self.log_callback(line.rstrip())
-            process.stdout.close()
+            try:
+                for line in iter(process.stdout.readline, ''):
+                    if self.log_callback:
+                        self.log_callback(line.rstrip())
+            except Exception:
+                pass
+            finally:
+                try:
+                    process.stdout.close()
+                except Exception:
+                    pass
 
         t = threading.Thread(target=stream_logs, daemon=True)
         t.start()

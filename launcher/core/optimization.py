@@ -133,6 +133,61 @@ class OptimizationEngine:
         }
 
     @staticmethod
+    def detect_legacy_gpu() -> str:
+        """
+        Detect legacy Intel HD 2000/2500/3000/4000 (Sandy/Ivy Bridge, OpenGL <= 4.0)
+        or Microsoft Basic Display Adapter GPUs that crash with aggressive OpenGL 4.4+
+        mods like ImmediatelyFast / RRLS on older laptops (e.g. ThinkPad T430).
+        Returns the matched GPU description string, or "" if modern / unknown.
+        """
+        if sys.platform == "win32":
+            try:
+                import winreg
+                base_key = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+                descs = []
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_key) as root:
+                    for i in range(16):
+                        try:
+                            subname = winreg.EnumKey(root, i)
+                        except OSError:
+                            break
+                        if not subname.isdigit():
+                            continue
+                        try:
+                            with winreg.OpenKey(root, subname) as sk:
+                                desc, _ = winreg.QueryValueEx(sk, "DriverDesc")
+                                if desc:
+                                    descs.append(str(desc).strip())
+                        except OSError:
+                            continue
+                # If a discrete/modern GPU is also present (e.g. NVIDIA/AMD/Intel Arc/UHD/Iris), don't flag legacy
+                modern_markers = ("nvidia", "geforce", "rtx", "gtx", "quadro", "radeon", "amd ", "rx ", "intel(r) arc", "iris", "uhd")
+                for d in descs:
+                    dl = d.lower()
+                    if any(m in dl for m in modern_markers):
+                        return ""
+                legacy_markers = (
+                    "hd graphics 4000",
+                    "hd graphics 3000",
+                    "hd graphics 2500",
+                    "hd graphics 2000",
+                    "hd graphics 4400",
+                    "hd graphics 4600",
+                    "graphics media accelerator",
+                    "gma ",
+                    "microsoft basic display",
+                )
+                for d in descs:
+                    dl = d.lower()
+                    if any(m in dl for m in legacy_markers):
+                        return d
+                    if dl in ("intel(r) hd graphics", "intel hd graphics"):
+                        return d
+            except Exception:
+                pass
+        return ""
+
+    @staticmethod
     def build_high_tier_jvm_args(
         ram_mb: int,
         multicore_enabled: bool = True,
@@ -148,13 +203,28 @@ class OptimizationEngine:
         forkjoin_parallelism = max(1, active_cores - 1) if multicore_enabled else 1
 
         ram_mb = max(1024, int(ram_mb or 2048))
-        total_mb, _ = OptimizationEngine._memory_info()
+        total_mb, avail_mb = OptimizationEngine._memory_info()
         if total_mb:
             # Never hand the game more than 75% of the machine's RAM.
             ram_mb = max(1024, min(ram_mb, int(total_mb * 0.75)))
 
+        # Use a modest initial heap (-Xms) so 4–8 GB laptops don't fail VirtualAlloc on startup
+        init_ram_mb = min(ram_mb, 1024 if ram_mb >= 4096 else 512)
+        if avail_mb and avail_mb < init_ram_mb + 256:
+            init_ram_mb = max(256, min(init_ram_mb, max(256, int(avail_mb * 0.5))))
+
+        # Scale G1 heap region size to heap size (32M on 1–2 GB heaps wastes memory and causes OOM)
+        if ram_mb <= 2048:
+            g1_region = "4M"
+        elif ram_mb <= 4096:
+            g1_region = "8M"
+        elif ram_mb <= 8192:
+            g1_region = "16M"
+        else:
+            g1_region = "32M"
+
         args = [
-            f"-Xms{ram_mb}M",
+            f"-Xms{init_ram_mb}M",
             f"-Xmx{ram_mb}M",
             "-XX:+UnlockExperimentalVMOptions",
             f"-XX:ActiveProcessorCount={active_cores}",
@@ -163,7 +233,7 @@ class OptimizationEngine:
             f"-XX:ConcGCThreads={conc_threads}",
             f"-XX:CICompilerCount={jit_threads}",
             "-XX:G1ReservePercent=15",
-            "-XX:G1HeapRegionSize=32M",
+            f"-XX:G1HeapRegionSize={g1_region}",
             "-XX:InitiatingHeapOccupancyPercent=45",
             "-XX:G1MixedGCLiveThresholdPercent=85",
         ]
@@ -217,11 +287,21 @@ class OptimizationEngine:
 
         if sys.platform == "win32":
             try:
+                from ctypes import wintypes
                 PROCESS_SET_INFORMATION = 0x0200
                 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
                 ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
                 NORMAL_PRIORITY_CLASS = 0x00000020
-                k32 = ctypes.windll.kernel32
+                k32 = ctypes.WinDLL("kernel32", use_last_error=False)
+                k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+                k32.OpenProcess.restype = wintypes.HANDLE
+                k32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
+                k32.SetProcessAffinityMask.restype = wintypes.BOOL
+                k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+                k32.SetPriorityClass.restype = wintypes.BOOL
+                k32.CloseHandle.argtypes = [wintypes.HANDLE]
+                k32.CloseHandle.restype = wintypes.BOOL
+
                 handle = k32.OpenProcess(
                     PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION,
                     False,
