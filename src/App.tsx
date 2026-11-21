@@ -30,18 +30,18 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'ui/main_window.py',
     filename: 'main_window.py',
     downloadUrl: '/downloads/ui/main_window.py',
-    bytes: 575723,
+    bytes: 577368,
     summary:
-      'LowCore Client v1.3 UI: Automatic Full Optimization, one-time v1.3 Update Changelog, clean branding & full-bleed logo, reworked 2-card Content Browser with Modrinth ↗ buttons, hover tooltips & clickable Read more dialog, LowCoreLoadingBar everywhere, sliding Settings tabs, idle-throttled RGB, granular Discord Rich Presence & Privacy toggles in Settings -> General, in-app Windows installer_exec update flow, plus whole-launcher audit fixes.',
+      'LowCore Client v1.3.1 UI: Automatic Full Optimization, one-time v1.3.1 Update Changelog & Updates-tab changelog card, clean branding & full-bleed logo, reworked 2-card Content Browser with Modrinth ↗ buttons, LowCoreLoadingBar everywhere, granular Discord Rich Presence & Privacy toggles, ThinkPad T430 Event 1005 crash fix, in-app Windows installer_exec update flow, and clean Installer Required fallback.',
   },
   {
     id: 'updater',
     path: 'core/updater.py',
     filename: 'updater.py',
     downloadUrl: '/downloads/core/updater.py',
-    bytes: 33556,
+    bytes: 42490,
     summary:
-      'Nuitka-aware & OS-aware streaming in-place updater: supports in-app Windows Setup.exe download & UAC-safe launch (installer_exec), Windows robocopy patch-zip swaps, Linux staged post-exit swaps with symlink realpath resolution & +x preservation, live MB streaming progress (300s read timeout), clean Markdown release notes, and automatic browser fallback.',
+      'Fully audited Windows & Linux updater: streams large downloads straight to disk (~128 KB RAM) with Content-Length truncation verification, throttled progress signals, Windows installer_exec + UTF-8/working-dir robocopy swaps, Linux ETXTBSY-safe (--remove-destination + shlex.quote + nohup) atomic swaps, stale bundled/*.jar cleanup, and strict cross-OS/root-allowlist protection.',
   },
   {
     id: 'license',

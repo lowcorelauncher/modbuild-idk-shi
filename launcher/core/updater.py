@@ -1,21 +1,26 @@
 """
-In-place & delta updater for LowCore Client.
+In-place & delta updater for LowCore Client (Windows & Linux).
 
-Updates the launcher without redownloading the whole installer by:
-  1. Custom delta manifest ("files" map with sha256) -> downloads ONLY changed files.
-  2. GitHub Release Git-Tree diff -> fetches blob SHAs once, computes local Git blob
-     SHA-1s, and downloads ONLY the files changed since your installed version.
-  3. Lightweight patch ZIP asset -> extracts ONLY changed files safely (Zip-Slip guarded).
-  4. Frozen .exe self-swap -> replaces the standalone .exe in-place and relaunches.
+Supports:
+  1. Windows Inno Setup installer download + UAC-safe launch (`installer_exec`).
+  2. Compiled Nuitka/PyInstaller patch ZIP swap (`patch_zip`) with low-RAM disk
+     streaming, stale bundled-mod cleanup, Windows robocopy swap, and Linux
+     ETXTBSY-safe (`--remove-destination`) atomic swap + clean relaunch.
+  3. Standalone single-binary self-swap (`exe_swap`).
+  4. Custom SHA-256 delta manifest (`delta_manifest`) & allowlisted Git-tree
+     delta (`github_tree_delta`) for source installs.
+  5. Browser fallback (`browser`) when install directory is read-only or no
+     matching OS binary asset exists.
 """
 import hashlib
-import io
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
@@ -30,8 +35,28 @@ except Exception:
 USER_AGENT = f"LowCoreClient-Updater/{_APP_VERSION}"
 
 # Folders/files managed inside the repo that shouldn't be pulled into end-user runtime
-_SKIP_PREFIXES = (".git/", ".github/", ".vscode/", "tools/", "tests/", "lowcore_multiversion/", "lowcore_1_21_11/", "dist/", "build/", "__pycache__/")
+_SKIP_PREFIXES = (
+    ".git/",
+    ".github/",
+    ".vscode/",
+    "tools/",
+    "tests/",
+    "lowcore_multiversion/",
+    "lowcore_1_21_11/",
+    "lowcorelauncher_linux/",
+    "dist/",
+    "build/",
+    "public/",
+    "src/",
+    "node_modules/",
+    "__pycache__/",
+    "__macosx/",
+)
+_LAUNCHER_ROOT_PREFIXES = ("core/", "ui/", "assets/", "bundled/")
+_LAUNCHER_ROOT_FILES = ("main.py",)
 _ALLOWED_EXTS = (".py", ".jar", ".png", ".ico", ".json", ".txt", ".ttf", ".otf")
+
+_PROGRESS_MIN_INTERVAL = 0.12  # seconds between UI progress signals
 
 
 def parse_version(text: str) -> tuple:
@@ -178,7 +203,7 @@ def _pick_github_assets(assets: list) -> Tuple[str, str, str, bool]:
 
 
 def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) -> dict:
-    """Inspect release metadata and select the most lightweight in-place update mode for the current OS."""
+    """Inspect release metadata and select the safest update mode for the current OS."""
     if not manifest_url.lower().startswith("https://"):
         raise ValueError("The update address must start with https://")
 
@@ -251,6 +276,7 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
         revoked = data.get("revoked", []) if isinstance(data.get("revoked", []), list) else []
         patch_url = str(data.get("patch_url", "") or data.get("delta_url", "") or "")
         exe_url = str(data.get("exe_url", "") or "")
+        installer_url = str(data.get("installer_url", "") or "")
         if isinstance(data.get("files"), dict):
             files_map = data["files"]
         if isinstance(data.get("repo"), str) and data["repo"]:
@@ -286,6 +312,10 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
             mode = "delta_manifest"
         elif patch_url:
             mode = "patch_zip"
+        elif sys.platform == "win32" and installer_url.lower().endswith(".exe"):
+            mode = "installer_exec"
+        elif installer_url or exe_url:
+            mode = "browser"
         elif repo and tag:
             mode = "github_tree_delta"
         else:
@@ -312,6 +342,17 @@ def _sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(131072)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _git_blob_sha1(raw: bytes) -> str:
     header = f"blob {len(raw)}\0".encode("utf-8")
     return hashlib.sha1(header + raw).hexdigest()
@@ -320,6 +361,9 @@ def _git_blob_sha1(raw: bytes) -> str:
 def _safe_target_path(app_dir: str, rel_path: str) -> Optional[str]:
     clean = str(rel_path or "").replace("\\", "/").lstrip("/")
     if not clean or clean.startswith("..") or "/../" in f"/{clean}":
+        return None
+    low = clean.lower()
+    if low.startswith("__macosx/") or os.path.basename(low) in (".ds_store", "thumbs.db"):
         return None
     base_abs = os.path.abspath(app_dir)
     target_abs = os.path.abspath(os.path.join(base_abs, clean))
@@ -336,6 +380,10 @@ def _should_sync_repo_path(rel_path: str) -> bool:
     if not low or any(low.startswith(p) for p in _SKIP_PREFIXES):
         return False
     if low == "assets/rshift.png":
+        return False
+    if not (low in _LAUNCHER_ROOT_FILES or any(low.startswith(p) for p in _LAUNCHER_ROOT_PREFIXES)):
+        return False
+    if sys.platform == "win32" and ("lowcorelauncher_linux" in low or "/linux/" in low):
         return False
     return low.endswith(_ALLOWED_EXTS)
 
@@ -386,25 +434,99 @@ def _download_bytes(
         chunks = []
         downloaded = 0
         last_pct = -1
+        last_emit = 0.0
         for chunk in r.iter_content(chunk_size=131072):
             if not chunk:
                 continue
             chunks.append(chunk)
             downloaded += len(chunk)
             if progress_cb:
+                now = time.monotonic()
                 if total > 0:
                     frac = min(1.0, downloaded / total)
                     pct = pct_start + int((pct_end - pct_start) * frac)
-                    if pct != last_pct:
+                    if (pct != last_pct and (now - last_emit >= _PROGRESS_MIN_INTERVAL or downloaded >= total)):
                         last_pct = pct
+                        last_emit = now
                         progress_cb(
                             f"{label} ({downloaded / 1048576:.1f} / {total / 1048576:.1f} MB)",
                             pct,
                             100,
                         )
-                elif downloaded % (524288) < len(chunk):
+                elif now - last_emit >= _PROGRESS_MIN_INTERVAL:
+                    last_emit = now
                     progress_cb(f"{label} ({downloaded / 1048576:.1f} MB)", 0, 0)
+        if total > 0 and downloaded < total:
+            raise ValueError(
+                f"Download interrupted ({downloaded / 1048576:.1f} / {total / 1048576:.1f} MB). Please try again."
+            )
         return b"".join(chunks)
+
+
+def _download_to_file(
+    url: str,
+    dest_path: str,
+    timeout: int = 300,
+    progress_cb=None,
+    label: str = "Downloading update...",
+    pct_start: int = 5,
+    pct_end: int = 75,
+) -> int:
+    """Stream a large update asset straight to disk (constant ~128 KB RAM) and verify completeness."""
+    if not url.lower().startswith("https://"):
+        raise ValueError(f"Blocked non-HTTPS update URL: {url}")
+    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(dest_path), prefix=".lc_dl_")
+    downloaded = 0
+    try:
+        req_timeout = (15, max(120, timeout))
+        with requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=req_timeout, stream=True) as r:
+            r.raise_for_status()
+            total = int(r.headers.get("content-length") or 0)
+            last_pct = -1
+            last_emit = 0.0
+            with os.fdopen(fd, "wb") as f:
+                fd = -1
+                for chunk in r.iter_content(chunk_size=131072):
+                    if not chunk:
+                        continue
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    if progress_cb:
+                        now = time.monotonic()
+                        if total > 0:
+                            frac = min(1.0, downloaded / total)
+                            pct = pct_start + int((pct_end - pct_start) * frac)
+                            if pct != last_pct and (now - last_emit >= _PROGRESS_MIN_INTERVAL or downloaded >= total):
+                                last_pct = pct
+                                last_emit = now
+                                progress_cb(
+                                    f"{label} ({downloaded / 1048576:.1f} / {total / 1048576:.1f} MB)",
+                                    pct,
+                                    100,
+                                )
+                        elif now - last_emit >= _PROGRESS_MIN_INTERVAL:
+                            last_emit = now
+                            progress_cb(f"{label} ({downloaded / 1048576:.1f} MB)", 0, 0)
+                f.flush()
+                os.fsync(f.fileno())
+            if total > 0 and downloaded < total:
+                raise ValueError(
+                    f"Download interrupted ({downloaded / 1048576:.1f} / {total / 1048576:.1f} MB). Please try again."
+                )
+        os.replace(tmp_path, dest_path)
+        return downloaded
+    except Exception:
+        if fd != -1:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def _apply_delta_manifest(info: dict, app_dir: str, progress_cb=None) -> dict:
@@ -422,10 +544,9 @@ def _apply_delta_manifest(info: dict, app_dir: str, progress_cb=None) -> dict:
             continue
         if os.path.isfile(target) and expected_sha:
             try:
-                with open(target, "rb") as f:
-                    if _sha256_bytes(f.read()) == expected_sha:
-                        skipped += 1
-                        continue
+                if _sha256_file(target) == expected_sha:
+                    skipped += 1
+                    continue
             except OSError:
                 pass
         to_fetch.append((rel, target, dl_url, expected_sha))
@@ -433,9 +554,13 @@ def _apply_delta_manifest(info: dict, app_dir: str, progress_cb=None) -> dict:
     updated = []
     total_bytes = 0
     total = max(1, len(to_fetch))
+    last_emit = 0.0
     for i, (rel, target, dl_url, expected_sha) in enumerate(to_fetch, start=1):
         if progress_cb:
-            progress_cb(f"Downloading changed file {i}/{len(to_fetch)}: {rel}", i - 1, total)
+            now = time.monotonic()
+            if i == 1 or i == len(to_fetch) or (now - last_emit >= _PROGRESS_MIN_INTERVAL):
+                last_emit = now
+                progress_cb(f"Downloading changed file {i}/{len(to_fetch)}: {rel}", i - 1, total)
         raw = _download_bytes(dl_url)
         if expected_sha and _sha256_bytes(raw) != expected_sha:
             raise ValueError(f"Checksum mismatch on {rel}")
@@ -490,12 +615,22 @@ def _apply_github_tree_delta(info: dict, app_dir: str, progress_cb=None) -> dict
                 pass
         candidates.append((rel, target, remote_sha))
 
+    if not candidates and skipped == 0:
+        raise ValueError(
+            "This release does not contain standalone launcher source files. "
+            "Please download the installer from GitHub Releases."
+        )
+
     updated = []
     total_bytes = 0
     total = max(1, len(candidates))
+    last_emit = 0.0
     for i, (rel, target, remote_sha) in enumerate(candidates, start=1):
         if progress_cb:
-            progress_cb(f"Updating {i}/{len(candidates)}: {rel}", i - 1, total)
+            now = time.monotonic()
+            if i == 1 or i == len(candidates) or (now - last_emit >= _PROGRESS_MIN_INTERVAL):
+                last_emit = now
+                progress_cb(f"Updating {i}/{len(candidates)}: {rel}", i - 1, total)
         raw_url = f"https://raw.githubusercontent.com/{repo}/{quote(tag)}/{quote(rel)}"
         raw = _download_bytes(raw_url)
         if remote_sha and _git_blob_sha1(raw) != remote_sha:
@@ -526,22 +661,30 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
 
     if progress_cb:
         progress_cb("Downloading update package...", 5, 100)
-    raw_zip = _download_bytes(
-        patch_url,
-        timeout=300,
-        progress_cb=progress_cb,
-        label="Downloading update package",
-        pct_start=5,
-        pct_end=70,
-    )
 
-    updated = []
-    skipped = 0
+    tmp_zip_path = os.path.join(tempfile.gettempdir(), f"lowcore_patch_{os.getpid()}.zip")
     stage_dir = tempfile.mkdtemp(prefix="lowcore_stage_") if is_compiled else ""
     relaunch_script = ""
+    updated = []
+    skipped = 0
+    bytes_downloaded = 0
+    has_bundled_jars = False
 
     try:
-        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+        bytes_downloaded = _download_to_file(
+            patch_url,
+            tmp_zip_path,
+            timeout=300,
+            progress_cb=progress_cb,
+            label="Downloading update package",
+            pct_start=5,
+            pct_end=70,
+        )
+
+        if not zipfile.is_zipfile(tmp_zip_path):
+            raise ValueError("Downloaded update archive is invalid or corrupted.")
+
+        with zipfile.ZipFile(tmp_zip_path, "r") as zf:
             members = [m for m in zf.infolist() if not m.is_dir()]
             # Detect single top-level wrapper directory inside zip (e.g. LowCore-Launcher/)
             top_dirs = {m.filename.split("/", 1)[0] for m in members if "/" in m.filename}
@@ -552,6 +695,7 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
                     strip_prefix = only_dir + "/"
 
             total = max(1, len(members))
+            last_emit = 0.0
             for i, m in enumerate(members, start=1):
                 rel = m.filename[len(strip_prefix):] if strip_prefix and m.filename.startswith(strip_prefix) else m.filename
                 if not rel:
@@ -559,40 +703,54 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
                 target = _safe_target_path(app_dir, rel)
                 if not target:
                     continue
+                norm_rel = rel.replace("\\", "/").lstrip("/")
+                if norm_rel.lower().startswith("bundled/") and norm_rel.lower().endswith(".jar"):
+                    has_bundled_jars = True
+
                 data = zf.read(m.filename)
                 if os.path.isfile(target):
                     try:
-                        with open(target, "rb") as f:
-                            if _sha256_bytes(f.read()) == _sha256_bytes(data):
-                                skipped += 1
-                                continue
+                        if _sha256_file(target) == _sha256_bytes(data):
+                            skipped += 1
+                            continue
                     except OSError:
                         pass
+
                 if progress_cb:
-                    pct = 70 + int(28 * (i / total))
-                    progress_cb(f"Applying {i}/{len(members)}: {rel}", pct, 100)
+                    now = time.monotonic()
+                    if i == 1 or i == len(members) or (now - last_emit >= _PROGRESS_MIN_INTERVAL):
+                        last_emit = now
+                        pct = 70 + int(28 * (i / total))
+                        progress_cb(f"Applying {i}/{len(members)}: {os.path.basename(norm_rel)}", pct, 100)
+
                 if is_compiled:
-                    staged_target = _safe_target_path(stage_dir, rel)
+                    staged_target = _safe_target_path(stage_dir, norm_rel)
                     if not staged_target:
                         continue
                     _atomic_write_bytes(staged_target, data)
-                    if sys.platform != "win32" and (rel.endswith(".sh") or data.startswith((b"\x7fELF", b"#!"))):
+                    if sys.platform != "win32" and (norm_rel.endswith(".sh") or data.startswith((b"\x7fELF", b"#!"))):
                         try:
                             os.chmod(staged_target, 0o755)
                         except OSError:
                             pass
                 else:
                     _atomic_write_bytes(target, data)
-                    if sys.platform != "win32" and (rel.endswith(".sh") or data.startswith((b"\x7fELF", b"#!"))):
+                    if sys.platform != "win32" and (norm_rel.endswith(".sh") or data.startswith((b"\x7fELF", b"#!"))):
                         try:
                             os.chmod(target, 0o755)
                         except OSError:
                             pass
-                updated.append(rel)
+                updated.append(norm_rel)
     except Exception:
         if stage_dir and os.path.isdir(stage_dir):
             shutil.rmtree(stage_dir, ignore_errors=True)
         raise
+    finally:
+        try:
+            if os.path.isfile(tmp_zip_path):
+                os.remove(tmp_zip_path)
+        except OSError:
+            pass
 
     if is_compiled:
         if updated:
@@ -601,12 +759,18 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
             app_abs = os.path.abspath(app_dir)
             if is_win_frozen:
                 relaunch_script = os.path.join(tempfile.gettempdir(), f"lowcore_swap_{pid}.bat")
+                clean_bundled_cmd = (
+                    f'if exist "{stage_dir}\\bundled" del /Q "{app_abs}\\bundled\\lowcore-*.jar" "{app_abs}\\bundled\\LowCore-*.jar" >nul 2>&1\r\n'
+                    if has_bundled_jars
+                    else ""
+                )
                 bat = (
                     "@echo off\r\n"
+                    "chcp 65001 >nul\r\n"
                     "setlocal\r\n"
                     "set /a tries=0\r\n"
                     ":waitloop\r\n"
-                    f"tasklist /FI \"PID eq {pid}\" /NH 2>nul | findstr /R /C:\" {pid} \" >nul\r\n"
+                    f'tasklist /FI "PID eq {pid}" /NH 2>nul | findstr /R /C:" {pid} " >nul\r\n'
                     "if not errorlevel 1 (\r\n"
                     "  set /a tries+=1\r\n"
                     "  if %tries% GEQ 45 goto docopy\r\n"
@@ -615,29 +779,46 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
                     ")\r\n"
                     ":docopy\r\n"
                     "ping -n 2 127.0.0.1 >nul\r\n"
-                    f"robocopy \"{stage_dir}\" \"{app_abs}\" /E /IS /IT /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul\r\n"
-                    f"if errorlevel 8 xcopy \"{stage_dir}\\*\" \"{app_abs}\\\" /E /H /I /Y /Q >nul\r\n"
-                    f"rmdir /S /Q \"{stage_dir}\" >nul 2>&1\r\n"
-                    f"if /I not \"%~1\"==\"--no-relaunch\" start \"\" \"{current_exe}\"\r\n"
-                    "del \"%~f0\"\r\n"
+                    f"{clean_bundled_cmd}"
+                    f'robocopy "{stage_dir}" "{app_abs}" /E /IS /IT /R:15 /W:1 /NFL /NDL /NJH /NJS /NP >nul\r\n'
+                    f'if errorlevel 8 xcopy "{stage_dir}\\*" "{app_abs}\\" /E /H /I /Y /Q >nul\r\n'
+                    f'if not errorlevel 8 rmdir /S /Q "{stage_dir}" >nul 2>&1\r\n'
+                    f'if /I not "%~1"=="--no-relaunch" start "" /D "{app_abs}" "{current_exe}"\r\n'
+                    'del "%~f0"\r\n'
                 )
                 with open(relaunch_script, "w", encoding="utf-8") as f:
                     f.write(bat)
             else:
                 relaunch_script = os.path.join(tempfile.gettempdir(), f"lowcore_swap_{pid}.sh")
+                q_stage = shlex.quote(stage_dir)
+                q_app = shlex.quote(app_abs)
+                q_exe = shlex.quote(current_exe)
+                q_stage_exe = shlex.quote(os.path.join(stage_dir, os.path.basename(current_exe)))
+                clean_bundled_sh = (
+                    f'if [ -d {q_stage}/bundled ]; then rm -f {q_app}/bundled/lowcore-*.jar {q_app}/bundled/LowCore-*.jar 2>/dev/null || true; fi\n'
+                    if has_bundled_jars
+                    else ""
+                )
+                # Use --remove-destination (or rm -f target binary first) to guarantee zero ETXTBSY ("Text file busy")
                 sh = (
                     "#!/bin/sh\n"
-                    f"tries=0\n"
-                    f"while kill -0 {pid} 2>/dev/null && [ \"$tries\" -lt 60 ]; do\n"
+                    "tries=0\n"
+                    f'while kill -0 {pid} 2>/dev/null && [ "$tries" -lt 60 ]; do\n'
                     "  tries=$((tries + 1))\n"
-                    "  sleep 0.25\n"
+                    "  sleep 0.25 2>/dev/null || sleep 1\n"
                     "done\n"
-                    "sleep 0.3\n"
-                    f"cp -af \"{stage_dir}/.\" \"{app_abs}/\"\n"
-                    f"rm -rf \"{stage_dir}\"\n"
-                    f"chmod +x \"{current_exe}\" 2>/dev/null || true\n"
-                    f"if [ \"$1\" != \"--no-relaunch\" ]; then cd \"{app_abs}\" && \"{current_exe}\" >/dev/null 2>&1 & fi\n"
-                    "rm -f \"$0\"\n"
+                    "sleep 0.5 2>/dev/null || sleep 1\n"
+                    f"{clean_bundled_sh}"
+                    f"if [ -f {q_stage_exe} ]; then rm -f {q_exe} 2>/dev/null || true; fi\n"
+                    f'if cp -af --remove-destination {q_stage}/. {q_app}/ 2>/dev/null || cp -af {q_stage}/. {q_app}/; then\n'
+                    f"  rm -rf {q_stage}\n"
+                    "fi\n"
+                    f"chmod +x {q_exe} 2>/dev/null || true\n"
+                    f"if [ -f {q_app}/install.sh ]; then chmod +x {q_app}/install.sh 2>/dev/null || true; fi\n"
+                    f'if [ "$1" != "--no-relaunch" ]; then\n'
+                    f"  cd {q_app} && nohup {q_exe} </dev/null >/dev/null 2>&1 &\n"
+                    "fi\n"
+                    'rm -f "$0"\n'
                 )
                 with open(relaunch_script, "w", encoding="utf-8") as f:
                     f.write(sh)
@@ -649,14 +830,14 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
         "mode": "patch_zip",
         "updated_files": updated,
         "skipped_files": skipped,
-        "bytes_downloaded": len(raw_zip),
+        "bytes_downloaded": bytes_downloaded,
         "needs_restart": bool(updated),
         "relaunch_script": relaunch_script,
     }
 
 
 def _apply_installer_exec(info: dict, progress_cb=None) -> dict:
-    """Download a Windows Setup .exe into TEMP so LowCore can launch it cleanly on exit."""
+    """Stream a Windows Setup .exe into TEMP so LowCore can launch it cleanly on exit."""
     installer_url = info.get("installer_url", "")
     if not installer_url:
         raise ValueError("No Windows installer URL available.")
@@ -665,23 +846,44 @@ def _apply_installer_exec(info: dict, progress_cb=None) -> dict:
 
     if progress_cb:
         progress_cb("Downloading Windows update installer...", 5, 100)
-    raw = _download_bytes(
-        installer_url,
-        timeout=300,
-        progress_cb=progress_cb,
-        label="Downloading Windows update installer",
-        pct_start=5,
-        pct_end=95,
-    )
-    if not raw.startswith(b"MZ"):
+
+    try:
+        bytes_dl = _download_to_file(
+            installer_url,
+            dest_path,
+            timeout=300,
+            progress_cb=progress_cb,
+            label="Downloading Windows update installer",
+            pct_start=5,
+            pct_end=95,
+        )
+    except PermissionError:
+        # Existing installer in TEMP might still be open; use a unique PID filename instead.
+        dest_path = os.path.join(tempfile.gettempdir(), f"LowCoreClientSetup-v{ver}-{os.getpid()}.exe")
+        bytes_dl = _download_to_file(
+            installer_url,
+            dest_path,
+            timeout=300,
+            progress_cb=progress_cb,
+            label="Downloading Windows update installer",
+            pct_start=5,
+            pct_end=95,
+        )
+
+    with open(dest_path, "rb") as f:
+        magic = f.read(2)
+    if magic != b"MZ" or bytes_dl < 256 * 1024:
+        try:
+            os.remove(dest_path)
+        except OSError:
+            pass
         raise ValueError("Downloaded installer is not a valid Windows executable.")
-    _atomic_write_bytes(dest_path, raw)
 
     return {
         "mode": "installer_exec",
         "updated_files": [os.path.basename(dest_path)],
         "skipped_files": 0,
-        "bytes_downloaded": len(raw),
+        "bytes_downloaded": bytes_dl,
         "needs_restart": True,
         "relaunch_script": "",
         "installer_path": dest_path,
@@ -693,31 +895,40 @@ def _apply_exe_swap(info: dict, progress_cb=None) -> dict:
     if not exe_url:
         raise ValueError("No standalone executable URL available.")
     current_exe = os.path.realpath(sys.executable)
+    app_abs = os.path.dirname(current_exe)
     new_exe = current_exe + ".update.tmp"
 
     if progress_cb:
         progress_cb("Downloading updated LowCore executable...", 5, 100)
-    raw = _download_bytes(
+    bytes_dl = _download_to_file(
         exe_url,
+        new_exe,
         timeout=300,
         progress_cb=progress_cb,
         label="Downloading updated LowCore executable",
         pct_start=5,
         pct_end=90,
     )
-    if sys.platform == "win32" and not raw.startswith(b"MZ"):
-        raise ValueError("Downloaded binary is not a valid Windows executable.")
-    _atomic_write_bytes(new_exe, raw)
+    if sys.platform == "win32":
+        with open(new_exe, "rb") as f:
+            magic = f.read(2)
+        if magic != b"MZ":
+            try:
+                os.remove(new_exe)
+            except OSError:
+                pass
+            raise ValueError("Downloaded binary is not a valid Windows executable.")
 
     pid = os.getpid()
     if sys.platform == "win32":
         script_path = os.path.join(tempfile.gettempdir(), f"lowcore_swap_{pid}.bat")
         bat = (
             "@echo off\r\n"
+            "chcp 65001 >nul\r\n"
             "setlocal\r\n"
             "set /a tries=0\r\n"
             ":waitloop\r\n"
-            f"tasklist /FI \"PID eq {pid}\" /NH 2>nul | findstr /R /C:\" {pid} \" >nul\r\n"
+            f'tasklist /FI "PID eq {pid}" /NH 2>nul | findstr /R /C:" {pid} " >nul\r\n'
             "if not errorlevel 1 (\r\n"
             "  set /a tries+=1\r\n"
             "  if %tries% GEQ 45 goto doswap\r\n"
@@ -726,22 +937,30 @@ def _apply_exe_swap(info: dict, progress_cb=None) -> dict:
             ")\r\n"
             ":doswap\r\n"
             "ping -n 2 127.0.0.1 >nul\r\n"
-            f"move /Y \"{new_exe}\" \"{current_exe}\" >nul\r\n"
-            f"if /I not \"%~1\"==\"--no-relaunch\" start \"\" \"{current_exe}\"\r\n"
-            "del \"%~f0\"\r\n"
+            f'move /Y "{new_exe}" "{current_exe}" >nul\r\n'
+            f'if /I not "%~1"=="--no-relaunch" start "" /D "{app_abs}" "{current_exe}"\r\n'
+            'del "%~f0"\r\n'
         )
         with open(script_path, "w", encoding="utf-8") as f:
             f.write(bat)
     else:
         script_path = os.path.join(tempfile.gettempdir(), f"lowcore_swap_{pid}.sh")
         os.chmod(new_exe, 0o755)
+        q_new = shlex.quote(new_exe)
+        q_exe = shlex.quote(current_exe)
+        q_app = shlex.quote(app_abs)
         sh = (
             "#!/bin/sh\n"
-            f"while kill -0 {pid} 2>/dev/null; do sleep 0.3; done\n"
-            f"mv -f \"{new_exe}\" \"{current_exe}\"\n"
-            f"chmod +x \"{current_exe}\"\n"
-            f"if [ \"$1\" != \"--no-relaunch\" ]; then \"{current_exe}\" & fi\n"
-            "rm -f \"$0\"\n"
+            "tries=0\n"
+            f'while kill -0 {pid} 2>/dev/null && [ "$tries" -lt 60 ]; do\n'
+            "  tries=$((tries + 1))\n"
+            "  sleep 0.25 2>/dev/null || sleep 1\n"
+            "done\n"
+            "sleep 0.5 2>/dev/null || sleep 1\n"
+            f"mv -f {q_new} {q_exe}\n"
+            f"chmod +x {q_exe}\n"
+            f'if [ "$1" != "--no-relaunch" ]; then cd {q_app} && nohup {q_exe} </dev/null >/dev/null 2>&1 & fi\n'
+            'rm -f "$0"\n'
         )
         with open(script_path, "w", encoding="utf-8") as f:
             f.write(sh)
@@ -751,7 +970,7 @@ def _apply_exe_swap(info: dict, progress_cb=None) -> dict:
         "mode": "exe_swap",
         "updated_files": [os.path.basename(current_exe)],
         "skipped_files": 0,
-        "bytes_downloaded": len(raw),
+        "bytes_downloaded": bytes_dl,
         "needs_restart": True,
         "relaunch_script": script_path,
     }
@@ -806,14 +1025,16 @@ def spawn_relaunch(relaunch_script: str = "", no_relaunch: bool = False):
 
     if _is_compiled_binary():
         exe = os.path.realpath(sys.executable)
+        app_abs = os.path.dirname(exe)
         pid = os.getpid()
         if sys.platform == "win32":
             bat_path = os.path.join(tempfile.gettempdir(), f"lowcore_relaunch_{pid}.bat")
             bat = (
                 "@echo off\r\n"
+                "chcp 65001 >nul\r\n"
                 "ping -n 2 127.0.0.1 >nul\r\n"
-                f"start \"\" \"{exe}\"\r\n"
-                "del \"%~f0\"\r\n"
+                f'start "" /D "{app_abs}" "{exe}"\r\n'
+                'del "%~f0"\r\n'
             )
             with open(bat_path, "w", encoding="utf-8") as f:
                 f.write(bat)
@@ -824,11 +1045,18 @@ def spawn_relaunch(relaunch_script: str = "", no_relaunch: bool = False):
             )
         else:
             sh_path = os.path.join(tempfile.gettempdir(), f"lowcore_relaunch_{pid}.sh")
+            q_exe = shlex.quote(exe)
+            q_app = shlex.quote(app_abs)
             sh = (
                 "#!/bin/sh\n"
-                f"while kill -0 {pid} 2>/dev/null; do sleep 0.25; done\n"
-                f"\"{exe}\" &\n"
-                "rm -f \"$0\"\n"
+                "tries=0\n"
+                f'while kill -0 {pid} 2>/dev/null && [ "$tries" -lt 60 ]; do\n'
+                "  tries=$((tries + 1))\n"
+                "  sleep 0.25 2>/dev/null || sleep 1\n"
+                "done\n"
+                "sleep 0.4 2>/dev/null || sleep 1\n"
+                f"cd {q_app} && nohup {q_exe} </dev/null >/dev/null 2>&1 &\n"
+                'rm -f "$0"\n'
             )
             with open(sh_path, "w", encoding="utf-8") as f:
                 f.write(sh)

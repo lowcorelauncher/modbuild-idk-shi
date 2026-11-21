@@ -124,6 +124,10 @@ jobs:
           if [ -f "public/downloads/assets/rshift.png" ]; then cp -f public/downloads/assets/rshift.png "$LAUNCHER_DIR/assets/rshift.png"; fi
           if [ -f "public/downloads/linux/install.sh" ]; then cp -f public/downloads/linux/install.sh "$LAUNCHER_DIR/install.sh"; fi
           find "$LAUNCHER_DIR" -name "__pycache__" -type d -exec rm -rf {} + || true
+          echo "=== Verified Linux build sources ($LAUNCHER_DIR) ==="
+          grep -E "^APP_VERSION" "$LAUNCHER_DIR/core/version.py"
+          grep -q -- "--remove-destination" "$LAUNCHER_DIR/core/updater.py" || (echo "::error::Outdated core/updater.py missing Linux atomic swap!" && exit 1)
+          echo "Bundled jars: $(ls -1 "$LAUNCHER_DIR/bundled"/*.jar 2>/dev/null | wc -l)"
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5

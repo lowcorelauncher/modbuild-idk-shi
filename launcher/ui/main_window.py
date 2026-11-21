@@ -11802,6 +11802,35 @@ class MainWindow(QMainWindow):
             return
 
         if not updated:
+            latest_ver = str((self._update_info or {}).get("latest", "") or "")
+            from core import updater as app_updater
+            if latest_ver and app_updater.is_newer(latest_ver, APP_VERSION):
+                dl_url = (self._update_info or {}).get("installer_url") or (self._update_info or {}).get("url", "")
+                self._set_update_status_text(
+                    f"Version {latest_ver} requires the full installer (you are still on v{APP_VERSION})."
+                )
+                if dl_url.lower().startswith("https://"):
+                    dlg = StyledMessageDialog(
+                        "Installer Required",
+                        f"LowCore Client v{latest_ver} requires the full installer.",
+                        kind="info",
+                        buttons=[("Close", "secondary", False), ("Open Download Page", "primary", True)],
+                        informative_text=(
+                            f"You are still running v{APP_VERSION}. "
+                            "Download and run the latest installer to upgrade cleanly."
+                        ),
+                        theme_name=self.current_theme,
+                        parent=self,
+                    )
+                    dlg.exec()
+                    if dlg.clicked_label == "Open Download Page":
+                        webbrowser.open(dl_url)
+                else:
+                    self.show_alert(
+                        "Installer Required",
+                        f"You are still running v{APP_VERSION}. Please install LowCore Client v{latest_ver} from GitHub Releases.",
+                    )
+                return
             self._set_update_status_text("All local launcher files are already up to date.")
             self.show_alert("Up to Date", "Your launcher files already match the latest release.")
             return
