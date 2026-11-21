@@ -30,7 +30,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'ui/main_window.py',
     filename: 'main_window.py',
     downloadUrl: '/downloads/ui/main_window.py',
-    bytes: 577368,
+    bytes: 577982,
     summary:
       'LowCore Client v1.3.1 UI: Automatic Full Optimization, one-time v1.3.1 Update Changelog & Updates-tab changelog card, clean branding & full-bleed logo, reworked 2-card Content Browser with Modrinth ↗ buttons, LowCoreLoadingBar everywhere, granular Discord Rich Presence & Privacy toggles, ThinkPad T430 Event 1005 crash fix, in-app Windows installer_exec update flow, and clean Installer Required fallback.',
   },
@@ -111,7 +111,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'core/theme_manager.py',
     filename: 'theme_manager.py',
     downloadUrl: '/downloads/core/theme_manager.py',
-    bytes: 27793,
+    bytes: 27947,
     summary:
       'Translucent QDialog shell support, tightened QLineEdit & QSpinBox rules, fast solid pre-blended RGB-tinted QFrame#Card surfaces (eliminating costly QSS gradient rasterization), opaque SettingsTable / QHeaderView QSS rules, and 8 Premium [PRO] themes including 5 live animated RGB themes gated until Premium is active.',
   },
@@ -165,7 +165,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'linux/build-linux.yml',
     filename: 'build-linux.yml',
     downloadUrl: '/downloads/linux/build-linux.yml',
-    bytes: 7191,
+    bytes: 7397,
     summary:
       'GitHub Actions workflow (.github/workflows/build-linux.yml) that overlays the v1.3 modules, generates full-bleed 512x512 logo.png + logo.ico via Pillow, compiles the standalone PyQt6 Linux binary via Nuitka on ubuntu-latest, packs LowCoreClient-Linux.zip with install.sh, and auto-attaches it to tag releases.',
   },
@@ -174,9 +174,9 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'main.py',
     filename: 'main.py',
     downloadUrl: '/downloads/main.py',
-    bytes: 4763,
+    bytes: 5110,
     summary:
-      'Launcher entry point with Nuitka/PyInstaller/Linux-symlink-aware assets/logo.png lookup for crisp window and taskbar icons.',
+      'Launcher entry point with Windows UCRT _set_FMA3_enable(0) guard (prevents 0xc000001d Illegal Instruction on pre-Haswell CPUs), faulthandler crash logging (~/.lowcorelauncher/launcher_crash.log), single-instance QLocalServer, and Nuitka/Linux-symlink-aware logo lookup.',
   },
   {
     id: 'version_downloader',

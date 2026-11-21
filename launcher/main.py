@@ -5,6 +5,18 @@ import getpass
 import faulthandler
 import traceback
 from datetime import datetime
+
+if platform.system() == "Windows":
+    try:
+        import ctypes
+        _ucrt = ctypes.CDLL("ucrtbase")
+        if hasattr(_ucrt, "_set_FMA3_enable"):
+            _ucrt._set_FMA3_enable.argtypes = [ctypes.c_int]
+            _ucrt._set_FMA3_enable.restype = ctypes.c_int
+            _ucrt._set_FMA3_enable(0)
+    except Exception:
+        pass
+
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QIcon
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket

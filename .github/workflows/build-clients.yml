@@ -184,6 +184,9 @@ jobs:
           PY
 
       - name: Build standalone Linux binary with Nuitka
+        env:
+          CFLAGS: "-march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-fma -mno-bmi -mno-bmi2"
+          CCFLAGS: "-march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-fma -mno-bmi -mno-bmi2"
         run: |
           LAUNCHER_DIR="${{ steps.prep.outputs.dir }}"
           cd "$LAUNCHER_DIR"
@@ -345,6 +348,9 @@ jobs:
 
       - name: Build standalone Windows binary with Nuitka
         shell: pwsh
+        env:
+          CFLAGS: "-march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-fma -mno-bmi -mno-bmi2"
+          CCFLAGS: "-march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-fma -mno-bmi -mno-bmi2"
         run: |
           $dir = "${{ steps.prep.outputs.dir }}"
           $ver4 = "${{ steps.prep.outputs.ver4 }}"
@@ -352,6 +358,7 @@ jobs:
           $nuitkaArgs = @(
             "-m", "nuitka",
             "--standalone",
+            "--mingw64",
             "--assume-yes-for-downloads",
             "--enable-plugin=pyqt6",
             "--include-package=core",

@@ -67,6 +67,19 @@ IN_APP_CHANGELOG_SECTIONS = (
     ),
 )
 
+
+def _wrap_unit_phase(value: float) -> float:
+    """Wrap a float into [0.0, 1.0) without invoking C fmod() (avoids FMA3/0xc000001d on pre-Haswell CPUs)."""
+    v = float(value)
+    if v >= 1.0 or v < 0.0:
+        v = v - int(v)
+        if v < 0.0:
+            v += 1.0
+        elif v >= 1.0:
+            v -= 1.0
+    return v
+
+
 LOWCORE_JAR_DISCLAIMER_TEXT = (
     "IMPORTANT DISCLAIMER FOR LOWCORE.JAR USERS\n"
     "• Exclusive Launcher Binding (LauncherGuard): Bundled lowcore.jar (lowcore-mc*.jar) builds contain "
@@ -493,7 +506,7 @@ class AnimatedButton(QPushButton):
     def set_rgb_phase(self, phase: float):
         if not self._rgb_stops or not self.isVisible():
             return
-        self._rgb_phase = float(phase) % 1.0
+        self._rgb_phase = _wrap_unit_phase(phase)
         self.update()
 
     @staticmethod
@@ -541,7 +554,7 @@ class AnimatedButton(QPushButton):
             qcols = self._rgb_qcolors
             n = len(qcols)
             span = max(80.0, w)
-            shift = (self._rgb_phase % 1.0) * span
+            shift = _wrap_unit_phase(self._rgb_phase) * span
             grad = QLinearGradient(shift - span, 0, shift, 0)
             grad.setSpread(QLinearGradient.Spread.RepeatSpread)
             for i, qc in enumerate(qcols):
@@ -906,7 +919,7 @@ class RoundedRoot(QWidget):
     def set_rgb_phase(self, phase: float):
         if not self._rgb_tuples or not self.isVisible():
             return
-        self._rgb_phase = float(phase) % 1.0
+        self._rgb_phase = _wrap_unit_phase(phase)
         self.update()
 
     def reposition_controls(self):
@@ -948,7 +961,7 @@ class RoundedRoot(QWidget):
 
     def _sample_tuples(self, tuples: list, offset: float, alpha: int = 255) -> QColor:
         n = len(tuples)
-        p = (self._rgb_phase + offset) % 1.0
+        p = _wrap_unit_phase(self._rgb_phase + offset)
         pos = p * n
         i0 = int(pos) % n
         i1 = (i0 + 1) % n
@@ -4270,6 +4283,7 @@ class LowCoreLoadingBar(QWidget):
         self._target_frac = 0.0
         self._display_frac = 0.0
         self._phase = 0.0
+        self._phase_ms = 0
         self._stage_text = ""
         self._active = True
         self._clip_cache = None
@@ -4359,14 +4373,15 @@ class LowCoreLoadingBar(QWidget):
             if not self._active:
                 self._anim_timer.stop()
             return
-        self._phase = (self._phase + 0.036) % 1.0
+        self._phase_ms = (self._phase_ms + 36) % 1000
+        self._phase = self._phase_ms * 0.001
         diff = self._target_frac - self._display_frac
-        if abs(diff) < 0.002:
+        if -0.002 < diff < 0.002:
             self._display_frac = self._target_frac
             if not self._active:
                 self._anim_timer.stop()
         else:
-            self._display_frac += diff * 0.28
+            self._display_frac = self._display_frac + (diff * 0.28)
         self.update()
 
     def paintEvent(self, event):
@@ -4407,9 +4422,11 @@ class LowCoreLoadingBar(QWidget):
 
         is_indet = (self._max <= 0)
         if is_indet:
-            # Smooth bouncing aurora ribbon
+            # Smooth bouncing aurora ribbon (cubic smoothstep — avoids C math.cos/FMA3 on older CPUs)
             seg_w = max(56.0, w * 0.34)
-            pos = 0.5 - 0.5 * math.cos(self._phase * 2.0 * math.pi)
+            t_wave = self._phase * 2.0
+            u = t_wave if t_wave <= 1.0 else (2.0 - t_wave)
+            pos = u * u * (3.0 - 2.0 * u)
             start_x = pos * (w - seg_w)
             if self._rgb_qcolors:
                 n = len(self._rgb_qcolors)
@@ -4438,7 +4455,7 @@ class LowCoreLoadingBar(QWidget):
                     qcols = self._rgb_qcolors
                     n = len(qcols)
                     span = max(80.0, w)
-                    shift = (self._phase % 1.0) * span
+                    shift = _wrap_unit_phase(self._phase) * span
                     grad = QLinearGradient(shift - span, 0, shift, 0)
                     grad.setSpread(QLinearGradient.Spread.RepeatSpread)
                     for i, qc in enumerate(qcols):
@@ -8670,7 +8687,7 @@ class MainWindow(QMainWindow):
             self._rgb_idle_skip = (self._rgb_idle_skip + 1) & 3
             if self._rgb_idle_skip != 0:
                 return
-        self._rgb_phase = (self._rgb_phase + 0.017) % 1.0
+        self._rgb_phase = _wrap_unit_phase(self._rgb_phase + 0.017)
 
         # Lightweight QPainter updates only; single-pass gradient inside RoundedRoot
         if hasattr(self, "root_frame"):

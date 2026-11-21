@@ -461,7 +461,13 @@ class ThemeManager:
             return cls.get_theme_data(theme_name).get("accent", "#E85A52")
         if len(stops) == 1:
             return stops[0]
-        p = float(phase) % 1.0
+        p = float(phase)
+        if p >= 1.0 or p < 0.0:
+            p = p - int(p)
+            if p < 0.0:
+                p += 1.0
+            elif p >= 1.0:
+                p -= 1.0
         n = len(stops)
         pos = p * n
         idx0 = int(pos) % n
