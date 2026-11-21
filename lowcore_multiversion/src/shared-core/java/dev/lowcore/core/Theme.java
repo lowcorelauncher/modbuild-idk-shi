@@ -22,10 +22,14 @@ public final class Theme {
     public final int overlay;
 
     public static final List<Theme> ALL = List.of(
+            new Theme("frosted_glass", "Frosted Glass", false,
+                    0xFF0E121B, 0xFF161B27, 0xFF212838, 0xFF121722, 0xFF475569,
+                    0xFFF8FAFC, 0xFFA4B1C6, 0xFF38BDF8, 0xFF081018,
+                    0xFF34D399, 0xFFFBBF24, 0xFFF87171, 0x62080B12),
             new Theme("dark", "Dark Mode", false,
                     0xFF0E1015, 0xFF151821, 0xFF1C202C, 0xFF12151D, 0xFF282E3E,
                     0xFFF3F5FA, 0xFF8D96AA, 0xFFFF6B35, 0xFFFFFFFF,
-                    0xFF34D399, 0xFFFBBF24, 0xFFF87171, 0x99080A0F),
+                    0xFF34D399, 0xFFFBBF24, 0xFFF87171, 0x7A080A0F),
             new Theme("oled", "OLED Black", false,
                     0xFF030406, 0xFF090B0E, 0xFF11141B, 0xFF07080B, 0xFF202531,
                     0xFFF8FAFC, 0xFF7D869B, 0xFFFF7849, 0xFFFFFFFF,

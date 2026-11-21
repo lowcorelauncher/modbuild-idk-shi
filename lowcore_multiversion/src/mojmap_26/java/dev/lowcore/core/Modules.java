@@ -21,6 +21,8 @@ import net.minecraft.world.scores.Objective;
 import net.minecraft.world.scores.PlayerScoreEntry;
 import net.minecraft.world.scores.Scoreboard;
 
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -156,90 +158,116 @@ public final class Modules {
         nametag.add(Setting.bool("chroma", "Chroma Tag [PRO]", false));
     }
 
+    private static final DateTimeFormatter CLOCK_24 = DateTimeFormatter.ofPattern("HH:mm");
+    private static final DateTimeFormatter CLOCK_24_SEC = DateTimeFormatter.ofPattern("HH:mm:ss");
+    private static final DateTimeFormatter CLOCK_12 = DateTimeFormatter.ofPattern("h:mm a", Locale.ROOT);
+    private static final DateTimeFormatter CLOCK_12_SEC = DateTimeFormatter.ofPattern("h:mm:ss a", Locale.ROOT);
+
     private static void registerHud() {
         Module armorStatus = hud(make("armor_status", "Armor Status",
-                "Armor and held-item durability with icons, bars and percentages.",
-                Category.HUD, true), 142, 82, Module.Anchor.TOP_LEFT, 8, 96);
+                "Armor and held-item durability with icons and percentages.",
+                Category.HUD, true), 64, 96, Module.Anchor.BOTTOM_RIGHT, 8, 8);
+        armorStatus.add(Setting.bool("held", "Hand", true));
+        armorStatus.add(Setting.bool("colors", "Colors", false));
         armorStatus.add(Setting.mode("layout", "Layout", 0, "Vertical", "Horizontal"));
-        armorStatus.add(Setting.bool("held", "Show held item", true));
         armorStatus.measure((m, c) -> measureArmorStatus(m, c));
         armorStatus.renderer((ctx, x, y, w, h) -> renderArmorStatus(ctx, armorStatus, x, y, w));
 
         Module armorBar = hud(make("armor_bar", "Armor Bar",
                 "Clean armor durability bar above the hotbar.",
-                Category.HUD, true), 184, 14, Module.Anchor.BOTTOM_CENTER, 0, 38);
+                Category.HUD, false), 184, 14, Module.Anchor.BOTTOM_CENTER, 0, 38);
         armorBar.add(Setting.bool("numbers", "Show numbers", true));
         armorBar.renderer((ctx, x, y, w, h) -> renderArmorBar(ctx, armorBar, x, y, w, h));
 
         Module coords = hud(make("coordinates", "Coordinates",
-                "Position, facing, chunk, biome and dimension information.",
-                Category.HUD, true), 166, 46, Module.Anchor.TOP_LEFT, 8, 8);
-        coords.add(Setting.bool("chunk", "Show chunk", true));
-        coords.add(Setting.bool("biome", "Show biome", true));
-        coords.add(Setting.bool("dimension", "Show dimension", true));
-        coords.measure((m, c) -> {
-            int lines = 2 + (m.bool("chunk") ? 1 : 0) + (m.bool("biome") ? 1 : 0) + (m.bool("dimension") ? 1 : 0);
-            m.hudWidth = 172;
-            m.hudHeight = lines * 11 + 8;
-        });
+                "Position, facing direction, chunk, biome and dimension info.",
+                Category.HUD, true), 116, 54, Module.Anchor.TOP_LEFT, 8, 56);
+        coords.add(Setting.bool("direction", "Direction", true));
+        coords.add(Setting.bool("biome", "Biome", false));
+        coords.add(Setting.bool("chunk", "Chunk", false));
+        coords.add(Setting.bool("dimension", "Dimension", false));
+        coords.measure((m, c) -> measureCoordinates(m, c));
         coords.renderer((ctx, x, y, w, h) -> renderCoordinates(ctx, coords, x, y));
 
         Module cps = hud(make("cps", "CPS",
                 "Live left and right clicks per second.",
-                Category.HUD, true), 92, 20, Module.Anchor.TOP_LEFT, 8, 70);
-        cps.add(Setting.bool("right", "Show right clicks", true));
+                Category.HUD, true), 76, 20, Module.Anchor.TOP_LEFT, 8, 32);
+        cps.add(Setting.bool("right", "RMB", true));
         cps.measure((m, c) -> {
-            m.hudWidth = m.bool("right") ? 104 : 66;
+            int lmb = ClientState.cps(true);
+            int rmb = ClientState.cps(false);
+            String txt = m.bool("right") ? (lmb + " | " + rmb + " CPS") : (lmb + " CPS");
+            m.hudWidth = Math.max(58, GuiUtil.headingWidth(txt) + 16);
             m.hudHeight = 20;
         });
-        cps.renderer((ctx, x, y, w, h) -> renderCps(ctx, cps, x, y));
+        cps.renderer((ctx, x, y, w, h) -> renderCps(ctx, cps, x, y, w));
+
+        Module clock = hud(make("clock", "Clock",
+                "Real-time system clock displayed in a clean frosted pill.",
+                Category.HUD, true), 52, 20, Module.Anchor.TOP_CENTER, 0, 8);
+        clock.add(Setting.bool("hour24", "24h", true));
+        clock.add(Setting.bool("seconds", "Seconds", false));
+        clock.measure((m, c) -> {
+            String tStr = formatClock(m);
+            m.hudWidth = Math.max(46, GuiUtil.headingWidth(tStr) + 16);
+            m.hudHeight = 20;
+        });
+        clock.renderer((ctx, x, y, w, h) -> renderClock(ctx, clock, x, y, w));
 
         Module compass = hud(make("compass", "Compass",
                 "Cardinal direction ribbon with live degrees.",
-                Category.HUD, false), 146, 22, Module.Anchor.TOP_CENTER, 0, 8);
+                Category.HUD, false), 146, 22, Module.Anchor.TOP_CENTER, 0, 32);
         compass.renderer((ctx, x, y, w, h) -> renderCompass(ctx, x, y, w, h));
 
         Module fps = hud(make("fps", "FPS",
-                "Frames per second with color-coded performance indicator.",
-                Category.HUD, true), 74, 20, Module.Anchor.TOP_RIGHT, 8, 8);
-        fps.renderer((ctx, x, y, w, h) -> renderFps(ctx, x, y));
+                "Frames per second displayed in a sleek translucent pill.",
+                Category.HUD, true), 68, 20, Module.Anchor.TOP_LEFT, 8, 8);
+        fps.add(Setting.bool("colors", "Color FPS", false));
+        fps.measure((m, c) -> {
+            String txt = c.getFps() + " FPS";
+            m.hudWidth = Math.max(56, GuiUtil.headingWidth(txt) + 16);
+            m.hudHeight = 20;
+        });
+        fps.renderer((ctx, x, y, w, h) -> renderFps(ctx, fps, x, y, w));
 
         Module keystrokes = hud(make("keystrokes", "Keystrokes",
-                "WASD, space, sprint and mouse click display.",
-                Category.HUD, true), 68, 102, Module.Anchor.BOTTOM_LEFT, 8, 8);
-        keystrokes.add(Setting.bool("mouse", "Show mouse keys", true)
-                .describe("Adds the LMB/RMB row with live CPS under SPACE."));
-        keystrokes.add(Setting.bool("sprint", "Show sprint indicator", true)
-                .describe("Shows a live SPRINT / SPRINTING indicator bar below Keystrokes."));
+                "WASD, mouse clicks with live CPS, space and sprint display.",
+                Category.HUD, false), 72, 92, Module.Anchor.BOTTOM_LEFT, 8, 8);
+        keystrokes.hudPanel = false;
+        keystrokes.defaultHudPanel = false;
+        keystrokes.add(Setting.bool("mouse", "Mouse", true)
+                .describe("Adds the LMB/RMB row with live CPS."));
+        keystrokes.add(Setting.bool("space", "Space", true)
+                .describe("Shows the sleek SPACE bar underneath."));
+        keystrokes.add(Setting.bool("sprint", "Sprint", false)
+                .describe("Shows a live SPRINT indicator bar."));
         keystrokes.measure((m, c) -> {
-            m.hudWidth = 68;
-            int h = 66;
-            if (m.bool("mouse")) h += 20;
-            if (m.bool("sprint")) h += 16;
+            m.hudWidth = 70;
+            int h = 44;
+            if (m.bool("mouse")) h += 24;
+            if (m.bool("space")) h += 14;
+            if (m.bool("sprint")) h += 15;
             m.hudHeight = h;
         });
         keystrokes.renderer((ctx, x, y, w, h) -> renderKeystrokes(ctx, keystrokes, x, y));
 
         Module ping = hud(make("ping", "Ping",
                 "Live latency to the current server.",
-                Category.HUD, true), 78, 20, Module.Anchor.TOP_RIGHT, 8, 32);
-        ping.renderer((ctx, x, y, w, h) -> renderPing(ctx, x, y));
+                Category.HUD, true), 56, 20, Module.Anchor.TOP_RIGHT, 8, 8);
+        ping.measure((m, c) -> {
+            String txt = readPingText(c);
+            m.hudWidth = Math.max(46, GuiUtil.headingWidth(txt) + 16);
+            m.hudHeight = 20;
+        });
+        ping.renderer((ctx, x, y, w, h) -> renderPing(ctx, x, y, w));
 
         Module potions = hud(make("potion_effects", "Potion Effects",
-                "Active status effects with amplifiers and timers.",
-                Category.HUD, false), 148, 24, Module.Anchor.CENTER, -140, 0);
-        potions.add(Setting.bool("amplifier", "Show amplifier", true));
-        potions.add(Setting.bool("ambient", "Include ambient effects", true));
-        potions.measure((m, c) -> {
-            int count = 0;
-            if (c.player != null) {
-                for (MobEffectInstance inst : c.player.getActiveEffects()) {
-                    if (m.bool("ambient") || !inst.isAmbient()) count++;
-                }
-            }
-            m.hudWidth = 152;
-            m.hudHeight = Math.max(22, count * 13 + 8);
-        });
+                "Active status effects with amplifiers and durations.",
+                Category.HUD, true), 126, 24, Module.Anchor.TOP_LEFT, 8, 120);
+        potions.add(Setting.bool("amplifier", "Amplifier", true));
+        potions.add(Setting.bool("time", "Time", true));
+        potions.add(Setting.bool("ambient", "Ambient", true));
+        potions.measure((m, c) -> measurePotions(m, c));
         potions.renderer((ctx, x, y, w, h) -> renderPotions(ctx, potions, x, y));
 
         Module scoreboard = hud(make("scoreboard_hud", "Scoreboard HUD",
@@ -319,10 +347,11 @@ public final class Modules {
         reach.renderer((ctx, x, y, w, h) -> renderReach(ctx, reach, x, y));
 
         Module targetHud = hud(make("target_hud", "Target HUD",
-                "Smooth health bar, armor and distance for your active target.",
-                Category.COMBAT, true), 168, 44, Module.Anchor.CENTER, 0, 74);
-        targetHud.add(Setting.bool("bar", "Animated health bar", true));
-        targetHud.renderer((ctx, x, y, w, h) -> renderTarget(ctx, targetHud, x, y, w));
+                "Frosted target card with health bar, distance badge and live combo pill.",
+                Category.COMBAT, true), 178, 48, Module.Anchor.CENTER, -130, 0);
+        targetHud.add(Setting.bool("bar", "Health bar", true));
+        targetHud.add(Setting.bool("comboBadge", "Combo pill", true));
+        targetHud.renderer((ctx, x, y, w, h) -> renderTarget(ctx, targetHud, x, y, w, h));
 
         Module hitMarker = hud(make("hit_marker", "Hit Marker",
                 "Crisp crosshair flash when an attack lands.",
@@ -474,34 +503,61 @@ public final class Modules {
         ConfigManager.save();
     }
 
-    private static void renderFps(GuiGraphicsExtractor ctx, int x, int y) {
-        Theme t = ModuleManager.theme();
-        int fps = Minecraft.getInstance().getFps();
-        int col = fps >= 100 ? t.success : (fps >= 45 ? t.warning : t.danger);
-        GuiUtil.small(ctx, "FPS", x + 8, y + 6, t.muted);
-        GuiUtil.heading(ctx, String.valueOf(fps), x + 32, y + 6, col);
+    public static String formatClock(Module m) {
+        LocalTime now = LocalTime.now();
+        boolean h24 = m == null || m.bool("hour24");
+        boolean sec = m != null && m.bool("seconds");
+        if (h24) return now.format(sec ? CLOCK_24_SEC : CLOCK_24);
+        return now.format(sec ? CLOCK_12_SEC : CLOCK_12);
     }
 
-    private static void renderCps(GuiGraphicsExtractor ctx, Module m, int x, int y) {
+    private static void renderClock(GuiGraphicsExtractor ctx, Module m, int x, int y, int w) {
+        Theme t = ModuleManager.theme();
+        GuiUtil.centeredHeading(ctx, formatClock(m), x + w / 2, y + 6, t.text);
+    }
+
+    private static void renderFps(GuiGraphicsExtractor ctx, Module m, int x, int y, int w) {
+        Theme t = ModuleManager.theme();
+        int fps = Minecraft.getInstance().getFps();
+        int valCol = m.bool("colors")
+                ? (fps >= 100 ? t.success : (fps >= 45 ? t.warning : t.danger))
+                : t.text;
+        String num = String.valueOf(fps);
+        String suffix = " FPS";
+        int totalW = GuiUtil.headingWidth(num) + GuiUtil.smallWidth(suffix);
+        int sx = x + Math.max(6, (w - totalW) / 2);
+        GuiUtil.heading(ctx, num, sx, y + 6, valCol);
+        GuiUtil.small(ctx, suffix, sx + GuiUtil.headingWidth(num), y + 6, GuiUtil.alpha(t.text, 215));
+    }
+
+    private static void renderCps(GuiGraphicsExtractor ctx, Module m, int x, int y, int w) {
         Theme t = ModuleManager.theme();
         int lmb = ClientState.cps(true);
         int rmb = ClientState.cps(false);
         String text = m.bool("right") ? (lmb + " | " + rmb + " CPS") : (lmb + " CPS");
-        GuiUtil.small(ctx, text, x + 8, y + 6, t.text);
+        GuiUtil.centeredHeading(ctx, text, x + w / 2, y + 6, t.text);
     }
 
-    private static void renderPing(GuiGraphicsExtractor ctx, int x, int y) {
+    private static String readPingText(Minecraft c) {
+        int ping = readPingMs(c);
+        return ping >= 0 ? ping + " ms" : (c.isLocalServer() ? "Local" : "-- ms");
+    }
+
+    private static int readPingMs(Minecraft c) {
+        if (c != null && c.player != null && c.getConnection() != null) {
+            PlayerInfo entry = c.getConnection().getPlayerInfo(c.player.getUUID());
+            if (entry != null) return entry.getLatency();
+        }
+        return -1;
+    }
+
+    private static void renderPing(GuiGraphicsExtractor ctx, int x, int y, int w) {
         Theme t = ModuleManager.theme();
         Minecraft c = Minecraft.getInstance();
-        int ping = -1;
-        if (c.player != null && c.getConnection() != null) {
-            PlayerInfo entry = c.getConnection().getPlayerInfo(c.player.getUUID());
-            if (entry != null) ping = entry.getLatency();
-        }
-        String val = ping >= 0 ? ping + " ms" : (c.isLocalServer() ? "Local" : "-- ms");
-        int col = ping < 0 ? t.muted : (ping <= 60 ? t.success : (ping <= 140 ? t.warning : t.danger));
-        GuiUtil.small(ctx, "PING", x + 8, y + 6, t.muted);
-        GuiUtil.text(ctx, val, x + 36, y + 6, col);
+        int ping = readPingMs(c);
+        String val = readPingText(c);
+        int col = ping < 0 ? t.success : (ping <= 60 ? t.success : (ping <= 140 ? t.warning : t.danger));
+        GuiUtil.centeredHeading(ctx, val, x + w / 2, y + 6, col);
     }
 
     private static void renderMemory(GuiGraphicsExtractor ctx, int x, int y, int w) {
@@ -520,35 +576,79 @@ public final class Modules {
         GuiUtil.fillRounded(ctx, x + 8, y + 16, Math.max(2, Math.round(barW * pct)), 4, 2, barCol);
     }
 
+    public static String fullDirection(float yaw) {
+        float norm = Mth.wrapDegrees(yaw);
+        if (norm < 0) norm += 360f;
+        int idx = Math.round(norm / 90f) % 4;
+        return switch (idx) {
+            case 0 -> "South (+Z)";
+            case 1 -> "West (-X)";
+            case 2 -> "North (-Z)";
+            default -> "East (+X)";
+        };
+    }
+
+    private static void measureCoordinates(Module m, Minecraft c) {
+        int lines = 3
+                + (m.bool("direction") ? 1 : 0)
+                + (m.bool("chunk") ? 1 : 0)
+                + (m.bool("biome") ? 1 : 0)
+                + (m.bool("dimension") ? 1 : 0);
+        int maxVal = GuiUtil.smallWidth("West (-X)");
+        if (c != null && c.player != null) {
+            maxVal = Math.max(maxVal, GuiUtil.smallWidth(String.valueOf(c.player.getBlockX())));
+            maxVal = Math.max(maxVal, GuiUtil.smallWidth(String.valueOf(c.player.getBlockZ())));
+            if (m.bool("biome") && c.level != null) {
+                String biome = c.level.getBiome(c.player.blockPosition()).unwrapKey()
+                        .map(k -> k.identifier().getPath()).orElse("unknown");
+                maxVal = Math.max(maxVal, GuiUtil.smallWidth(biome));
+            }
+        }
+        m.hudWidth = Math.max(106, 36 + maxVal + 10);
+        m.hudHeight = lines * 11 + 10;
+    }
+
     private static void renderCoordinates(GuiGraphicsExtractor ctx, Module m, int x, int y) {
         Theme t = ModuleManager.theme();
         Minecraft c = Minecraft.getInstance();
-        int cy = y + 5;
-        if (c.player == null) {
-            GuiUtil.small(ctx, "XYZ: 0.0 / 64.0 / 0.0", x + 8, cy, t.text);
-            return;
-        }
-        String xyz = String.format(Locale.ROOT, "XYZ  %.1f  %.1f  %.1f", c.player.getX(), c.player.getY(), c.player.getZ());
-        String dir = GuiUtil.facing(c.player.getYRot());
-        GuiUtil.text(ctx, xyz, x + 8, cy, t.text);
+        int cy = y + 6;
+        int lx = x + 8;
+        int vx = x + 34;
+        int bx = c.player != null ? c.player.getBlockX() : 0;
+        int by = c.player != null ? c.player.getBlockY() : 79;
+        int bz = c.player != null ? c.player.getBlockZ() : 0;
+        String dir = c.player != null ? fullDirection(c.player.getYRot()) : "West (-X)";
+
+        GuiUtil.small(ctx, "X", lx, cy, t.muted);
+        GuiUtil.text(ctx, String.valueOf(bx), vx, cy, t.text);
         cy += 11;
-        GuiUtil.small(ctx, "Facing: " + dir, x + 8, cy, t.accent);
+        GuiUtil.small(ctx, "Y", lx, cy, t.muted);
+        GuiUtil.text(ctx, String.valueOf(by), vx, cy, t.text);
         cy += 11;
-        if (m.bool("chunk")) {
-            int cx = c.player.getBlockX() >> 4;
-            int cz = c.player.getBlockZ() >> 4;
-            GuiUtil.small(ctx, "Chunk: " + cx + ", " + cz, x + 8, cy, t.muted);
+        GuiUtil.small(ctx, "Z", lx, cy, t.muted);
+        GuiUtil.text(ctx, String.valueOf(bz), vx, cy, t.text);
+        cy += 11;
+        if (m.bool("direction")) {
+            GuiUtil.small(ctx, "Dir", lx, cy, t.muted);
+            GuiUtil.text(ctx, dir, vx, cy, t.text);
             cy += 11;
         }
-        if (m.bool("biome") && c.level != null) {
+        if (m.bool("chunk") && c.player != null) {
+            GuiUtil.small(ctx, "Chk", lx, cy, t.muted);
+            GuiUtil.small(ctx, (bx >> 4) + ", " + (bz >> 4), vx, cy, t.text);
+            cy += 11;
+        }
+        if (m.bool("biome") && c.player != null && c.level != null) {
             String biome = c.level.getBiome(c.player.blockPosition()).unwrapKey()
                     .map(k -> k.identifier().getPath()).orElse("unknown");
-            GuiUtil.small(ctx, "Biome: " + biome, x + 8, cy, t.muted);
+            GuiUtil.small(ctx, "Bio", lx, cy, t.muted);
+            GuiUtil.small(ctx, biome, vx, cy, t.text);
             cy += 11;
         }
         if (m.bool("dimension") && c.level != null) {
             String dim = c.level.dimension().identifier().getPath();
-            GuiUtil.small(ctx, "Dim: " + dim, x + 8, cy, t.muted);
+            GuiUtil.small(ctx, "Dim", lx, cy, t.muted);
+            GuiUtil.small(ctx, dim, vx, cy, t.text);
         }
     }
 
@@ -563,15 +663,15 @@ public final class Modules {
         int cx = x + w / 2;
         GuiUtil.centeredHeading(ctx, dir + "  " + deg + "°", cx, y + 6, t.text);
         ctx.fill(x + 12, y + h - 4, x + w - 12, y + h - 3, GuiUtil.alpha(t.border, 150));
-        ctx.fill(cx - 1, y + h - 6, cx + 1, y + h - 2, t.accent);
+        ctx.fill(cx - 1, y + h - 6, cx + 1, y + h - 2, Theme.effectiveAccent(t, 0L));
     }
 
     private static void renderKeystrokes(GuiGraphicsExtractor ctx, Module m, int x, int y) {
         Theme t = ModuleManager.theme();
         Minecraft c = Minecraft.getInstance();
-        int kx = x + 6;
-        int ky = y + 4;
-        int s = 18;
+        int kx = x + 3;
+        int ky = y + 2;
+        int s = 20;
         int g = 2;
 
         boolean wDown = c.options.keyUp.isDown();
@@ -584,49 +684,70 @@ public final class Modules {
         boolean lmb = c.options.keyAttack.isDown();
         boolean rmb = c.options.keyUse.isDown();
 
-        drawKey(ctx, t, "W", kx + s + g, ky, s, s, wDown);
-        drawKey(ctx, t, "A", kx, ky + s + g, s, s, aDown);
-        drawKey(ctx, t, "S", kx + s + g, ky + s + g, s, s, sDown);
-        drawKey(ctx, t, "D", kx + (s + g) * 2, ky + s + g, s, s, dDown);
-        drawKey(ctx, t, "SPACE", kx, ky + (s + g) * 2, s * 3 + g * 2, 16, spaceDown);
+        drawKey(ctx, t, "W", null, kx + s + g, ky, s, s, wDown);
+        drawKey(ctx, t, "A", null, kx, ky + s + g, s, s, aDown);
+        drawKey(ctx, t, "S", null, kx + s + g, ky + s + g, s, s, sDown);
+        drawKey(ctx, t, "D", null, kx + (s + g) * 2, ky + s + g, s, s, dDown);
 
-        int nextY = ky + (s + g) * 2 + 18;
+        int nextY = ky + (s + g) * 2;
+        int rowW = s * 3 + g * 2;
         if (m.bool("mouse")) {
-            int mw = (s * 3 + g) / 2;
-            drawKey(ctx, t, "LMB", kx, nextY, mw, 18, lmb);
-            drawKey(ctx, t, "RMB", kx + mw + g, nextY, mw, 18, rmb);
-            nextY += 20;
+            int mw = (rowW - g) / 2;
+            drawKey(ctx, t, "LMB", ClientState.cps(true) + " CPS", kx, nextY, mw, 22, lmb);
+            drawKey(ctx, t, "RMB", ClientState.cps(false) + " CPS", kx + mw + g, nextY, mw, 22, rmb);
+            nextY += 24;
+        }
+        if (m.bool("space")) {
+            drawSpaceKey(ctx, t, kx, nextY, rowW, 12, spaceDown);
+            nextY += 14;
         }
         if (m.bool("sprint")) {
             boolean sprintActive = sprinting || sprintKey;
-            drawKey(ctx, t, sprinting ? "SPRINTING" : "SPRINT", kx, nextY, s * 3 + g * 2, 14, sprintActive);
+            drawKey(ctx, t, sprinting ? "SPRINTING" : "SPRINT", null, kx, nextY, rowW, 13, sprintActive);
         }
     }
 
-    private static void drawKey(GuiGraphicsExtractor ctx, Theme t, String label, int x, int y, int w, int h, boolean pressed) {
-        int bg = pressed ? GuiUtil.alpha(t.accent, 220) : GuiUtil.alpha(t.surface, 200);
-        int brd = pressed ? t.accent : GuiUtil.alpha(t.border, 160);
-        GuiUtil.fillRounded(ctx, x, y, w, h, 3, bg);
-        GuiUtil.drawRoundedBorder(ctx, x, y, w, h, 3, brd);
-        int tx = x + (w - GuiUtil.smallWidth(label)) / 2;
-        int ty = y + (h - 7) / 2;
-        GuiUtil.small(ctx, label, tx, ty, pressed ? t.accentText : t.text);
+    private static void drawKey(GuiGraphicsExtractor ctx, Theme t, String label, String sub, int x, int y, int w, int h, boolean pressed) {
+        int bg = pressed ? 0xE8FFFFFF : (t.light ? GuiUtil.alpha(t.panel, 200) : GuiUtil.alpha(t.panel, 132));
+        int brd = pressed ? 0xFFFFFFFF : (t.light ? GuiUtil.alpha(t.border, 150) : 0x36FFFFFF);
+        GuiUtil.fillRounded(ctx, x, y, w, h, 4, bg);
+        GuiUtil.drawRoundedBorder(ctx, x, y, w, h, 4, brd);
+        int fg = pressed ? 0xFF0E121B : t.text;
+        if (sub == null) {
+            int tx = x + (w - GuiUtil.smallWidth(label)) / 2;
+            int ty = y + (h - 7) / 2;
+            GuiUtil.small(ctx, label, tx, ty, fg);
+        } else {
+            GuiUtil.centeredSmall(ctx, label, x + w / 2, y + 3, fg);
+            GuiUtil.centeredSmall(ctx, sub, x + w / 2, y + 12, pressed ? 0xCC0E121B : t.muted);
+        }
+    }
+
+    private static void drawSpaceKey(GuiGraphicsExtractor ctx, Theme t, int x, int y, int w, int h, boolean pressed) {
+        int bg = pressed ? 0xE8FFFFFF : (t.light ? GuiUtil.alpha(t.panel, 200) : GuiUtil.alpha(t.panel, 132));
+        int brd = pressed ? 0xFFFFFFFF : (t.light ? GuiUtil.alpha(t.border, 150) : 0x36FFFFFF);
+        GuiUtil.fillRounded(ctx, x, y, w, h, 4, bg);
+        GuiUtil.drawRoundedBorder(ctx, x, y, w, h, 4, brd);
+        int barW = Math.max(16, w / 2);
+        int bx = x + (w - barW) / 2;
+        int by = y + h / 2;
+        ctx.fill(bx, by, bx + barW, by + 1, pressed ? 0xFF0E121B : GuiUtil.alpha(t.text, 220));
     }
 
     private static void measureArmorStatus(Module m, Minecraft c) {
         int items = 0;
-        if (c.player != null) {
+        if (c != null && c.player != null) {
+            if (m.bool("held") && !c.player.getMainHandItem().isEmpty()) items++;
             for (EquipmentSlot slot : ARMOR_SLOTS) {
                 if (!c.player.getItemBySlot(slot).isEmpty()) items++;
             }
-            if (m.bool("held") && !c.player.getMainHandItem().isEmpty()) items++;
         }
         items = Math.max(1, items);
         if (m.setting("layout").getInt() == 1) {
-            m.hudWidth = items * 34 + 10;
-            m.hudHeight = 28;
+            m.hudWidth = items * 42 + 10;
+            m.hudHeight = 24;
         } else {
-            m.hudWidth = 112;
+            m.hudWidth = 62;
             m.hudHeight = items * 18 + 8;
         }
     }
@@ -635,22 +756,23 @@ public final class Modules {
         Theme t = ModuleManager.theme();
         Minecraft c = Minecraft.getInstance();
         if (c.player == null) {
-            GuiUtil.small(ctx, "Armor Status", x + 8, y + 7, t.muted);
+            GuiUtil.small(ctx, "Armor", x + 8, y + 7, t.muted);
             return;
         }
         List<ItemStack> stacks = new ArrayList<>();
+        if (m.bool("held") && !c.player.getMainHandItem().isEmpty()) {
+            stacks.add(c.player.getMainHandItem());
+        }
         for (EquipmentSlot slot : ARMOR_SLOTS) {
             ItemStack st = c.player.getItemBySlot(slot);
             if (!st.isEmpty()) stacks.add(st);
         }
-        if (m.bool("held") && !c.player.getMainHandItem().isEmpty()) {
-            stacks.add(c.player.getMainHandItem());
-        }
         if (stacks.isEmpty()) {
-            GuiUtil.small(ctx, "No armor equipped", x + 8, y + 7, t.muted);
+            GuiUtil.small(ctx, "No armor", x + 8, y + 7, t.muted);
             return;
         }
         boolean horiz = m.setting("layout").getInt() == 1;
+        boolean useColors = m.bool("colors");
         int cx = x + 6;
         int cy = y + 4;
         for (ItemStack st : stacks) {
@@ -659,21 +781,15 @@ public final class Modules {
                     ? Math.max(0, Math.round((1f - (float) st.getDamageValue() / Math.max(1, st.getMaxDamage())) * 100f)) + "%"
                     : "x" + st.getCount();
             int col = t.text;
-            if (st.isDamageableItem()) {
+            if (useColors && st.isDamageableItem()) {
                 float pct = 1f - (float) st.getDamageValue() / Math.max(1, st.getMaxDamage());
                 col = pct > 0.5f ? t.success : (pct > 0.25f ? t.warning : t.danger);
             }
             if (horiz) {
-                GuiUtil.small(ctx, label, cx + 17, cy + 5, col);
-                cx += 34;
+                GuiUtil.small(ctx, label, cx + 18, cy + 5, col);
+                cx += 42;
             } else {
-                GuiUtil.text(ctx, label, cx + 22, cy + 4, col);
-                if (st.isDamageableItem()) {
-                    float pct = Mth.clamp(1f - (float) st.getDamageValue() / Math.max(1, st.getMaxDamage()), 0f, 1f);
-                    int barW = Math.max(18, w - 66);
-                    GuiUtil.fillRounded(ctx, cx + 54, cy + 7, barW, 3, 1, GuiUtil.alpha(t.border, 150));
-                    GuiUtil.fillRounded(ctx, cx + 54, cy + 7, Math.max(2, Math.round(barW * pct)), 3, 1, col);
-                }
+                GuiUtil.text(ctx, label, cx + 21, cy + 4, col);
                 cy += 18;
             }
         }
@@ -688,11 +804,36 @@ public final class Modules {
         int barW = Math.max(30, w - pad * 2);
         GuiUtil.fillRounded(ctx, x + pad, y + h - 6, barW, 3, 1, GuiUtil.alpha(t.border, 160));
         if (frac > 0f) {
-            GuiUtil.fillRounded(ctx, x + pad, y + h - 6, Math.max(3, Math.round(barW * frac)), 3, 1, t.accent);
+            GuiUtil.fillRounded(ctx, x + pad, y + h - 6, Math.max(3, Math.round(barW * frac)), 3, 1, Theme.effectiveAccent(t, 0L));
         }
         if (m.bool("numbers")) {
             GuiUtil.small(ctx, totalArmor + " / 20 Armor", x + pad, y + 2, t.text);
         }
+    }
+
+    private static void measurePotions(Module m, Minecraft c) {
+        int count = 0;
+        int maxW = 86;
+        if (c != null && c.player != null) {
+            for (MobEffectInstance inst : c.player.getActiveEffects()) {
+                if (!m.bool("ambient") && inst.isAmbient()) continue;
+                String name = Component.translatable(inst.getEffect().value().getDescriptionId()).getString();
+                String amp = (m.bool("amplifier") && inst.getAmplifier() > 0)
+                        ? " " + GuiUtil.roman(inst.getAmplifier() + 1) : "";
+                maxW = Math.max(maxW, GuiUtil.width(name + amp));
+                count++;
+            }
+        }
+        int rowH = m.bool("time") ? 20 : 12;
+        m.hudWidth = Math.max(108, maxW + 24);
+        m.hudHeight = Math.max(22, count * rowH + 10);
+    }
+
+    private static String formatPotionClock(int ticks) {
+        if (ticks < 0) return "∞";
+        int secs = ticks / 20;
+        int mins = secs / 60;
+        return String.format(Locale.ROOT, "%d:%02d", mins, secs % 60);
     }
 
     private static void renderPotions(GuiGraphicsExtractor ctx, Module m, int x, int y) {
@@ -702,17 +843,26 @@ public final class Modules {
             GuiUtil.small(ctx, "No active effects", x + 8, y + 7, t.muted);
             return;
         }
-        int cy = y + 5;
+        boolean showTime = m.bool("time");
+        int rowH = showTime ? 20 : 12;
+        int cy = y + 6;
         int drawn = 0;
         for (MobEffectInstance inst : c.player.getActiveEffects()) {
             if (!m.bool("ambient") && inst.isAmbient()) continue;
             String name = Component.translatable(inst.getEffect().value().getDescriptionId()).getString();
             String amp = (m.bool("amplifier") && inst.getAmplifier() > 0)
                     ? " " + GuiUtil.roman(inst.getAmplifier() + 1) : "";
-            String dur = GuiUtil.duration(inst.getDuration());
-            GuiUtil.small(ctx, GuiUtil.trim(name + amp, 96), x + 8, cy, t.text);
-            GuiUtil.small(ctx, dur, x + 110, cy, t.accent);
-            cy += 13;
+            int effColor = 0xFF38BDF8;
+            try {
+                effColor = inst.getEffect().value().getColor() | 0xFF000000;
+            } catch (Throwable ignored) {
+            }
+            GuiUtil.fillRounded(ctx, x + 8, cy + (showTime ? 4 : 1), 6, 6, 3, effColor);
+            GuiUtil.text(ctx, GuiUtil.trim(name + amp, 120), x + 19, cy, t.text);
+            if (showTime) {
+                GuiUtil.small(ctx, formatPotionClock(inst.getDuration()), x + 19, cy + 10, t.muted);
+            }
+            cy += rowH;
             drawn++;
         }
         if (drawn == 0) {
@@ -855,34 +1005,78 @@ public final class Modules {
         GuiUtil.small(ctx, s, x + 8, y + 6, ClientState.lastReach <= 0.0 ? ModuleManager.theme().muted : m.color("color"));
     }
 
-    private static void renderTarget(GuiGraphicsExtractor ctx, Module m, int x, int y, int w) {
+    private static void renderTarget(GuiGraphicsExtractor ctx, Module m, int x, int y, int w, int h) {
         Theme t = ModuleManager.theme();
         Minecraft c = Minecraft.getInstance();
-        if (!(ClientState.lastTarget instanceof LivingEntity target) || !target.isAlive()) {
-            GuiUtil.small(ctx, "No active target", x + 8, y + 17, t.muted);
-            return;
+        int accent = Theme.effectiveAccent(t, 0L);
+
+        boolean hasLive = (ClientState.lastTarget instanceof LivingEntity living && living.isAlive());
+        String rawName;
+        float hp;
+        float maxHp;
+        String distText;
+        int comboCount;
+
+        if (hasLive) {
+            LivingEntity target = (LivingEntity) ClientState.lastTarget;
+            rawName = target.getName().getString();
+            hp = target.getHealth();
+            maxHp = Math.max(1f, target.getMaxHealth());
+            if (ClientState.animatedTargetHp < 0f) ClientState.animatedTargetHp = hp;
+            ClientState.animatedTargetHp += (hp - ClientState.animatedTargetHp) * 0.25f;
+            distText = c.player != null ? String.format(Locale.ROOT, "%.1fm", c.player.distanceTo(target)) : "--";
+            comboCount = ClientState.combo;
+        } else {
+            rawName = "LowCore";
+            hp = 7.0f;
+            maxHp = 20.0f;
+            ClientState.animatedTargetHp = hp;
+            distText = "3.6m";
+            comboCount = 3;
         }
-        String name = GuiUtil.trimHeading(target.getName().getString(), w - 58);
-        GuiUtil.heading(ctx, name, x + 8, y + 6, t.text);
 
-        if (c.player != null) {
-            String dist = String.format(Locale.ROOT, "%.1fm", c.player.distanceTo(target));
-            GuiUtil.small(ctx, dist, x + w - 8 - GuiUtil.smallWidth(dist), y + 7, t.muted);
+        if (m.bool("comboBadge") && comboCount > 0) {
+            String comboLabel = comboCount + " COMBO";
+            int cw = GuiUtil.smallWidth(comboLabel) + 14;
+            int cx = x + w - cw - 6;
+            int cy = y - 16;
+            GuiUtil.fillRounded(ctx, cx, cy, cw, 13, 6, GuiUtil.alpha(t.bg, 195));
+            GuiUtil.drawRoundedBorder(ctx, cx, cy, cw, 13, 6, GuiUtil.alpha(accent, 215));
+            GuiUtil.centeredSmall(ctx, comboLabel, cx + cw / 2, cy + 3, accent);
         }
 
-        float hp = target.getHealth();
-        float maxHp = Math.max(1f, target.getMaxHealth());
-        if (ClientState.animatedTargetHp < 0f) ClientState.animatedTargetHp = hp;
-        ClientState.animatedTargetHp += (hp - ClientState.animatedTargetHp) * 0.25f;
-        float frac = Mth.clamp(ClientState.animatedTargetHp / maxHp, 0f, 1f);
+        int avX = x + 8;
+        int avY = y + 8;
+        int avS = 32;
+        GuiUtil.fillRounded(ctx, avX, avY, avS, avS, 5, GuiUtil.alpha(t.surface, 225));
+        GuiUtil.drawRoundedBorder(ctx, avX, avY, avS, avS, 5, GuiUtil.alpha(accent, 190));
+        GuiUtil.fillRounded(ctx, avX + 5, avY + 5, 22, 22, 3, 0xFF9C6F52);
+        ctx.fill(avX + 5, avY + 5, avX + 27, avY + 11, 0xFF422C1D);
+        ctx.fill(avX + 8, avY + 14, avX + 13, avY + 17, 0xFFFFFFFF);
+        ctx.fill(avX + 10, avY + 14, avX + 13, avY + 17, 0xFF3E4CA8);
+        ctx.fill(avX + 19, avY + 14, avX + 24, avY + 17, 0xFFFFFFFF);
+        ctx.fill(avX + 19, avY + 14, avX + 22, avY + 17, 0xFF3E4CA8);
+        ctx.fill(avX + 12, avY + 20, avX + 20, avY + 23, 0xFF6B422E);
 
-        GuiUtil.small(ctx, String.format(Locale.ROOT, "%.1f HP  |  %d Armor", hp, target.getArmorValue()), x + 8, y + 18, t.muted);
+        int infoX = avX + avS + 8;
+        int infoW = Math.max(40, w - (infoX - x) - 8);
+        String name = GuiUtil.trimHeading(rawName, infoW);
+        GuiUtil.heading(ctx, name, infoX, y + 7, t.text);
+
+        GuiUtil.small(ctx, "HP", infoX, y + 20, accent);
+        String hpStr = String.format(Locale.ROOT, "%.1f", hp);
+        GuiUtil.heading(ctx, hpStr, infoX + GuiUtil.smallWidth("HP") + 4, y + 19, t.text);
+
+        int distW = GuiUtil.smallWidth(distText) + 10;
+        int distX = x + w - distW - 8;
+        GuiUtil.fillRounded(ctx, distX, y + 18, distW, 12, 3, GuiUtil.alpha(accent, 52));
+        GuiUtil.centeredSmall(ctx, distText, distX + distW / 2, y + 20, t.text);
 
         if (m.bool("bar")) {
-            int barCol = frac > 0.5f ? t.success : (frac > 0.25f ? t.warning : t.danger);
-            int barW = w - 16;
-            GuiUtil.fillRounded(ctx, x + 8, y + 32, barW, 5, 2, GuiUtil.alpha(t.border, 150));
-            GuiUtil.fillRounded(ctx, x + 8, y + 32, Math.max(3, Math.round(barW * frac)), 5, 2, barCol);
+            float frac = Mth.clamp((hasLive ? ClientState.animatedTargetHp : hp) / maxHp, 0f, 1f);
+            int barCol = frac > 0.55f ? t.success : (frac > 0.25f ? t.warning : t.danger);
+            GuiUtil.fillRounded(ctx, infoX, y + 35, infoW, 5, 2, GuiUtil.alpha(t.bg, 185));
+            GuiUtil.fillRounded(ctx, infoX, y + 35, Math.max(4, Math.round(infoW * frac)), 5, 2, barCol);
         }
     }
 

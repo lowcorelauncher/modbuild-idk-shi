@@ -84,7 +84,7 @@ public final class ConfigManager {
     public static final List<DeathRecord> deaths = new ArrayList<>();
     public static final List<Waypoint> waypoints = new ArrayList<>();
 
-    private static String themeId = "dark";
+    private static String themeId = "frosted_glass";
     private static boolean chroma = false;
     private static boolean customFont = true;
     private static float menuScale = 0.0f;
@@ -170,7 +170,7 @@ public final class ConfigManager {
 
             if (root.has("theme") && root.get("theme").isJsonPrimitive()) {
                 Theme t = Theme.byId(root.get("theme").getAsString());
-                themeId = (t.premium && !LauncherGuard.isPremium()) ? "dark" : t.id;
+                themeId = (t.premium && !LauncherGuard.isPremium()) ? "frosted_glass" : t.id;
             }
             if (root.has("chroma") && root.get("chroma").isJsonPrimitive()) {
                 chroma = LauncherGuard.isPremium() && root.get("chroma").getAsBoolean();

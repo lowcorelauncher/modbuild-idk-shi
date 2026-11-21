@@ -40,7 +40,7 @@ public final class ModuleIcons {
             case "compass" -> "compass";
             case "ping" -> "signal";
             case "potion_effects" -> "potion";
-            case "time_changer" -> "clock";
+            case "time_changer", "clock" -> "clock";
             case "zoom" -> "eye";
             case "fullbright" -> "sun";
             case "no_hurt_cam", "view_bobbing_mod", "screenshot_utility" -> "camera";
@@ -121,7 +121,7 @@ public final class ModuleIcons {
             case "compass" -> COMPASS;
             case "ping" -> SIGNAL;
             case "potion_effects" -> POTION;
-            case "time_changer" -> CLOCK;
+            case "time_changer", "clock" -> CLOCK;
             case "zoom" -> EYE;
             case "fullbright" -> SUN;
             case "no_hurt_cam", "view_bobbing_mod" -> CAMERA;

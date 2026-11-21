@@ -30,9 +30,9 @@ const FIXED_FILES: FixedFileMeta[] = [
     path: 'ui/main_window.py',
     filename: 'main_window.py',
     downloadUrl: '/downloads/ui/main_window.py',
-    bytes: 577982,
+    bytes: 578118,
     summary:
-      'LowCore Client v1.3.1 UI: Automatic Full Optimization, one-time v1.3.1 Update Changelog & Updates-tab changelog card, clean branding & full-bleed logo, reworked 2-card Content Browser with Modrinth ↗ buttons, LowCoreLoadingBar everywhere, granular Discord Rich Presence & Privacy toggles, ThinkPad T430 Event 1005 crash fix, in-app Windows installer_exec update flow, and clean Installer Required fallback.',
+      'LowCore Client v1.3.2 UI: Frosted-glass lowcore.jar update notes, 0xc000001d pre-Haswell CPU FMA3/fmod fix, Automatic Full Optimization, one-time v1.3.2 Update Changelog & Updates-tab changelog card, clean branding & full-bleed logo, reworked 2-card Content Browser with Modrinth ↗ buttons, LowCoreLoadingBar everywhere, granular Discord Rich Presence & Privacy toggles, ThinkPad T430 Event 1005 crash fix, and in-app Windows/Linux update flows.',
   },
   {
     id: 'updater',
@@ -86,7 +86,7 @@ const FIXED_FILES: FixedFileMeta[] = [
     downloadUrl: '/downloads/core/version.py',
     bytes: 519,
     summary:
-      'Centralized LowCore Client version constants (APP_VERSION = "1.3.1") and UPDATE_MANIFEST_URL pointing to lowcorelauncher/LowCore-Launcher-WEBSITE-/releases/latest.',
+      'Centralized LowCore Client version constants (APP_VERSION = "1.3.2") and UPDATE_MANIFEST_URL pointing to lowcorelauncher/LowCore-Launcher-WEBSITE-/releases/latest.',
   },
   {
     id: 'avatar_service',

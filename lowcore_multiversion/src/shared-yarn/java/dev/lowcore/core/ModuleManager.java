@@ -146,6 +146,11 @@ public final class ModuleManager {
         int sh = context.getScaledWindowHeight();
         for (Module m : MODULES) {
             if (!m.enabled || !m.hud || !m.hasHudRenderer()) continue;
+            if ("target_hud".equals(m.id)) {
+                if (!(ClientState.lastTarget instanceof net.minecraft.entity.LivingEntity living) || !living.isAlive()) {
+                    continue;
+                }
+            }
             m.measureHud(client);
             int rx = m.resolvedX(sw);
             int ry = m.resolvedY(sh);
@@ -157,6 +162,7 @@ public final class ModuleManager {
         Theme t = theme();
         int w = Math.max(20, m.hudWidth);
         int h = Math.max(12, m.hudHeight);
+        boolean isTarget = "target_hud".equals(m.id);
 
         GuiUtil.push(context);
         GuiUtil.translate(context, (float) x, (float) y);
@@ -166,13 +172,26 @@ public final class ModuleManager {
 
         if (drawPanel) {
             int accent = Theme.effectiveAccent(t, 0L);
-            int bg = GuiUtil.alpha(t.panel, t.light ? 225 : 190);
-            int brd = selectedInEditor ? GuiUtil.alpha(accent, 235) : GuiUtil.alpha(t.border, t.light ? 170 : 140);
-            GuiUtil.glassCard(context, 0, 0, w, h, 5, bg, brd, true);
-            // Subtle accent left-edge micro stripe for modern visual hierarchy
-            context.fill(1, 3, 3, h - 3, GuiUtil.alpha(accent, selectedInEditor ? 255 : 200));
+            int radius = isTarget ? 10 : 6;
+            int bg = t.light
+                    ? GuiUtil.alpha(t.panel, 212)
+                    : GuiUtil.alpha(t.panel, isTarget ? 168 : 138);
+            int brd = selectedInEditor
+                    ? GuiUtil.alpha(accent, 240)
+                    : (t.light ? GuiUtil.alpha(t.border, 155) : 0x3AFFFFFF);
+            GuiUtil.fillRounded(context, 1, 2, w, h, radius + 1, 0x26000000);
+            GuiUtil.fillRounded(context, 0, 0, w, h, radius, bg);
+            GuiUtil.drawRoundedBorder(context, 0, 0, w, h, radius, brd);
+            if (!t.light && w > radius * 2 + 4) {
+                context.fill(radius, 1, w - radius, 2, 0x20FFFFFF);
+            }
+            if (isTarget) {
+                // Signature glowing vertical left accent bar (Target HUD)
+                context.fill(-5, 6, -1, h - 6, GuiUtil.alpha(accent, 75));
+                GuiUtil.fillRounded(context, -4, 7, 2, h - 14, 1, GuiUtil.alpha(accent, 255));
+            }
         } else if (selectedInEditor) {
-            GuiUtil.drawRoundedBorder(context, -1, -1, w + 2, h + 2, 5, GuiUtil.alpha(Theme.effectiveAccent(t, 0L), 210));
+            GuiUtil.drawRoundedBorder(context, -1, -1, w + 2, h + 2, 6, GuiUtil.alpha(Theme.effectiveAccent(t, 0L), 220));
         }
 
         m.renderHud(context, 0, 0, w, h);

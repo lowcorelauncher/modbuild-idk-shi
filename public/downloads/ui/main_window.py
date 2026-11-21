@@ -44,25 +44,24 @@ from core.i18n import I18n, LANGUAGE_META
 
 
 TOS_VERSION = "1.2"
-WHATS_NEW_KEY = "update_changelog_shown_v1_3_1"
+WHATS_NEW_KEY = "update_changelog_shown_v1_3_2"
 SUPPORTED_MC_VERSIONS = ("1.21.1", "1.21.4", "1.21.5", "1.21.8", "1.21.11", "26.1.2", "26.2", "26.3")
 
 IN_APP_CHANGELOG_SECTIONS = (
     (
-        "NEW IN v1.3.1",
+        "NEW IN v1.3.2",
         (
-            "Discord Rich Presence Skin Face & Branding: Shows your live Minecraft player head next to the LowCore icon and displays LowCore Client (or LowCore Client PRO).",
-            "Discord Privacy Controls (Settings -> General): Turn Discord Rich Presence completely off (clears immediately) or individually toggle Skin Icon, Username, MC Version & Loader, Instance/Menu Activity, and Playtime Timer.",
-            "In-App Changelog: Added a dedicated Changelog section right inside the Updates tab.",
+            "Frosted-Glass In-Game Mod Menu (lowcore.jar): Fullscreen airy frosted-glass ClickGUI across all 8 Fabric MC versions (1.21.1–26.3) with live mini-preview module cards, one-click sub-option pills, floating bottom dock, slide-over Settings drawer, and redesigned Cosmetics & Themes views.",
+            "Upgraded In-Game HUD & Target HUD: New Frosted Glass default theme, translucent rounded HUD pills, new Clock widget (24h / Seconds), tabular Coordinates, two-line Potion Effects, and redesigned Target HUD with glowing accent bar, floating COMBO badge, distance pill, and auto-hide when out of combat.",
+            "Fixed 0xc000001d Illegal Instruction Crash on Pre-Haswell CPUs: Replaced C fmod()/FMA3 math in UI animations and rebuilt with universal x86-64 compatibility so older Intel Core (2nd/3rd Gen) & AMD CPUs never crash during Full Optimization.",
         ),
     ),
     (
-        "CRASH & STABILITY FIXES",
+        "RECENT IMPROVEMENTS & STABILITY",
         (
-            "Fixed Windows Event ID 1005 Crash (Older PCs / ThinkPad T430): Removed aggressive EmptyWorkingSet memory-page eviction that caused Windows to close LowCore during downloads.",
-            "Fixed Java Runtime Download Freezes: Throttled OpenJDK download progress callbacks with live MB readouts so downloading Java 21 never locks up the UI.",
-            "Legacy Intel HD GPU & Low-RAM Protection: Automatically skips/disables driver-crashing mods (ImmediatelyFast, RRLS, MoreCulling, EBE, C2ME) on Intel HD 2000–4600 GPUs and scales initial -Xms & G1HeapRegionSize safely for 4–8 GB laptops.",
-            "Windows Stability & Diagnostics: Fixed 64-bit Windows process handle types in CPU affinity & Spotify detection, fixed Discord RPC exit pipe teardown, added built-in English fallbacks for new labels, and added automatic crash logging (~/.lowcorelauncher/launcher_crash.log).",
+            "Discord Rich Presence Skin Face & Privacy Controls (Settings -> General): Shows your live Minecraft head next to the LowCore icon with individual toggles for Skin, Username, MC Version, Activity, and Playtime.",
+            "Fixed Windows Event ID 1005 & Java Download Freezes: Removed aggressive EmptyWorkingSet memory eviction, throttled OpenJDK download progress callbacks, and added legacy Intel HD 2000–4600 GPU & low-RAM protection.",
+            "Windows & Linux Stability: Fixed 64-bit Windows process handles, Discord RPC pipe teardown, automatic crash logging (~/.lowcorelauncher/launcher_crash.log), and in-app Updates-tab changelog.",
         ),
     ),
 )
