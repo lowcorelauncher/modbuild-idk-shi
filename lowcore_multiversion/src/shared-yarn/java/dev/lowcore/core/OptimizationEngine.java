@@ -1,10 +1,13 @@
 package dev.lowcore.core;
 
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.block.BlockState;
 import net.minecraft.block.entity.BeaconBlockEntity;
 import net.minecraft.block.entity.BlockEntity;
+import net.minecraft.block.entity.SignBlockEntity;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.Frustum;
+import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.ExperienceOrbEntity;
 import net.minecraft.entity.ItemEntity;
@@ -13,24 +16,28 @@ import net.minecraft.entity.boss.dragon.EnderDragonEntity;
 import net.minecraft.entity.decoration.ArmorStandEntity;
 import net.minecraft.entity.decoration.ItemFrameEntity;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.particle.ParticleEffect;
+import net.minecraft.particle.ParticleTypes;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
+import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Zero-overhead client optimization engine:
- * - All hot-path mixin checks read O(1) volatile primitive caches refreshed once per tick
+ * - O(1) volatile primitive caches refreshed once per tick
  * - Compact L1-cache-friendly 4096-entry FastMath sin/cos lookup table
- * - Entity, Item/Decor, Behind-Camera cone, and Block Entity distance + frustum culling
- * - Particle spawn distance culling (pre-allocation) + burst cap
- * - Dynamic Adaptive Frame Pacer (auto-tightens distant culling during FPS dips)
+ * - Zero-allocation 3D DDA Wall-Occlusion culling (Entities + Block Entities) with primitive ring cache
+ * - Entity, Dropped-Item render cap, Sign culling, Behind-Camera cone, and Frustum culling
+ * - Pre-allocation particle distance culling + ambient particle culling + per-tick burst cap
+ * - BadOptimizations-style Lightmap GPU update throttling (skips redundant unchanged uploads)
+ * - Dynamic Adaptive Frame Pacer (auto-tightens culling & shadows during FPS dips)
  * - Half-Rate / Paused animated texture atlas uploads
- * - Weather render suppression & Clear Overlays flags
- * - Combat-safe GC memory trimming & Static FOV option sync
+ * - Weather suppression, Vanilla duplicate HUD skipping, Combat-safe GC & Static FOV sync
  */
 public final class OptimizationEngine {
     public static final boolean SODIUM_LOADED = FabricLoader.getInstance().isModLoaded("sodium");
@@ -40,47 +47,73 @@ public final class OptimizationEngine {
     private static final float RAD_TO_INDEX = LUT_SIZE / (float) (Math.PI * 2.0);
     private static final float[] SIN_LUT = new float[LUT_SIZE];
 
+    // Zero-allocation open-addressed occlusion cache (power-of-two size)
+    private static final int OCC_CACHE_SIZE = 1024;
+    private static final int OCC_CACHE_MASK = OCC_CACHE_SIZE - 1;
+    private static final int[] OCC_KEYS = new int[OCC_CACHE_SIZE];
+    private static final long[] OCC_EXPIRE = new long[OCC_CACHE_SIZE];
+    private static final byte[] OCC_RESULT = new byte[OCC_CACHE_SIZE]; // 1 = visible, 2 = occluded
+    private static final BlockPos.Mutable RAY_POS = new BlockPos.Mutable();
+    private static double lastOccCamX, lastOccCamY, lastOccCamZ;
+    private static volatile ClientWorld cWorld;
+
     static {
         for (int i = 0; i < LUT_SIZE; i++) {
             SIN_LUT[i] = (float) Math.sin((i + 0.5f) * (Math.PI * 2.0) / LUT_SIZE);
         }
     }
 
-    // O(1) volatile hot-path caches refreshed once per tick (zero HashMap/List scans in render/math loops!)
+    // O(1) volatile hot-path caches refreshed once per tick
     private static volatile boolean cAuthorized = true;
     private static volatile boolean cFastMath;
     private static volatile boolean cSkipVignette;
     private static volatile boolean cDisableFog;
-    private static volatile int cAnimTexMode; // 0 = normal, 1 = half-rate (1 in 4 ticks), 2 = paused
+    private static volatile int cAnimTexMode; // 0 = normal, 1 = quarter-rate, 2 = paused
     private static volatile int cUnfocusedFps = -1;
     private static volatile int cMenuFps = -1;
     private static volatile boolean cBoostEnabled;
     private static volatile boolean cItemCull;
     private static volatile double cItemDistSq;
+    private static volatile int cMaxItemsPerFrame = 96;
     private static volatile boolean cEntityCull;
     private static volatile double cEntityDistSq;
     private static volatile boolean cBehindCamCull;
+    private static volatile boolean cWallOcclusion;
     private static volatile boolean cBlockEntityCull;
     private static volatile double cBlockEntityDistSq;
+    private static volatile boolean cSignCull;
+    private static volatile double cSignDistSq;
     private static volatile boolean cParticleDistCull;
     private static volatile double cParticleDistSq;
+    private static volatile boolean cAmbientParticleCull;
+    private static volatile double cAmbientParticleDistSq;
     private static volatile boolean cParticleLimit;
     private static volatile int cMaxParticles;
+    private static volatile int cMaxParticlesPerTick = 64;
+    private static volatile boolean cLightmapCache;
+    private static volatile boolean cLightmapDirty = true;
+    private static volatile boolean cSkipVanillaPotions;
     private static volatile float cWeatherRain = -1f;
     private static volatile float cWeatherThunder = -1f;
     private static volatile boolean cClearPortal;
     private static volatile boolean cClearSpyglass;
     private static volatile boolean cClearOverlay;
 
-    // Cached camera vectors for O(1) distance & behind-cam culling
+    // Cached camera vectors & per-frame counters
     private static volatile double cCamX, cCamY, cCamZ;
     private static volatile double cLookX, cLookY, cLookZ = 1.0;
     private static volatile boolean cHasPlayer;
     private static volatile int cAnimTickCounter;
+    private static int cLightmapSkipCounter;
+    private static int cItemsRenderedWindow;
+    private static long cItemsWindowMs;
+    private static int cParticlesThisTick;
+    private static int cLastLightmapSignature;
 
     // Dynamic Adaptive Frame Pacer state
     public static volatile float dynamicScaleFactor = 1.0f;
     private static Double savedFovEffectScale;
+    private static Boolean savedShadowsByPacer;
 
     private static long lastGcAt;
     private static final AtomicInteger WORKER_IDS = new AtomicInteger(1);
@@ -154,51 +187,97 @@ public final class OptimizationEngine {
 
     // ---- O(1) Zero-Allocation Hot-Path Queries ----
 
-    public static boolean useFastMath() {
-        return cFastMath;
-    }
-
-    public static boolean shouldSkipVignette() {
-        return cSkipVignette;
-    }
-
-    public static boolean shouldDisableFog() {
-        return cDisableFog;
-    }
+    public static boolean useFastMath() { return cFastMath; }
+    public static boolean shouldSkipVignette() { return cSkipVignette; }
+    public static boolean shouldDisableFog() { return cDisableFog; }
+    public static boolean shouldSkipVanillaPotions() { return cSkipVanillaPotions; }
 
     public static boolean shouldSkipAnimatedTextures() {
         int mode = cAnimTexMode;
         if (mode == 0) return false;
         if (mode >= 2) return true;
-        return (cAnimTickCounter & 3) != 0; // Half/Quarter-rate: 75% fewer GPU atlas uploads
+        return (cAnimTickCounter & 3) != 0;
     }
 
-    public static float weatherOverrideRain() {
-        return cWeatherRain;
+    public static boolean shouldSkipLightmapUpdate() {
+        if (!cLightmapCache || cLightmapDirty) {
+            cLightmapDirty = false;
+            cLightmapSkipCounter = 0;
+            return false;
+        }
+        cLightmapSkipCounter++;
+        if ((cLightmapSkipCounter & 3) != 0) {
+            return true;
+        }
+        return false;
     }
 
-    public static float weatherOverrideThunder() {
-        return cWeatherThunder;
+    public static float weatherOverrideRain() { return cWeatherRain; }
+    public static float weatherOverrideThunder() { return cWeatherThunder; }
+    public static boolean shouldClearPortal() { return cClearPortal; }
+    public static boolean shouldClearSpyglass() { return cClearSpyglass; }
+    public static boolean shouldClearScreenOverlay() { return cClearOverlay; }
+    public static int getUnfocusedFpsLimit() { return cUnfocusedFps; }
+    public static int getMenuFpsLimit() { return cMenuFps; }
+
+    /**
+     * Zero-allocation voxel raymarch checking if a solid opaque wall blocks line-of-sight
+     * from camera eye to target point. Uses BlockState.isSolidBlock && isOpaque so glass,
+     * leaves, slabs, stairs, water, and fences NEVER falsely occlude.
+     */
+    private static boolean isPointBlockedByWall(ClientWorld world, double tx, double ty, double tz, double dist) {
+        if (world == null || dist < 4.5) return false;
+        double startX = cCamX;
+        double startY = cCamY;
+        double startZ = cCamZ;
+        double invDist = 1.0 / dist;
+        double stepX = (tx - startX) * invDist * 0.85;
+        double stepY = (ty - startY) * invDist * 0.85;
+        double stepZ = (tz - startZ) * invDist * 0.85;
+        int steps = Math.min(44, (int) ((dist - 1.5) / 0.85));
+        double rx = startX + stepX;
+        double ry = startY + stepY;
+        double rz = startZ + stepZ;
+        int lastBx = Integer.MIN_VALUE, lastBy = Integer.MIN_VALUE, lastBz = Integer.MIN_VALUE;
+        for (int i = 0; i < steps; i++) {
+            int bx = (int) Math.floor(rx);
+            int by = (int) Math.floor(ry);
+            int bz = (int) Math.floor(rz);
+            if (bx != lastBx || by != lastBy || bz != lastBz) {
+                lastBx = bx;
+                lastBy = by;
+                lastBz = bz;
+                RAY_POS.set(bx, by, bz);
+                BlockState state = world.getBlockState(RAY_POS);
+                if (state.isOpaque() && state.isSolidBlock(world, RAY_POS)) {
+                    return true;
+                }
+            }
+            rx += stepX;
+            ry += stepY;
+            rz += stepZ;
+        }
+        return false;
     }
 
-    public static boolean shouldClearPortal() {
-        return cClearPortal;
-    }
+    private static boolean isOccludedCached(int key, double tx, double ty1, double ty2, double tz, double distSq) {
+        if (!cWallOcclusion || !cHasPlayer || distSq < 36.0) return false; // Never wall-cull within 6 blocks
+        ClientWorld world = cWorld;
+        if (world == null) return false;
 
-    public static boolean shouldClearSpyglass() {
-        return cClearSpyglass;
-    }
+        int slot = (key * 0x9E3779B9) & OCC_CACHE_MASK;
+        long now = System.currentTimeMillis();
+        if (OCC_KEYS[slot] == key && now < OCC_EXPIRE[slot]) {
+            return OCC_RESULT[slot] == 2;
+        }
 
-    public static boolean shouldClearScreenOverlay() {
-        return cClearOverlay;
-    }
-
-    public static int getUnfocusedFpsLimit() {
-        return cUnfocusedFps;
-    }
-
-    public static int getMenuFpsLimit() {
-        return cMenuFps;
+        double dist = Math.sqrt(distSq);
+        boolean occluded = isPointBlockedByWall(world, tx, ty1, tz, dist)
+                && (ty2 == ty1 || isPointBlockedByWall(world, tx, ty2, tz, dist));
+        OCC_KEYS[slot] = key;
+        OCC_EXPIRE[slot] = now + 110L;
+        OCC_RESULT[slot] = occluded ? (byte) 2 : (byte) 1;
+        return occluded;
     }
 
     public static boolean shouldSkipEntityRender(Entity entity, Frustum frustum, double camX, double camY, double camZ) {
@@ -215,13 +294,23 @@ public final class OptimizationEngine {
         double dz = entity.getZ() - camZ;
         double distSq = dx * dx + dy * dy + dz * dz;
 
-        if (cItemCull && (entity instanceof ItemEntity
-                || entity instanceof ExperienceOrbEntity
-                || entity instanceof ItemFrameEntity
-                || entity instanceof ArmorStandEntity)) {
+        boolean isDropped = entity instanceof ItemEntity || entity instanceof ExperienceOrbEntity;
+        if (cItemCull && (isDropped || entity instanceof ItemFrameEntity || entity instanceof ArmorStandEntity)) {
             if (distSq > cItemDistSq) {
                 ClientState.entitiesCulledThisFrame++;
                 return true;
+            }
+            if (isDropped) {
+                long now = System.currentTimeMillis();
+                if (now - cItemsWindowMs > 16L) {
+                    cItemsWindowMs = now;
+                    cItemsRenderedWindow = 0;
+                }
+                if (cItemsRenderedWindow >= cMaxItemsPerFrame && distSq > 49.0) {
+                    ClientState.entitiesCulledThisFrame++;
+                    return true;
+                }
+                cItemsRenderedWindow++;
             }
         }
 
@@ -230,7 +319,7 @@ public final class OptimizationEngine {
                 ClientState.entitiesCulledThisFrame++;
                 return true;
             }
-            if (cBehindCamCull && distSq > 196.0) { // > 14 blocks behind camera cone
+            if (cBehindCamCull && distSq > 196.0) {
                 double dot = dx * cLookX + dy * cLookY + dz * cLookZ;
                 if (dot < 0.0 && (dot * dot) > (0.09 * distSq)) {
                     ClientState.entitiesCulledThisFrame++;
@@ -244,34 +333,94 @@ public final class OptimizationEngine {
                     return true;
                 }
             }
+            if (cWallOcclusion && distSq > 49.0) {
+                double halfH = Math.max(0.35, entity.getHeight() * 0.5);
+                if (isOccludedCached(entity.getId() ^ 0x13579BDF,
+                        entity.getX(), entity.getY() + 0.35, entity.getY() + halfH * 1.7, entity.getZ(), distSq)) {
+                    ClientState.entitiesCulledThisFrame++;
+                    return true;
+                }
+            }
         }
         return false;
     }
 
     public static boolean shouldSkipBlockEntity(BlockEntity blockEntity) {
-        if (!cBlockEntityCull || !cHasPlayer || blockEntity == null || blockEntity instanceof BeaconBlockEntity) {
+        if (!cHasPlayer || blockEntity == null || blockEntity instanceof BeaconBlockEntity) {
             return false;
         }
+        if (!cBlockEntityCull && !cSignCull && !cWallOcclusion) return false;
         BlockPos pos = blockEntity.getPos();
-        double dx = (pos.getX() + 0.5) - cCamX;
-        double dy = (pos.getY() + 0.5) - cCamY;
-        double dz = (pos.getZ() + 0.5) - cCamZ;
-        if ((dx * dx + dy * dy + dz * dz) > cBlockEntityDistSq) {
+        double bx = pos.getX() + 0.5;
+        double by = pos.getY() + 0.5;
+        double bz = pos.getZ() + 0.5;
+        double dx = bx - cCamX;
+        double dy = by - cCamY;
+        double dz = bz - cCamZ;
+        double distSq = dx * dx + dy * dy + dz * dz;
+
+        if (cSignCull && blockEntity instanceof SignBlockEntity && distSq > cSignDistSq) {
             ClientState.blockEntitiesCulledThisFrame++;
             return true;
+        }
+        if (cBlockEntityCull && distSq > cBlockEntityDistSq) {
+            ClientState.blockEntitiesCulledThisFrame++;
+            return true;
+        }
+        if (cWallOcclusion && distSq > 64.0) {
+            int key = (pos.getX() * 73856093) ^ (pos.getY() * 19349663) ^ (pos.getZ() * 83492791);
+            if (isOccludedCached(key, bx, by, by, bz, distSq)) {
+                ClientState.blockEntitiesCulledThisFrame++;
+                return true;
+            }
         }
         return false;
     }
 
     public static boolean shouldCullParticleAt(double x, double y, double z) {
-        if (!cParticleDistCull || !cHasPlayer) return false;
+        return shouldCullParticle(null, x, y, z);
+    }
+
+    public static boolean shouldCullParticle(ParticleEffect effect, double x, double y, double z) {
+        if (!cHasPlayer) return false;
+        if (cParticleLimit) {
+            if (cParticlesThisTick >= cMaxParticlesPerTick) {
+                ClientState.particlesSkippedThisSec++;
+                return true;
+            }
+        }
         double dx = x - cCamX;
         double dy = y - cCamY;
         double dz = z - cCamZ;
-        if ((dx * dx + dy * dy + dz * dz) > cParticleDistSq) {
+        double distSq = dx * dx + dy * dy + dz * dz;
+
+        if (cParticleDistCull && distSq > cParticleDistSq) {
             ClientState.particlesSkippedThisSec++;
             return true;
         }
+        if (cAmbientParticleCull && effect != null && distSq > cAmbientParticleDistSq) {
+            var type = effect.getType();
+            if (type == ParticleTypes.RAIN
+                    || type == ParticleTypes.SMOKE
+                    || type == ParticleTypes.LARGE_SMOKE
+                    || type == ParticleTypes.CAMPFIRE_COSY_SMOKE
+                    || type == ParticleTypes.CAMPFIRE_SIGNAL_SMOKE
+                    || type == ParticleTypes.PORTAL
+                    || type == ParticleTypes.DRIPPING_WATER
+                    || type == ParticleTypes.FALLING_WATER
+                    || type == ParticleTypes.DRIPPING_LAVA
+                    || type == ParticleTypes.FALLING_LAVA
+                    || type == ParticleTypes.BUBBLE
+                    || type == ParticleTypes.UNDERWATER
+                    || type == ParticleTypes.ASH
+                    || type == ParticleTypes.WHITE_ASH
+                    || type == ParticleTypes.MYCELIUM
+                    || type == ParticleTypes.SPORE_BLOSSOM_AIR) {
+                ClientState.particlesSkippedThisSec++;
+                return true;
+            }
+        }
+        cParticlesThisTick++;
         return false;
     }
 
@@ -292,17 +441,19 @@ public final class OptimizationEngine {
             return;
         }
         cAnimTickCounter++;
+        cParticlesThisTick = 0;
         ClientState.entitiesCulledThisFrame = 0;
         ClientState.blockEntitiesCulledThisFrame = 0;
+        cWorld = client.world;
 
-        // Dynamic Adaptive Frame Pacer (smoothly tightens distant culling if FPS dips below target)
+        // Dynamic Adaptive Frame Pacer
         Module pacer = ModuleManager.get("frame_pacer");
         if (pacer != null && pacer.enabled) {
             int targetFps = Math.max(30, (int) Math.round(pacer.number("targetFps")));
             float minScale = (float) Math.max(0.45, Math.min(0.95, pacer.number("minScale") / 100.0));
             int fps = client.getCurrentFps();
             if (fps > 0 && fps < targetFps * 0.90) {
-                dynamicScaleFactor = Math.max(minScale, dynamicScaleFactor - 0.03f);
+                dynamicScaleFactor = Math.max(minScale, dynamicScaleFactor - 0.035f);
             } else if (fps >= targetFps * 0.98) {
                 dynamicScaleFactor = Math.min(1.0f, dynamicScaleFactor + 0.015f);
             }
@@ -311,7 +462,7 @@ public final class OptimizationEngine {
         }
         float scale = dynamicScaleFactor;
 
-        // Refresh camera vectors once per tick
+        // Refresh camera vectors & invalidate wall-occlusion cache if camera moved > 0.6 blocks
         if (client.player != null) {
             cHasPlayer = true;
             cCamX = client.player.getX();
@@ -321,6 +472,16 @@ public final class OptimizationEngine {
             cLookX = look.x;
             cLookY = look.y;
             cLookZ = look.z;
+
+            double cdx = cCamX - lastOccCamX;
+            double cdy = cCamY - lastOccCamY;
+            double cdz = cCamZ - lastOccCamZ;
+            if ((cdx * cdx + cdy * cdy + cdz * cdz) > 0.36) {
+                lastOccCamX = cCamX;
+                lastOccCamY = cCamY;
+                lastOccCamZ = cCamZ;
+                Arrays.fill(OCC_EXPIRE, 0L);
+            }
         } else {
             cHasPlayer = false;
         }
@@ -334,6 +495,7 @@ public final class OptimizationEngine {
         cItemCull = boostOn && boost.bool("itemCulling");
         double itemD = boostOn ? Math.max(4.0, boost.number("itemDistance") * scale) : 64.0;
         cItemDistSq = itemD * itemD;
+        cMaxItemsPerFrame = boostOn ? Math.max(16, (int) Math.round(boost.number("maxItems") * scale)) : 256;
         cEntityCull = boostOn && boost.bool("entityCulling");
         double entD = boostOn ? Math.max(12.0, boost.number("entityDistance") * scale) : 128.0;
         cEntityDistSq = entD * entD;
@@ -343,8 +505,12 @@ public final class OptimizationEngine {
         cParticleDistCull = boostOn && boost.bool("particleDistanceCull");
         double pD = boostOn ? Math.max(6.0, boost.number("particleDistance") * scale) : 64.0;
         cParticleDistSq = pD * pD;
+        cAmbientParticleCull = boostOn && boost.bool("ambientParticleCull");
+        double ambD = Math.max(4.0, 11.0 * scale);
+        cAmbientParticleDistSq = ambD * ambD;
         cParticleLimit = boostOn && boost.bool("particleLimit");
         cMaxParticles = boostOn ? Math.max(40, (int) Math.round(boost.number("maxParticles") * scale)) : 4000;
+        cMaxParticlesPerTick = boostOn ? Math.max(12, Math.min(120, cMaxParticles / 8)) : 256;
         cUnfocusedFps = (boostOn && boost.bool("unfocusedCap"))
                 ? Math.max(5, Math.min(60, (int) Math.round(boost.number("unfocusedFps")))) : -1;
         cMenuFps = (boostOn && boost.bool("menuFpsCap"))
@@ -358,6 +524,22 @@ public final class OptimizationEngine {
 
         cDisableFog = renderOn && renderOpt.bool("noFog");
         cBehindCamCull = chunkOn && chunkOpt.bool("behindCamCull");
+        cWallOcclusion = chunkOn && chunkOpt.bool("wallOcclusion");
+        cSignCull = renderOn && renderOpt.bool("signCulling");
+        double signD = renderOn ? Math.max(6.0, renderOpt.number("signDistance") * scale) : 64.0;
+        cSignDistSq = signD * signD;
+        cLightmapCache = chunkOn && chunkOpt.bool("lightmapCache");
+
+        // Compute lightweight lightmap state signature so real lighting changes update immediately
+        int lmSig = (ModuleManager.isEnabled("fullbright") ? 1 : 0)
+                | (client.world != null ? ((int) (client.world.getTimeOfDay() / 20L) << 2) : 0)
+                | (client.player != null && !client.player.getStatusEffects().isEmpty() ? 2 : 0)
+                | (client.world != null && client.world.getLightningTicksLeft() > 0 ? 16 : 0);
+        if (lmSig != cLastLightmapSignature) {
+            cLastLightmapSignature = lmSig;
+            cLightmapDirty = true;
+        }
+
         if (renderOn && renderOpt.bool("skipAnimatedTextures")) {
             cAnimTexMode = 2;
         } else if (chunkOn && chunkOpt.bool("halfRateTextures")) {
@@ -366,17 +548,21 @@ public final class OptimizationEngine {
             cAnimTexMode = 0;
         }
 
-        // Weather override (Weather Changer takes precedence, else Chunk Optimizer hideWeather)
+        // Duplicate vanilla HUD skipping
+        Module potHud = ModuleManager.get("potion_effects");
+        cSkipVanillaPotions = potHud != null && potHud.enabled && potHud.bool("hideVanilla");
+
+        // Weather override
         Module weather = ModuleManager.get("no_weather");
         if (weather != null && weather.enabled) {
             int mode = weather.setting("mode").getInt();
-            if (mode == 0) { // Clear
+            if (mode == 0) {
                 cWeatherRain = 0.0f;
                 cWeatherThunder = 0.0f;
-            } else if (mode == 1) { // Rain
+            } else if (mode == 1) {
                 cWeatherRain = 1.0f;
                 cWeatherThunder = 0.0f;
-            } else { // Thunder
+            } else {
                 cWeatherRain = 1.0f;
                 cWeatherThunder = 1.0f;
             }
@@ -395,12 +581,23 @@ public final class OptimizationEngine {
         cClearSpyglass = ovOn && clearOv.bool("spyglass");
         cClearOverlay = ovOn && clearOv.bool("pumpkin");
 
-        // Vanilla option sync: Entity Shadows, Biome Blend, Static FOV
-        if ((renderOn && renderOpt.bool("disableShadows")) || (chunkOn && chunkOpt.bool("noShadows"))) {
+        // Vanilla option sync: Entity Shadows (including dynamic pacer suppression), Biome Blend, Static FOV
+        boolean forceNoShadows = (renderOn && renderOpt.bool("disableShadows")) || (chunkOn && chunkOpt.bool("noShadows"));
+        if (forceNoShadows) {
+            savedShadowsByPacer = null;
             if (Boolean.TRUE.equals(client.options.getEntityShadows().getValue())) {
                 client.options.getEntityShadows().setValue(false);
             }
+        } else if (pacer != null && pacer.enabled && dynamicScaleFactor < 0.78f) {
+            if (Boolean.TRUE.equals(client.options.getEntityShadows().getValue())) {
+                savedShadowsByPacer = Boolean.TRUE;
+                client.options.getEntityShadows().setValue(false);
+            }
+        } else if (Boolean.TRUE.equals(savedShadowsByPacer) && dynamicScaleFactor >= 0.92f) {
+            client.options.getEntityShadows().setValue(true);
+            savedShadowsByPacer = null;
         }
+
         if (chunkOn && chunkOpt.bool("lowBiomeBlend")) {
             Integer curBlend = client.options.getBiomeBlendRadius().getValue();
             if (curBlend != null && curBlend > 1) {
@@ -422,7 +619,7 @@ public final class OptimizationEngine {
             savedFovEffectScale = null;
         }
 
-        // Combat-safe Smart Memory Optimizer (defers GC while in PvP unless heap >= 92%)
+        // Combat-safe Smart Memory Optimizer
         Module memOpt = ModuleManager.get("memory_optimizer");
         if (memOpt != null && memOpt.enabled) {
             long now = System.currentTimeMillis();
@@ -450,12 +647,14 @@ public final class OptimizationEngine {
             boost.setting("entityDistance").setValue(42.0);
             boost.setting("itemCulling").setValue(true);
             boost.setting("itemDistance").setValue(18.0);
+            boost.setting("maxItems").setValue(48.0);
             boost.setting("blockEntityCulling").setValue(true);
             boost.setting("blockEntityDistance").setValue(30.0);
             boost.setting("particleLimit").setValue(true);
-            boost.setting("maxParticles").setValue(450.0);
+            boost.setting("maxParticles").setValue(400.0);
             boost.setting("particleDistanceCull").setValue(true);
             boost.setting("particleDistance").setValue(22.0);
+            boost.setting("ambientParticleCull").setValue(true);
             boost.setting("skipVignette").setValue(true);
             boost.setting("unfocusedCap").setValue(true);
             boost.setting("unfocusedFps").setValue(15.0);
@@ -467,12 +666,16 @@ public final class OptimizationEngine {
             renderOpt.setEnabled(true);
             renderOpt.setting("disableShadows").setValue(true);
             renderOpt.setting("noFog").setValue(true);
+            renderOpt.setting("signCulling").setValue(true);
+            renderOpt.setting("signDistance").setValue(18.0);
             renderOpt.setting("skipAnimatedTextures").setValue(false);
         }
         Module chunkOpt = ModuleManager.get("chunk_optimizer");
         if (chunkOpt != null) {
             chunkOpt.setEnabled(true);
             chunkOpt.setting("behindCamCull").setValue(true);
+            chunkOpt.setting("wallOcclusion").setValue(true);
+            chunkOpt.setting("lightmapCache").setValue(true);
             chunkOpt.setting("halfRateTextures").setValue(true);
             chunkOpt.setting("hideWeather").setValue(true);
             chunkOpt.setting("noShadows").setValue(true);

@@ -1,0 +1,25 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "lowcore:font/lowcore_badge.png",
+      "ascent": 8,
+      "height": 9,
+      "chars": ["\uE001"]
+    },
+    {
+      "type": "bitmap",
+      "file": "lowcore:font/lowcore_badge_pro.png",
+      "ascent": 8,
+      "height": 9,
+      "chars": ["\uE002"]
+    },
+    {
+      "type": "bitmap",
+      "file": "lowcore:font/lowcore_badge_crimson.png",
+      "ascent": 8,
+      "height": 9,
+      "chars": ["\uE003"]
+    }
+  ]
+}

@@ -220,6 +220,18 @@ def _build_launch_handshake(is_premium: bool = False, username: str = "Player") 
         f"-Dlowcore.launch.tier={tier}",
         f"-Dlowcore.launch.user={uname}",
     ]
+    try:
+        from core import license as _lc_license
+        fb_proj = (getattr(_lc_license, "FIREBASE_PROJECT_ID", "") or "").strip()
+        pres_url = (getattr(_lc_license, "PRESENCE_API_URL", "") or "").strip()
+        if fb_proj:
+            env["LOWCORE_PRESENCE_FIREBASE"] = fb_proj
+            jvm_props.append(f"-Dlowcore.presence.firebase={fb_proj}")
+        if pres_url:
+            env["LOWCORE_PRESENCE_URL"] = pres_url
+            jvm_props.append(f"-Dlowcore.presence.url={pres_url}")
+    except Exception:
+        pass
     return env, jvm_props
 
 
@@ -406,6 +418,24 @@ class GameLauncher:
         qp_srv = (str(quickplay_server or "").strip()) if is_premium else ""
         if qp_srv and "--quickPlayMultiplayer" not in cmd:
             cmd.extend(["--quickPlayMultiplayer", qp_srv])
+
+        # Dedicated GPU enforcement, OpenGL driver threading, and Linux GameMode
+        try:
+            from core.optimization import OptimizationEngine
+            if OptimizationEngine.ensure_windows_high_perf_gpu(cmd[0]) and self.log_callback:
+                self.log_callback("[OPT] Windows High-Performance GPU forced for Java runtime")
+            gpu_notes = OptimizationEngine.build_gpu_env_overrides(launch_env)
+            if gpu_notes and self.log_callback:
+                self.log_callback(f"[OPT] GPU Driver Boost: {', '.join(gpu_notes)}")
+        except Exception:
+            pass
+
+        if sys.platform.startswith("linux") and cmd and cmd[0] != "gamemoderun":
+            gm = shutil.which("gamemoderun")
+            if gm:
+                cmd = [gm] + cmd
+                if self.log_callback:
+                    self.log_callback("[OPT] Feral GameMode active (CPU performance governor + I/O priority)")
 
         if self.log_callback:
             tier_lbl = "PRO" if is_premium else "FREE"

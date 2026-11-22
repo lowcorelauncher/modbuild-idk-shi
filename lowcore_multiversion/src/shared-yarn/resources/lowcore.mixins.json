@@ -22,7 +22,10 @@
     "NameTagMixin",
     "ParticleManagerMixin",
     "PlayerCapeMixin",
+    "PlayerListHudMixin",
+    "ScreenWatermarkMixin",
     "ScreenshotRecorderMixin",
+    "SelfNameTagMixin",
     "SpriteAtlasTextureMixin",
     "WorldMixin"
   ],

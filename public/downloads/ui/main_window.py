@@ -3456,6 +3456,7 @@ class LaunchWorker(QRunnable):
                     multicore_enabled=multicore_on,
                     cpu_threads=multicore_threads,
                     cpu_cores=multicore_cores,
+                    java_bin=java_bin or "",
                 )
             except TypeError:
                 try:
@@ -3463,23 +3464,33 @@ class LaunchWorker(QRunnable):
                         self.ram_mb,
                         multicore_enabled=multicore_on,
                         cpu_threads=multicore_threads,
+                        cpu_cores=multicore_cores,
                     )
                 except TypeError:
                     jvm_flags = OptimizationEngine.build_high_tier_jvm_args(self.ram_mb)
 
+            using_g1gc = any(str(f) == "-XX:+UseG1GC" for f in jvm_flags)
             launch_profile = str((cfg.get("launch_profile", "fully_optimized") if cfg else "fully_optimized") or "fully_optimized").lower()
             if launch_profile == "pvp":
-                jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
-                jvm_flags.extend(["-XX:MaxGCPauseMillis=10", "-Dlowcore.profile=pvp"])
+                if using_g1gc:
+                    jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
+                    jvm_flags.append("-XX:MaxGCPauseMillis=10")
+                jvm_flags.append("-Dlowcore.profile=pvp")
             elif launch_profile == "fps":
-                jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
-                jvm_flags.extend(["-XX:MaxGCPauseMillis=20", "-Dlowcore.profile=fps", "-Dlowcore.aggressiveCull=true"])
+                if using_g1gc:
+                    jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
+                    jvm_flags.append("-XX:MaxGCPauseMillis=20")
+                jvm_flags.extend(["-Dlowcore.profile=fps", "-Dlowcore.aggressiveCull=true"])
             elif launch_profile == "fully_optimized":
-                jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
-                jvm_flags.extend(["-XX:MaxGCPauseMillis=15", "-Dlowcore.profile=fully_optimized", "-Dlowcore.aggressiveCull=true"])
+                if using_g1gc:
+                    jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
+                    jvm_flags.append("-XX:MaxGCPauseMillis=15")
+                jvm_flags.extend(["-Dlowcore.profile=fully_optimized", "-Dlowcore.aggressiveCull=true"])
             elif launch_profile == "shaders":
-                jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
-                jvm_flags.extend(["-XX:MaxGCPauseMillis=35", "-Dlowcore.profile=shaders"])
+                if using_g1gc:
+                    jvm_flags = [f for f in jvm_flags if not str(f).startswith("-XX:MaxGCPauseMillis=")]
+                    jvm_flags.append("-XX:MaxGCPauseMillis=35")
+                jvm_flags.append("-Dlowcore.profile=shaders")
             else:
                 jvm_flags.append("-Dlowcore.profile=balanced")
 
@@ -3492,9 +3503,10 @@ class LaunchWorker(QRunnable):
                 active_cores = max(2, total_cores - 1) if multicore_on else 1
                 resolved_threads = max(2, active_cores) if multicore_on else 1
 
+            gc_label = "Generational ZGC (sub-ms pauses)" if any(str(f) == "-XX:+UseZGC" for f in jvm_flags) else "Modern Tuned G1GC"
             self.signals.log.emit(
                 f"[OPT] Multicore Engine: {'ENABLED' if multicore_on else 'SINGLE-CORE'} "
-                f"({active_cores} active CPU cores, {resolved_threads} GC/JIT/worker threads, {total_cores} cores detected)"
+                f"({active_cores} active CPU cores, {resolved_threads} GC/JIT/worker threads, {total_cores} cores detected · GC: {gc_label})"
             )
 
             # Timing of the game process itself (launcher-side messages start with "[CLIENT]")

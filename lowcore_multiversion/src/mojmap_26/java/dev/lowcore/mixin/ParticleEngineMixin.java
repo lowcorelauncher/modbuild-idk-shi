@@ -23,7 +23,7 @@ public class ParticleEngineMixin {
     private void lowcore$cullDistantParticle(ParticleOptions options, double x, double y, double z,
                                             double xSpeed, double ySpeed, double zSpeed,
                                             CallbackInfoReturnable<Particle> cir) {
-        if (OptimizationEngine.shouldCullParticleAt(x, y, z)) {
+        if (OptimizationEngine.shouldCullParticle(options, x, y, z)) {
             cir.setReturnValue(null);
         }
     }

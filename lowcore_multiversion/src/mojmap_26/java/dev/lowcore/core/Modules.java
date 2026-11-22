@@ -84,6 +84,8 @@ public final class Modules {
         fpsBoost.add(Setting.bool("itemCulling", "Item & Decor Culling", true)
                 .describe("Aggressively culls dropped items, XP orbs, item frames and armor stands at shorter range."));
         fpsBoost.add(Setting.number("itemDistance", "Item cull distance", 20, 8, 64, 4));
+        fpsBoost.add(Setting.number("maxItems", "Max rendered drops", 64, 16, 256, 8)
+                .describe("Caps simultaneously rendered dropped items per frame to prevent farm/loot pile lag."));
         fpsBoost.add(Setting.bool("blockEntityCulling", "Block Entity Culling", true)
                 .describe("Skips rendering distant chests, signs, banners, beds and skulls (beacons kept visible)."));
         fpsBoost.add(Setting.number("blockEntityDistance", "Block entity distance", 36, 12, 96, 4));
@@ -93,6 +95,8 @@ public final class Modules {
         fpsBoost.add(Setting.bool("particleDistanceCull", "Particle Distance Cull", true)
                 .describe("Cancels particle creation beyond range before allocation."));
         fpsBoost.add(Setting.number("particleDistance", "Particle distance", 28, 8, 64, 4));
+        fpsBoost.add(Setting.bool("ambientParticleCull", "Cull Ambient Particles", true)
+                .describe("Drops decorative smoke, spore, rain splash, and portal spam while keeping combat & crit particles."));
         fpsBoost.add(Setting.bool("skipVignette", "Skip Vignette Overlay", true)
                 .describe("Removes dark screen-edge vignette texture overdraw."));
         fpsBoost.add(Setting.bool("unfocusedCap", "Unfocused FPS Limit", true)
@@ -103,20 +107,27 @@ public final class Modules {
         fpsBoost.add(Setting.number("menuFps", "Menu FPS cap", 30, 15, 120, 5));
 
         Module renderOpt = make("render_optimizer", "Fast Render & Fog",
-                "Removes heavy fog passes, costly entity shadows, and optional animated texture ticks.",
+                "Removes heavy fog passes, costly entity shadows, distant sign text, and optional animated texture ticks.",
                 Category.PERFORMANCE, true);
         renderOpt.add(Setting.bool("noFog", "Disable World Fog", false)
                 .describe("Skips fog shader calculations for cleaner visibility and faster frames."));
         renderOpt.add(Setting.bool("disableShadows", "Disable Entity Shadows", true)
                 .describe("Keeps ground shadow blobs off on entities for extra FPS in crowds."));
+        renderOpt.add(Setting.bool("signCulling", "Sign Distance Culling", true)
+                .describe("Skips rendering distant sign & hanging-sign text beyond readable range."));
+        renderOpt.add(Setting.number("signDistance", "Sign render distance", 22, 6, 48, 2));
         renderOpt.add(Setting.bool("skipAnimatedTextures", "Pause Animated Textures", false)
                 .describe("Skips animated block & fluid texture uploads every tick for lower-end GPUs."));
 
         Module chunkOpt = make("chunk_optimizer", "Chunk & World Boost",
-                "Behind-camera cone culling, half-rate texture animations, zero weather overdraw, and vanilla graphics tuning.",
+                "3D wall-occlusion raycasting, lightmap caching, behind-camera culling, half-rate textures, and fast biome blend.",
                 Category.PERFORMANCE, true);
         chunkOpt.add(Setting.bool("behindCamCull", "Behind-Camera Cone Cull", true)
                 .describe("Skips distant non-player entities and block entities completely behind your camera view."));
+        chunkOpt.add(Setting.bool("wallOcclusion", "Wall Occlusion Culling", true)
+                .describe("Zero-allocation 3D raycast hides chests, mobs, and block entities completely behind solid walls."));
+        chunkOpt.add(Setting.bool("lightmapCache", "Lightmap Update Cache", true)
+                .describe("Skips redundant GPU lightmap texture uploads when sky/ambient light hasn't changed."));
         chunkOpt.add(Setting.bool("halfRateTextures", "Half-Rate Texture Ticks", true)
                 .describe("Updates animated block and fluid atlases every other tick to cut GPU upload stalls."));
         chunkOpt.add(Setting.bool("hideWeather", "Suppress Weather Overdraw", false)
@@ -207,13 +218,21 @@ public final class Modules {
                 Category.VISUALS, false);
         bob.add(Setting.number("intensity", "Bobbing (%)", 0, 0, 100, 5));
 
-        Module nametag = make("nametag_prefix", "NameTag Badge",
-                "Shows a customizable LowCore tag before your own nametag.",
+        Module nametag = make("nametag_prefix", "LowCore Tag",
+                "Displays the LowCore icon (and Golden PRO emblem) next to LowCore players' nametags, Tab list, and menus.",
                 Category.VISUALS, true);
-        nametag.add(Setting.text("tag", "Prefix label", "LOWCORE"));
-        nametag.add(Setting.color("color", "Badge color", 0xFFFF6B35));
+        nametag.add(Setting.mode("iconStyle", "Icon Style", 0,
+                "Auto (Gold PRO)", "Classic White", "Crimson", "Chroma [PRO]", "Text Tag"));
+        nametag.add(Setting.bool("showSelf", "Show Own Tag (F5)", true));
+        nametag.add(Setting.bool("showOthers", "Show Other LowCore Players", true));
+        nametag.add(Setting.bool("showTabIcon", "Show in Tab List", true));
+        nametag.add(Setting.bool("goldName", "Golden Name [PRO]", true));
+        nametag.add(Setting.bool("showTextTag", "Also Show [TAG] Text", false));
+        nametag.add(Setting.text("tag", "Custom Tag Text", "LOWCORE"));
+        nametag.add(Setting.color("color", "Custom Color", 0xFFFFD447));
         nametag.add(Setting.bool("crown", "Pro Star Prefix [PRO]", true));
-        nametag.add(Setting.bool("chroma", "Chroma Tag [PRO]", false));
+        nametag.add(Setting.bool("chroma", "Chroma Glow [PRO]", false));
+        nametag.add(Setting.bool("watermark", "Inv & ESC Watermark", true));
     }
 
     // -------------------------------------------------------------------------
@@ -421,6 +440,8 @@ public final class Modules {
         potions.add(Setting.bool("amplifier", "Amplifier", true));
         potions.add(Setting.bool("time", "Time", true));
         potions.add(Setting.bool("ambient", "Ambient", true));
+        potions.add(Setting.bool("hideVanilla", "Hide Vanilla Icons", true)
+                .describe("Skips Minecraft's duplicate top-right potion icon render pass for cleaner HUD and higher FPS."));
         potions.visibleWhen(c -> hasMatchingPotions(potions, c));
         potions.measure((m, c) -> measurePotions(m, c));
         potions.renderer((ctx, x, y, w, h) -> renderPotions(ctx, potions, x, y));

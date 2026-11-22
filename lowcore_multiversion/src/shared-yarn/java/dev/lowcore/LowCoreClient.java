@@ -4,22 +4,29 @@ import dev.lowcore.client.VersionTextureBackend;
 import dev.lowcore.core.ClientState;
 import dev.lowcore.core.ConfigManager;
 import dev.lowcore.core.LauncherGuard;
+import dev.lowcore.core.LowCorePresence;
 import dev.lowcore.core.Module;
 import dev.lowcore.core.ModuleManager;
 import dev.lowcore.cosmetic.CapeManager;
 import dev.lowcore.gui.ClickGuiScreen;
-import dev.lowcore.gui.ModuleIcons;
+import dev.lowcore.gui.GuiUtil;
+import dev.lowcore.gui.RoundedCornerLut;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.PlayerListEntry;
+import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.text.Text;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 public final class LowCoreClient implements ClientModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger("LowCore");
@@ -28,20 +35,38 @@ public final class LowCoreClient implements ClientModInitializer {
     private static KeyBinding hudEditorKey;
     private static String lastChatMessage = "";
     private static long lastChatTime;
+    private static int warmupTicks = 0;
+    private static int presenceTickCounter = 0;
 
     @Override
     public void onInitializeClient() {
         LauncherGuard.verifyOrThrow();
-        BrandLogo.warmupAsync();
-        ModuleIcons.warmupAsync();
         CapeManager.setBackend(new VersionTextureBackend());
         ModuleManager.init();
         CapeManager.init();
+        LowCorePresence.start();
 
         menuKey = KeybindHook.menu();
         hudEditorKey = KeybindHook.hudEditor();
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (warmupTicks <= 30) {
+                warmupTicks++;
+                if (warmupTicks == 10) {
+                    @SuppressWarnings("unused")
+                    int ignored = RoundedCornerLut.MAX_RADIUS;
+                } else if (warmupTicks == 15) {
+                    GuiUtil.warmFontsStep(0);
+                } else if (warmupTicks == 20) {
+                    GuiUtil.warmFontsStep(1);
+                } else if (warmupTicks == 25) {
+                    GuiUtil.warmFontsStep(2);
+                }
+            }
+            if (++presenceTickCounter >= 40) {
+                presenceTickCounter = 0;
+                syncPresence(client);
+            }
             while (menuKey.wasPressed()) {
                 client.setScreen(new ClickGuiScreen(false));
             }
@@ -56,9 +81,47 @@ public final class LowCoreClient implements ClientModInitializer {
         ClientReceiveMessageEvents.ALLOW_CHAT.register((message, signedMessage, sender, params, timestamp) -> allowChat(message));
         ClientReceiveMessageEvents.ALLOW_GAME.register((message, overlay) -> allowChat(message));
 
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> ConfigManager.flushImmediate());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            LowCorePresence.shutdown();
+            ConfigManager.flushImmediate();
+        });
 
         LOGGER.info("LowCore 2.0 loaded: {} modules, theme {}", ModuleManager.modules().size(), ConfigManager.themeId());
+    }
+
+    private static void syncPresence(MinecraftClient client) {
+        if (client == null || client.player == null) return;
+        try {
+            Module tagMod = ModuleManager.get("nametag_prefix");
+            int style = tagMod != null ? LowCorePresence.styleFromLabel(tagMod.mode("iconStyle")) : LowCorePresence.STYLE_AUTO;
+            int color = tagMod != null ? tagMod.color("color") : 0xFFFFD447;
+            String customTag = tagMod != null ? tagMod.text("tag") : "LOWCORE";
+            ServerInfo srv = client.getCurrentServerEntry();
+            String serverKey = (srv != null && srv.address != null && !srv.address.isBlank()) ? srv.address : "singleplayer";
+            List<UUID> uuids = new ArrayList<>();
+            List<String> names = new ArrayList<>();
+            if (client.getNetworkHandler() != null) {
+                for (PlayerListEntry entry : client.getNetworkHandler().getPlayerList()) {
+                    if (entry == null) continue;
+                    Object prof = entry.getProfile();
+                    UUID u = LowCorePresence.profileUuid(prof);
+                    String n = LowCorePresence.profileName(prof);
+                    if (u != null) uuids.add(u);
+                    if (n != null && !n.isEmpty()) names.add(n);
+                }
+            }
+            LowCorePresence.updateClientState(
+                    client.player.getUuid(),
+                    client.player.getName().getString(),
+                    serverKey,
+                    style,
+                    color,
+                    customTag,
+                    uuids,
+                    names
+            );
+        } catch (Throwable ignored) {
+        }
     }
 
     private static boolean allowChat(Text message) {

@@ -51,4 +51,10 @@ public class InGameHudMixin {
     private void lowcore$clearScreenOverlay(DrawContext context, Identifier texture, float opacity, CallbackInfo info) {
         if (OptimizationEngine.shouldClearScreenOverlay()) info.cancel();
     }
+
+    @Inject(method = "renderStatusEffectOverlay(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/client/render/RenderTickCounter;)V",
+            at = @At("HEAD"), cancellable = true, require = 0)
+    private void lowcore$skipVanillaPotions(DrawContext context, RenderTickCounter tickCounter, CallbackInfo info) {
+        if (OptimizationEngine.shouldSkipVanillaPotions()) info.cancel();
+    }
 }

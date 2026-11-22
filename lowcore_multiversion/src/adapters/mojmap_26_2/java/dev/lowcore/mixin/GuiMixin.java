@@ -50,4 +50,10 @@ public class GuiMixin {
     private void lowcore$clearTextureOverlay(GuiGraphicsExtractor graphics, Identifier texture, float alpha, CallbackInfo info) {
         if (OptimizationEngine.shouldClearScreenOverlay()) info.cancel();
     }
+
+    @Inject(method = "extractEffects(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V",
+            at = @At("HEAD"), cancellable = true, require = 0)
+    private void lowcore$skipVanillaPotions(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo info) {
+        if (OptimizationEngine.shouldSkipVanillaPotions()) info.cancel();
+    }
 }

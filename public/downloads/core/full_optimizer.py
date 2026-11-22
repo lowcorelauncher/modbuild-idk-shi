@@ -651,8 +651,9 @@ def apply_full_optimization(
                     {
                         "customFont": True,
                         "modules": {
-                            "fps_booster": {"enabled": True, "settings": {"fastMath": True, "entityCulling": True, "itemCulling": True, "blockEntityCulling": True, "particleLimit": True}},
-                            "render_optimizer": {"enabled": True, "settings": {"disableShadows": True}},
+                            "fps_booster": {"enabled": True, "settings": {"fastMath": True, "entityCulling": True, "itemCulling": True, "blockEntityCulling": True, "particleLimit": True, "ambientParticleCull": True}},
+                            "render_optimizer": {"enabled": True, "settings": {"disableShadows": True, "signCulling": True}},
+                            "chunk_optimizer": {"enabled": True, "settings": {"behindCamCull": True, "wallOcclusion": True, "lightmapCache": True, "halfRateTextures": True, "noShadows": True, "lowBiomeBlend": True}},
                             "memory_optimizer": {"enabled": True},
                             "multi_core": {"enabled": True},
                         },
@@ -921,12 +922,23 @@ def apply_full_optimization(
     except Exception:
         pass
 
+    # Non-destructively write optimal default configs for Sodium/EntityCulling/ImmediatelyFast/MoreCulling/BadOptimizations + options.txt
+    tuned_configs: List[str] = []
+    try:
+        from core.optimization import OptimizationEngine
+        tuned_configs = OptimizationEngine.apply_instance_perf_configs(instance_dir)
+        if tuned_configs:
+            emit_log(f"[OPT] Auto-tuned FPS configs: {', '.join(tuned_configs)}")
+    except Exception:
+        pass
+
     return {
         "already_present": already_present,
         "newly_added": newly_added,
         "dependencies_added": dependencies_added,
         "skipped_unavailable": skipped_unavailable,
         "skipped_conflicts": skipped_conflicts,
+        "tuned_configs": tuned_configs,
         "loader": norm_loader,
         "mc_version": mc_version,
     }

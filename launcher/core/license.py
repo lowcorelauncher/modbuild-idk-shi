@@ -36,6 +36,15 @@ FIREBASE_COLLECTION = "redeemed_codes"
 # Should return HTTP 200/201 on first claim, HTTP 409/410 if already claimed.
 LICENSE_API_URL = ""
 
+# ---------------------------------------------------------------------------
+# Global Multiplayer LowCore Icon & PRO Badge Presence Sync
+# ---------------------------------------------------------------------------
+# LAN/VPN badge sync works out-of-the-box with zero setup.
+# For global cross-internet servers (Hypixel, DonutSMP, etc.), either set
+# FIREBASE_PROJECT_ID above (reuses your Firestore project's `lowcore_presence`
+# collection) OR paste a custom HTTPS/Cloudflare Worker endpoint below:
+PRESENCE_API_URL = ""
+
 CODE_HASHES = frozenset({
     "f95f1cd2f63cfc3bd475c4350ea0cd5b109cbf7ff7d94c64edaeff6af56b6cef",
     "3c1ba5b937a9764c1ec77418d19595e5b9594ed2f335b030e1f9e9fb2da1617d",

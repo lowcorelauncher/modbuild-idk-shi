@@ -23,7 +23,10 @@
     "NameTagMixin",
     "ParticleEngineMixin",
     "PlayerCapeMixin",
+    "PlayerTabOverlayMixin",
+    "ScreenWatermarkMixin",
     "ScreenshotMixin",
+    "SelfNameTagMixin",
     "TextureAtlasMixin"
   ],
   "injectors": {
