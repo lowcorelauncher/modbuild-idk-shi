@@ -502,9 +502,10 @@ public final class OptimizationEngine {
         cLightmapCache = chunkOn && chunkOpt.bool("lightmapCache");
 
         int lmSig = (ModuleManager.isEnabled("fullbright") ? 1 : 0)
-                | (client.level != null ? ((int) (client.level.getGameTime() / 20L) << 2) : 0)
                 | (client.player != null && !client.player.getActiveEffects().isEmpty() ? 2 : 0)
-                | (client.level != null && client.level.getSkyFlashTime() > 0 ? 16 : 0);
+                | (client.level != null
+                    ? ((int) (client.level.isThundering() ? client.level.getGameTime() : (client.level.getGameTime() / 20L)) << 2)
+                    : 0);
         if (lmSig != cLastLightmapSignature) {
             cLastLightmapSignature = lmSig;
             cLightmapDirty = true;

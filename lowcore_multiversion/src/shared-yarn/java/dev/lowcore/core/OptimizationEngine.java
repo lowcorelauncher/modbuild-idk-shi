@@ -532,9 +532,10 @@ public final class OptimizationEngine {
 
         // Compute lightweight lightmap state signature so real lighting changes update immediately
         int lmSig = (ModuleManager.isEnabled("fullbright") ? 1 : 0)
-                | (client.world != null ? ((int) (client.world.getTimeOfDay() / 20L) << 2) : 0)
                 | (client.player != null && !client.player.getStatusEffects().isEmpty() ? 2 : 0)
-                | (client.world != null && client.world.getLightningTicksLeft() > 0 ? 16 : 0);
+                | (client.world != null
+                    ? ((int) (client.world.isThundering() ? client.world.getTimeOfDay() : (client.world.getTimeOfDay() / 20L)) << 2)
+                    : 0);
         if (lmSig != cLastLightmapSignature) {
             cLastLightmapSignature = lmSig;
             cLightmapDirty = true;
