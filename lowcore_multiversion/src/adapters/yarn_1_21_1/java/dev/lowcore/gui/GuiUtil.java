@@ -9,13 +9,13 @@ import dev.lowcore.core.Setting;
 import dev.lowcore.core.Theme;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
-import org.joml.Matrix4f;
-import org.joml.Vector3f;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.MathHelper;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
 import org.lwjgl.glfw.GLFW;
 
 import java.awt.image.BufferedImage;
@@ -33,10 +33,26 @@ public final class GuiUtil {
     private static final Identifier SMALL_ID = Identifier.of("lowcore", FONT_SMALL);
 
     private static final Map<String, Text> TEXT_CACHE = new HashMap<>();
+    private static final Map<String, Integer> WIDTH_CACHE = new HashMap<>();
+    private static final Map<String, String> TRIM_CACHE = new HashMap<>();
     private static final Map<Integer, Identifier> DYNAMIC_LOGOS = new HashMap<>();
     private static final Map<String, Identifier> TINTED_ICONS = new HashMap<>();
+    private static final Map<String, Identifier> STATIC_ICONS = new HashMap<>();
+    private static boolean lastCustomFont = true;
+    private static int iconUploadsThisFrame = 0;
 
     private GuiUtil() {}
+
+    public static void beginGuiFrame() {
+        iconUploadsThisFrame = 0;
+        boolean custom = ConfigManager.useCustomFont();
+        if (custom != lastCustomFont) {
+            lastCustomFont = custom;
+            WIDTH_CACHE.clear();
+            TRIM_CACHE.clear();
+            TEXT_CACHE.clear();
+        }
+    }
 
     public static TextRenderer font() {
         return MinecraftClient.getInstance().textRenderer;
@@ -45,11 +61,17 @@ public final class GuiUtil {
     public static Text styled(String s, String fontKey, boolean bold) {
         if (s == null) s = "";
         boolean custom = ConfigManager.useCustomFont();
+        if (custom != lastCustomFont) {
+            lastCustomFont = custom;
+            WIDTH_CACHE.clear();
+            TRIM_CACHE.clear();
+            TEXT_CACHE.clear();
+        }
         if (s.length() <= 64) {
             String key = (custom ? "I:" : "V:") + fontKey + (bold ? ":B:" : ":R:") + s;
             Text cached = TEXT_CACHE.get(key);
             if (cached != null) return cached;
-            if (TEXT_CACHE.size() > 512) TEXT_CACHE.clear();
+            if (TEXT_CACHE.size() > 1024) TEXT_CACHE.clear();
             Text built = buildStyled(s, fontKey, bold, custom);
             TEXT_CACHE.put(key, built);
             return built;
@@ -75,13 +97,14 @@ public final class GuiUtil {
 
     public static void drawLogo(DrawContext ctx, int x, int y, int size, float physicalScale, int fallbackAccent) {
         int pixelSize = MathHelper.clamp(Math.round(size * Math.max(1.0f, physicalScale)), 20, 256);
-        Identifier tex = DYNAMIC_LOGOS.get(pixelSize);
+        int bucket = Math.max(24, ((pixelSize + 7) / 8) * 8);
+        Identifier tex = DYNAMIC_LOGOS.get(bucket);
         if (tex == null && BrandLogo.ready()) {
             try {
-                BufferedImage img = BrandLogo.scaledImage(pixelSize);
+                BufferedImage img = BrandLogo.scaledImage(bucket);
                 if (img != null) {
-                    tex = VersionTextureBackend.uploadBuffered(img, "lowcore", "dynamic/logo_" + pixelSize);
-                    DYNAMIC_LOGOS.put(pixelSize, tex);
+                    tex = VersionTextureBackend.uploadBuffered(img, "lowcore", "dynamic/logo_" + bucket);
+                    DYNAMIC_LOGOS.put(bucket, tex);
                 }
             } catch (Throwable ignored) {}
         }
@@ -90,26 +113,27 @@ public final class GuiUtil {
 
     public static boolean drawModuleIcon(DrawContext ctx, String moduleId, int x, int y, int size, int color) {
         String iconKey = ModuleIcons.keyForModule(moduleId);
-        String cacheKey = iconKey + "_" + String.format(java.util.Locale.ROOT, "%08x", color);
+        int qColor = color & 0xF8F8F8F8;
+        String cacheKey = iconKey + "_" + Integer.toHexString(qColor);
         Identifier tex = TINTED_ICONS.get(cacheKey);
-        if (tex == null) {
-            BufferedImage img = ModuleIcons.tintedIcon(moduleId, color);
+        if (tex == null && iconUploadsThisFrame < 3 && ModuleIcons.isMaskReady(moduleId)) {
+            BufferedImage img = ModuleIcons.tintedIcon(moduleId, qColor);
             if (img != null) {
                 try {
                     tex = VersionTextureBackend.uploadBuffered(img, "lowcore", "dynamic/icon_" + cacheKey);
-                    if (TINTED_ICONS.size() > 1024) {
-                        TINTED_ICONS.clear();
-                    }
+                    iconUploadsThisFrame++;
+                    if (TINTED_ICONS.size() > 768) TINTED_ICONS.clear();
                     TINTED_ICONS.put(cacheKey, tex);
-                } catch (Throwable ignored) {
-                }
+                } catch (Throwable ignored) {}
             }
         }
         if (tex != null) {
             drawTexture(ctx, tex, x, y, size, size);
             return true;
         }
-        return false;
+        Identifier fallback = STATIC_ICONS.computeIfAbsent(iconKey, k -> Identifier.of("lowcore", "textures/gui/icons/" + k + ".png"));
+        drawTexture(ctx, fallback, x, y, size, size);
+        return true;
     }
 
     public static void enableScissor(DrawContext ctx, int x1, int y1, int x2, int y2) {
@@ -132,18 +156,30 @@ public final class GuiUtil {
         String displayTag = (isPro && mod.bool("crown")) ? ("\u2605 " + tag) : tag;
         int badgeColor = mod.color("color");
         if ((badgeColor & 0x00FFFFFF) == 0) badgeColor = Theme.effectiveAccent(t, 0L);
-        if (isPro && mod.bool("chroma")) {
-            badgeColor = Theme.chromaRgb(0L);
-        }
+        if (isPro && mod.bool("chroma")) badgeColor = Theme.chromaRgb(0L);
         final int finalBadgeColor = badgeColor;
         Text prefix = Text.literal("[" + displayTag + "] ")
                 .styled(s -> s.withColor(finalBadgeColor & 0xFFFFFF).withBold(true));
         return Text.empty().append(prefix).append(original);
     }
 
-    public static int width(String s) { return font().getWidth(styled(s, FONT_BODY, false)); }
-    public static int headingWidth(String s) { return font().getWidth(styled(s, FONT_HEADING, false)); }
-    public static int smallWidth(String s) { return font().getWidth(styled(s, FONT_SMALL, false)); }
+    private static int cachedWidth(String fontKey, String s) {
+        if (s == null || s.isEmpty()) return 0;
+        if (s.length() <= 64) {
+            String key = fontKey + ":" + s;
+            Integer w = WIDTH_CACHE.get(key);
+            if (w != null) return w;
+            if (WIDTH_CACHE.size() > 2048) WIDTH_CACHE.clear();
+            int measured = font().getWidth(styled(s, fontKey, false));
+            WIDTH_CACHE.put(key, measured);
+            return measured;
+        }
+        return font().getWidth(styled(s, fontKey, false));
+    }
+
+    public static int width(String s) { return cachedWidth(FONT_BODY, s); }
+    public static int headingWidth(String s) { return cachedWidth(FONT_HEADING, s); }
+    public static int smallWidth(String s) { return cachedWidth(FONT_SMALL, s); }
     public static void text(DrawContext ctx, String s, int x, int y, int color) { ctx.drawText(font(), styled(s, FONT_BODY, false), x, y, color, false); }
     public static void textShadow(DrawContext ctx, String s, int x, int y, int color) { ctx.drawText(font(), styled(s, FONT_BODY, false), x, y, color, true); }
     public static void heading(DrawContext ctx, String s, int x, int y, int color) { ctx.drawText(font(), styled(s, FONT_HEADING, false), x, y, color, false); }
@@ -160,43 +196,223 @@ public final class GuiUtil {
 
     public static void fillRounded(DrawContext ctx, int x, int y, int w, int h, int radius, int color) {
         if (w <= 0 || h <= 0) return;
+        int baseA = (color >>> 24) & 0xFF;
+        if (baseA == 0) return;
+        int rgb = color & 0x00FFFFFF;
         int r = Math.min(radius, Math.min(w, h) / 2);
-        if (r <= 1) { ctx.fill(x, y, x + w, y + h, color); return; }
+        if (r <= 0) { ctx.fill(x, y, x + w, y + h, color); return; }
+
         ctx.fill(x + r, y, x + w - r, y + h, color);
-        ctx.fill(x, y + r, x + r, y + h - r, color);
-        ctx.fill(x + w - r, y + r, x + w, y + h - r, color);
+        if (h > r * 2) {
+            ctx.fill(x, y + r, x + r, y + h - r, color);
+            ctx.fill(x + w - r, y + r, x + w, y + h - r, color);
+        }
+
+        double rIn = Math.max(0.0, r - 0.5);
+        double rInSq = rIn * rIn;
+        double rOut = r + 0.5;
+        double rOutSq = rOut * rOut;
         for (int i = 0; i < r; i++) {
-            int dx = (int) Math.floor(r - Math.sqrt(Math.max(0.0, (double) r * r - (double) (r - i) * (r - i))));
-            ctx.fill(x + dx, y + i, x + r, y + i + 1, color);
-            ctx.fill(x + w - r, y + i, x + w - dx, y + i + 1, color);
-            ctx.fill(x + dx, y + h - 1 - i, x + r, y + h - i, color);
-            ctx.fill(x + w - r, y + h - 1 - i, x + w - dx, y + h - i, color);
+            double dy = r - (i + 0.5);
+            double dySq = dy * dy;
+            int solidStart = (dy >= rIn) ? r : Math.max(0, Math.min(r, (int) Math.ceil(r - 0.5 - Math.sqrt(rInSq - dySq))));
+            int aaStart = (dy >= rOut) ? r : Math.max(0, Math.min(r, (int) Math.floor(r - 0.5 - Math.sqrt(rOutSq - dySq))));
+            int topY = y + i;
+            int botY = y + h - 1 - i;
+            if (solidStart < r) {
+                ctx.fill(x + solidStart, topY, x + r, topY + 1, color);
+                ctx.fill(x + w - r, topY, x + w - solidStart, topY + 1, color);
+                ctx.fill(x + solidStart, botY, x + r, botY + 1, color);
+                ctx.fill(x + w - r, botY, x + w - solidStart, botY + 1, color);
+            }
+            for (int px = aaStart; px < solidStart; px++) {
+                double dx = r - (px + 0.5);
+                double cov = rOut - Math.sqrt(dx * dx + dySq);
+                if (cov > 0.025) {
+                    int ca = Math.min(baseA, Math.max(1, (int) Math.round(baseA * Math.min(1.0, cov))));
+                    int aaCol = (ca << 24) | rgb;
+                    ctx.fill(x + px, topY, x + px + 1, topY + 1, aaCol);
+                    ctx.fill(x + w - 1 - px, topY, x + w - px, topY + 1, aaCol);
+                    ctx.fill(x + px, botY, x + px + 1, botY + 1, aaCol);
+                    ctx.fill(x + w - 1 - px, botY, x + w - px, botY + 1, aaCol);
+                }
+            }
+        }
+    }
+
+    public static void fillRoundedGradient(DrawContext ctx, int x, int y, int w, int h, int radius, int topColor, int bottomColor) {
+        if (w <= 0 || h <= 0) return;
+        if (topColor == bottomColor || h <= 2) {
+            fillRounded(ctx, x, y, w, h, radius, topColor);
+            return;
+        }
+        int r = Math.min(radius, Math.min(w, h) / 2);
+        if (r <= 0) {
+            int bands = Math.min(h, 20);
+            for (int b = 0; b < bands; b++) {
+                int y0 = y + (b * h) / bands;
+                int y1 = y + ((b + 1) * h) / bands;
+                if (y1 <= y0) continue;
+                int col = lerpColor(topColor, bottomColor, (b + 0.5f) / bands);
+                ctx.fill(x, y0, x + w, y1, col);
+            }
+            return;
+        }
+
+        // Smooth center band between corners
+        int midY0 = y + r;
+        int midY1 = y + h - r;
+        if (midY1 > midY0) {
+            int midH = midY1 - midY0;
+            int bands = Math.min(midH, 18);
+            for (int b = 0; b < bands; b++) {
+                int by0 = midY0 + (b * midH) / bands;
+                int by1 = midY0 + ((b + 1) * midH) / bands;
+                if (by1 <= by0) continue;
+                float frac = ((by0 + by1) * 0.5f - y) / Math.max(1f, (float) h);
+                ctx.fill(x, by0, x + w, by1, lerpColor(topColor, bottomColor, frac));
+            }
+        }
+
+        // Top and bottom corner rows with analytical 2D SDF anti-aliasing
+        double rIn = Math.max(0.0, r - 0.5);
+        double rInSq = rIn * rIn;
+        double rOut = r + 0.5;
+        double rOutSq = rOut * rOut;
+        for (int i = 0; i < r; i++) {
+            double dy = r - (i + 0.5);
+            double dySq = dy * dy;
+            int solidStart = (dy >= rIn) ? r : Math.max(0, Math.min(r, (int) Math.ceil(r - 0.5 - Math.sqrt(rInSq - dySq))));
+            int aaStart = (dy >= rOut) ? r : Math.max(0, Math.min(r, (int) Math.floor(r - 0.5 - Math.sqrt(rOutSq - dySq))));
+            int topY = y + i;
+            int botY = y + h - 1 - i;
+            int topCol = lerpColor(topColor, bottomColor, (i + 0.5f) / h);
+            int botCol = lerpColor(topColor, bottomColor, (h - 0.5f - i) / h);
+            int topA = (topCol >>> 24) & 0xFF, topRgb = topCol & 0x00FFFFFF;
+            int botA = (botCol >>> 24) & 0xFF, botRgb = botCol & 0x00FFFFFF;
+
+            ctx.fill(x + solidStart, topY, x + w - solidStart, topY + 1, topCol);
+            ctx.fill(x + solidStart, botY, x + w - solidStart, botY + 1, botCol);
+
+            for (int px = aaStart; px < solidStart; px++) {
+                double dx = r - (px + 0.5);
+                double cov = rOut - Math.sqrt(dx * dx + dySq);
+                if (cov > 0.025) {
+                    double c = Math.min(1.0, cov);
+                    if (topA > 0) {
+                        int aaTop = (Math.min(topA, Math.max(1, (int) Math.round(topA * c))) << 24) | topRgb;
+                        ctx.fill(x + px, topY, x + px + 1, topY + 1, aaTop);
+                        ctx.fill(x + w - 1 - px, topY, x + w - px, topY + 1, aaTop);
+                    }
+                    if (botA > 0) {
+                        int aaBot = (Math.min(botA, Math.max(1, (int) Math.round(botA * c))) << 24) | botRgb;
+                        ctx.fill(x + px, botY, x + px + 1, botY + 1, aaBot);
+                        ctx.fill(x + w - 1 - px, botY, x + w - px, botY + 1, aaBot);
+                    }
+                }
+            }
         }
     }
 
     public static void drawRoundedBorder(DrawContext ctx, int x, int y, int w, int h, int radius, int color) {
         if (w <= 2 || h <= 2) return;
+        int baseA = (color >>> 24) & 0xFF;
+        if (baseA == 0) return;
+        int rgb = color & 0x00FFFFFF;
         int r = Math.min(radius, Math.min(w, h) / 2);
-        if (r <= 1) { border(ctx, x, y, w, h, color); return; }
+        if (r <= 0) { border(ctx, x, y, w, h, color); return; }
+
         ctx.fill(x + r, y, x + w - r, y + 1, color);
         ctx.fill(x + r, y + h - 1, x + w - r, y + h, color);
-        ctx.fill(x, y + r, x + 1, y + h - r, color);
-        ctx.fill(x + w - 1, y + r, x + w, y + h - r, color);
+        if (h > r * 2) {
+            ctx.fill(x, y + r, x + 1, y + h - r, color);
+            ctx.fill(x + w - 1, y + r, x + w, y + h - r, color);
+        }
+
+        double ringR = r - 0.5;
+        double rOuter = r + 0.5;
+        double rOuterSq = rOuter * rOuter;
+        double rInner = Math.max(0.0, r - 1.5);
+        double rInnerSq = rInner * rInner;
         for (int i = 0; i < r; i++) {
-            int dx0 = (int) Math.floor(r - Math.sqrt(Math.max(0.0, (double) r * r - (double) (r - i) * (r - i))));
-            int dx1 = (i + 1 >= r) ? 0 : (int) Math.floor(r - Math.sqrt(Math.max(0.0, (double) r * r - (double) (r - i - 1) * (r - i - 1))));
-            int span = Math.max(1, dx0 - dx1);
-            ctx.fill(x + dx0 - span + 1, y + i, x + dx0 + 1, y + i + 1, color);
-            ctx.fill(x + w - 1 - dx0, y + i, x + w - dx0 + span - 1, y + i + 1, color);
-            ctx.fill(x + dx0 - span + 1, y + h - 1 - i, x + dx0 + 1, y + h - i, color);
-            ctx.fill(x + w - 1 - dx0, y + h - 1 - i, x + w - dx0 + span - 1, y + h - i, color);
+            double dy = r - (i + 0.5);
+            double dySq = dy * dy;
+            int pxMin = (dy >= rOuter) ? r : Math.max(0, (int) Math.floor(r - 0.5 - Math.sqrt(rOuterSq - dySq)));
+            int pxMax = (dy >= rInner) ? (r - 1) : Math.min(r - 1, (int) Math.ceil(r - 0.5 - Math.sqrt(rInnerSq - dySq)));
+            int topY = y + i;
+            int botY = y + h - 1 - i;
+            for (int px = pxMin; px <= pxMax; px++) {
+                double dx = r - (px + 0.5);
+                double dist = Math.sqrt(dx * dx + dySq);
+                double cov = 1.0 - Math.abs(dist - ringR);
+                if (cov > 0.03) {
+                    int ca = Math.min(baseA, Math.max(1, (int) Math.round(baseA * cov)));
+                    int aaCol = (ca << 24) | rgb;
+                    ctx.fill(x + px, topY, x + px + 1, topY + 1, aaCol);
+                    ctx.fill(x + w - 1 - px, topY, x + w - px, topY + 1, aaCol);
+                    ctx.fill(x + px, botY, x + px + 1, botY + 1, aaCol);
+                    ctx.fill(x + w - 1 - px, botY, x + w - px, botY + 1, aaCol);
+                }
+            }
+        }
+    }
+
+    public static void fillCircle(DrawContext ctx, int cx, int cy, int radius, int color) {
+        if (radius <= 0) return;
+        fillRounded(ctx, cx - radius, cy - radius, radius * 2, radius * 2, radius, color);
+    }
+
+    public static void drawSmoothLine(DrawContext ctx, float x0, float y0, float x1, float y1, int color) {
+        int baseA = (color >>> 24) & 0xFF;
+        if (baseA == 0) return;
+        int rgb = color & 0x00FFFFFF;
+        boolean steep = Math.abs(y1 - y0) > Math.abs(x1 - x0);
+        if (steep) { float t = x0; x0 = y0; y0 = t; t = x1; x1 = y1; y1 = t; }
+        if (x0 > x1) { float t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+        float dx = x1 - x0;
+        float dy = y1 - y0;
+        float grad = dx < 0.001f ? 1.0f : dy / dx;
+        int xStart = Math.round(x0);
+        int xEnd = Math.round(x1);
+        float intery = y0 + grad * (xStart - x0);
+        for (int x = xStart; x <= xEnd; x++) {
+            int iy = (int) Math.floor(intery);
+            float f = intery - iy;
+            int a1 = Math.max(1, Math.round(baseA * (1.0f - f)));
+            int a2 = Math.round(baseA * f);
+            if (steep) {
+                ctx.fill(iy, x, iy + 1, x + 1, (a1 << 24) | rgb);
+                if (a2 > 4) ctx.fill(iy + 1, x, iy + 2, x + 1, (a2 << 24) | rgb);
+            } else {
+                ctx.fill(x, iy, x + 1, iy + 1, (a1 << 24) | rgb);
+                if (a2 > 4) ctx.fill(x, iy + 1, x + 1, iy + 2, (a2 << 24) | rgb);
+            }
+            intery += grad;
         }
     }
 
     public static void glassCard(DrawContext ctx, int x, int y, int w, int h, int radius, int fillColor, int borderColor, boolean shadow) {
-        if (shadow) fillRounded(ctx, x + 1, y + 2, w, h, radius + 1, 0x36000000);
+        if (shadow) {
+            fillRounded(ctx, x - 1, y + 3, w + 2, h, radius + 2, 0x16000000);
+            fillRounded(ctx, x, y + 2, w, h, radius + 1, 0x26000000);
+        }
         fillRounded(ctx, x, y, w, h, radius, fillColor);
+        int r = Math.min(radius, Math.min(w, h) / 2);
+        if (w > r * 2 + 4 && h >= 10) {
+            ctx.fill(x + r + 1, y + 1, x + w - r - 1, y + 2, 0x18FFFFFF);
+        }
         drawRoundedBorder(ctx, x, y, w, h, radius, borderColor);
+    }
+
+    public static void drawSmoothGlass(DrawContext ctx, Theme t, int x, int y, int w, int h, int radius, int alphaVal, int rimColor) {
+        fillRounded(ctx, x - 1, y + 3, w + 2, h, radius + 2, t.light ? 0x12000000 : 0x1A000000);
+        fillRounded(ctx, x, y + 2, w, h, radius + 1, t.light ? 0x1E000000 : 0x2B000000);
+        fillRoundedGradient(ctx, x, y, w, h, radius, alpha(t.panel, alphaVal), alpha(t.panelBottom, alphaVal));
+        int r = Math.min(radius, Math.min(w, h) / 2);
+        if (w > r * 2 + 6 && h >= 12) {
+            ctx.fill(x + r + 1, y + 1, x + w - r - 1, y + 2, t.light ? 0x52FFFFFF : 0x22FFFFFF);
+        }
+        drawRoundedBorder(ctx, x, y, w, h, radius, rimColor);
     }
 
     public static void border(DrawContext ctx, int x, int y, int w, int h, int color) {
@@ -207,7 +423,7 @@ public final class GuiUtil {
     }
 
     public static void panel(DrawContext ctx, Theme t, int x, int y, int w, int h) {
-        glassCard(ctx, x, y, w, h, 6, alpha(t.panel, t.light ? 236 : 214), alpha(t.border, t.light ? 200 : 175), true);
+        drawSmoothGlass(ctx, t, x, y, w, h, 8, t.light ? 236 : 210, t.glassRim);
     }
 
     public static boolean isKeyDown(int key) {
@@ -219,30 +435,37 @@ public final class GuiUtil {
     public static boolean controlDown() { return isKeyDown(GLFW.GLFW_KEY_LEFT_CONTROL) || isKeyDown(GLFW.GLFW_KEY_RIGHT_CONTROL); }
 
     public static String trim(String s, int maxW) {
-        if (s == null) return "";
-        if (width(s) <= maxW) return s;
-        String dots = "...";
-        int dw = width(dots);
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < s.length(); i++) {
-            sb.append(s.charAt(i));
-            if (width(sb.toString()) + dw > maxW) {
-                if (!sb.isEmpty()) sb.deleteCharAt(sb.length() - 1);
-                return sb + dots;
-            }
-        }
-        return s;
+        if (s == null || s.isEmpty()) return "";
+        String cacheKey = "B:" + maxW + ":" + s;
+        String cached = TRIM_CACHE.get(cacheKey);
+        if (cached != null) return cached;
+        String res = trimUncached(s, maxW, false);
+        if (TRIM_CACHE.size() > 1024) TRIM_CACHE.clear();
+        TRIM_CACHE.put(cacheKey, res);
+        return res;
     }
 
     public static String trimHeading(String s, int maxW) {
-        if (s == null) return "";
-        if (headingWidth(s) <= maxW) return s;
+        if (s == null || s.isEmpty()) return "";
+        String cacheKey = "H:" + maxW + ":" + s;
+        String cached = TRIM_CACHE.get(cacheKey);
+        if (cached != null) return cached;
+        String res = trimUncached(s, maxW, true);
+        if (TRIM_CACHE.size() > 1024) TRIM_CACHE.clear();
+        TRIM_CACHE.put(cacheKey, res);
+        return res;
+    }
+
+    private static String trimUncached(String s, int maxW, boolean heading) {
+        int full = heading ? headingWidth(s) : width(s);
+        if (full <= maxW) return s;
         String dots = "...";
-        int dw = headingWidth(dots);
+        int dw = heading ? headingWidth(dots) : width(dots);
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < s.length(); i++) {
             sb.append(s.charAt(i));
-            if (headingWidth(sb.toString()) + dw > maxW) {
+            int cur = heading ? headingWidth(sb.toString()) : width(sb.toString());
+            if (cur + dw > maxW) {
                 if (!sb.isEmpty()) sb.deleteCharAt(sb.length() - 1);
                 return sb + dots;
             }
@@ -266,7 +489,7 @@ public final class GuiUtil {
     }
     public static String hex(int color) { return String.format("#%06X", color & 0xFFFFFF); }
     public static String duration(int ticks) {
-        if (ticks < 0) return "∞";
+        if (ticks < 0) return "\u221E";
         int secs = ticks / 20, mins = secs / 60, hrs = mins / 60;
         if (hrs > 0) return hrs + "h " + (mins % 60) + "m";
         if (mins > 0) return mins + "m " + (secs % 60) + "s";
@@ -288,19 +511,19 @@ public final class GuiUtil {
     public static String modeLabel(Setting s) { return s == null ? "" : s.getMode(); }
     public static void drawScrollbar(DrawContext ctx, Theme t, int x, int y, int h, int scroll, int contentH, int viewH) {
         if (contentH <= viewH || viewH <= 0) return;
-        fillRounded(ctx, x, y, 3, h, 1, alpha(t.border, 120));
-        int thumbH = Math.max(22, (int) Math.round((double) viewH * h / contentH));
+        fillRounded(ctx, x, y, 4, h, 2, alpha(t.border, 105));
+        int thumbH = Math.max(24, (int) Math.round((double) viewH * h / contentH));
         int maxScroll = Math.max(1, contentH - viewH);
         int thumbY = y + (int) Math.round((double) scroll / maxScroll * (h - thumbH));
-        fillRounded(ctx, x, thumbY, 3, thumbH, 1, alpha(t.accent, 210));
+        fillRounded(ctx, x, thumbY, 4, thumbH, 2, alpha(Theme.effectiveAccent(t, 0L), 220));
     }
     public static void tooltip(DrawContext ctx, List<String> lines, int mx, int my, int screenW, int screenH, Theme t) {
         if (lines == null || lines.isEmpty()) return;
         int w = 0; for (String line : lines) w = Math.max(w, smallWidth(line));
-        int bw = w + 14, bh = lines.size() * 12 + 10;
+        int bw = w + 16, bh = lines.size() * 12 + 12;
         int bx = Math.min(mx + 10, screenW - bw - 6), by = Math.min(my + 10, screenH - bh - 6);
-        glassCard(ctx, bx, by, bw, bh, 5, alpha(t.panel, 244), alpha(t.accent, 190), true);
+        drawSmoothGlass(ctx, t, bx, by, bw, bh, 7, 242, alpha(Theme.effectiveAccent(t, 0L), 185));
         int cy = by + 6;
-        for (String line : lines) { small(ctx, line, bx + 7, cy, t.text); cy += 12; }
+        for (String line : lines) { small(ctx, line, bx + 8, cy, t.text); cy += 12; }
     }
 }

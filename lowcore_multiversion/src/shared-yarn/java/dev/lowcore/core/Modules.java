@@ -1,15 +1,18 @@
 package dev.lowcore.core;
 
 import dev.lowcore.gui.GuiUtil;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.network.PlayerListEntry;
+import net.minecraft.client.network.ServerInfo;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.effect.StatusEffectInstance;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.resource.ResourcePackProfile;
 import net.minecraft.scoreboard.Scoreboard;
 import net.minecraft.scoreboard.ScoreboardDisplaySlot;
 import net.minecraft.scoreboard.ScoreboardEntry;
@@ -21,7 +24,6 @@ import org.lwjgl.glfw.GLFW;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -33,8 +35,18 @@ public final class Modules {
     private static final EquipmentSlot[] ARMOR_SLOTS = {
             EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
     };
+    private static final Item[] COOLDOWN_ITEMS = {
+            Items.ENDER_PEARL, Items.WIND_CHARGE, Items.CHORUS_FRUIT, Items.SHIELD, Items.GOLDEN_APPLE
+    };
+    private static final String[] COOLDOWN_LABELS = {
+            "Pearl", "Wind Charge", "Chorus", "Shield", "Gapple"
+    };
 
     private static double savedGamma = Double.NaN;
+    private static boolean sneakLatchPrev = false;
+    private static Method cachedCooldownStackMethod;
+    private static Method cachedCooldownItemMethod;
+    private static boolean cooldownMethodsResolved;
 
     private Modules() {
     }
@@ -100,8 +112,30 @@ public final class Modules {
         renderOpt.add(Setting.bool("skipAnimatedTextures", "Pause Animated Textures", false)
                 .describe("Skips animated block & fluid texture uploads every tick for lower-end GPUs."));
 
+        Module chunkOpt = make("chunk_optimizer", "Chunk & World Boost",
+                "Behind-camera cone culling, half-rate texture animations, zero weather overdraw, and vanilla graphics tuning.",
+                Category.PERFORMANCE, true);
+        chunkOpt.add(Setting.bool("behindCamCull", "Behind-Camera Cone Cull", true)
+                .describe("Skips distant non-player entities and block entities completely behind your camera view."));
+        chunkOpt.add(Setting.bool("halfRateTextures", "Half-Rate Texture Ticks", true)
+                .describe("Updates animated block and fluid atlases every other tick to cut GPU upload stalls."));
+        chunkOpt.add(Setting.bool("hideWeather", "Suppress Weather Overdraw", false)
+                .describe("Clears rain/thunder shaders client-side to eliminate storm FPS drops."));
+        chunkOpt.add(Setting.bool("noShadows", "Force Entity Shadows Off", true)
+                .describe("Synchronizes Minecraft's native entityShadows setting off."));
+        chunkOpt.add(Setting.bool("lowBiomeBlend", "Fast Biome Blend", true)
+                .describe("Reduces biome color blending radius during chunk rebuilds for faster chunk loads."));
+
+        Module framePacer = make("frame_pacer", "Adaptive Frame Pacer",
+                "PRO: Monitors real-time frametimes and dynamically tightens cull budgets during heavy PvP or chunk spikes.",
+                Category.PERFORMANCE, false).premium();
+        framePacer.add(Setting.number("targetFps", "Target FPS floor", 120, 60, 360, 15)
+                .describe("Dynamically trims cull distances whenever FPS dips below this floor."));
+        framePacer.add(Setting.number("minScale", "Min cull scale (%)", 55, 45, 95, 5)
+                .describe("Lowest dynamic distance multiplier allowed under severe frame pressure."));
+
         Module memOpt = make("memory_optimizer", "Memory Optimizer",
-                "Monitors JVM heap pressure and runs safe cooldown-guarded memory trims.",
+                "Monitors JVM heap pressure and runs combat-safe cooldown-guarded memory trims.",
                 Category.PERFORMANCE, true);
         memOpt.add(Setting.number("threshold", "Trim threshold (%)", 84, 70, 95, 2));
         memOpt.add(Setting.number("cooldownSec", "Min cooldown (sec)", 25, 10, 120, 5));
@@ -129,6 +163,23 @@ public final class Modules {
                 .visibleWhen(() -> timeMode.getInt() == 5)
                 .describe("Tick value used when Time is set to Custom."));
 
+        Module weather = make("no_weather", "Weather Changer",
+                "Overrides client-side weather for clean visibility and steady frametimes.",
+                Category.VISUALS, false);
+        weather.add(Setting.mode("mode", "Weather", 0, "Clear", "Rain", "Thunder"));
+
+        Module overlays = make("clear_overlays", "Clear Overlays",
+                "Removes obstructive screen overlays like Nether portals, pumpkins, and spyglass rims.",
+                Category.VISUALS, false);
+        overlays.add(Setting.bool("portal", "Hide Portal Swirl", true));
+        overlays.add(Setting.bool("spyglass", "Hide Spyglass Rim", true));
+        overlays.add(Setting.bool("pumpkin", "Hide Pumpkin & Freeze Blur", true));
+
+        Module staticFov = make("static_fov", "Static FOV",
+                "Eliminates jarring sprint, speed potion, and bow FOV warping for consistent aim.",
+                Category.VISUALS, false);
+        staticFov.add(Setting.number("scale", "FOV effect scale (%)", 0, 0, 100, 5));
+
         Module zoom = make("zoom", "Zoom",
                 "Hold to zoom with smooth interpolation and scroll wheel fine-tuning.",
                 Category.VISUALS, false).key(GLFW.GLFW_KEY_V);
@@ -143,7 +194,7 @@ public final class Modules {
                 Category.VISUALS, false);
         fullbright.add(Setting.number("strength", "Brightness", 1.0, 0.2, 1.0, 0.05));
         fullbright.onEnable(() -> applyGamma(fullbright));
-        fullbright.onDisable(() -> restoreGamma());
+        fullbright.onDisable(Modules::restoreGamma);
         fullbright.tick(client -> applyGamma(fullbright));
 
         Module hurtCam = make("no_hurt_cam", "No Hurt Cam",
@@ -175,18 +226,20 @@ public final class Modules {
 
     private static void registerHud() {
         Module armorStatus = hud(make("armor_status", "Armor Status",
-                "Armor and held-item durability with icons and percentages.",
+                "Armor and held-item durability with icons and percentages. Auto-hides when empty.",
                 Category.HUD, true), 64, 96, Module.Anchor.BOTTOM_RIGHT, 8, 8);
         armorStatus.add(Setting.bool("held", "Hand", true));
-        armorStatus.add(Setting.bool("colors", "Colors", false));
+        armorStatus.add(Setting.bool("colors", "Colors", true));
         armorStatus.add(Setting.mode("layout", "Layout", 0, "Vertical", "Horizontal"));
+        armorStatus.visibleWhen(c -> hasArmorOrHeld(armorStatus, c));
         armorStatus.measure((m, c) -> measureArmorStatus(m, c));
         armorStatus.renderer((ctx, x, y, w, h) -> renderArmorStatus(ctx, armorStatus, x, y, w));
 
         Module armorBar = hud(make("armor_bar", "Armor Bar",
-                "Clean armor durability bar above the hotbar.",
+                "Clean armor durability bar above the hotbar. Auto-hides with 0 armor.",
                 Category.HUD, false), 184, 14, Module.Anchor.BOTTOM_CENTER, 0, 38);
         armorBar.add(Setting.bool("numbers", "Show numbers", true));
+        armorBar.visibleWhen(c -> c != null && c.player != null && c.player.getArmor() > 0);
         armorBar.renderer((ctx, x, y, w, h) -> renderArmorBar(ctx, armorBar, x, y, w, h));
 
         Module coords = hud(make("coordinates", "Coordinates",
@@ -240,6 +293,97 @@ public final class Modules {
         });
         fps.renderer((ctx, x, y, w, h) -> renderFps(ctx, fps, x, y, w));
 
+        Module fpsGraph = hud(make("fps_graph", "FPS & Frametime Graph",
+                "PRO: Live anti-aliased FPS sparkline with 1% low and frame pacing telemetry.",
+                Category.HUD, false).premium(), 156, 50, Module.Anchor.TOP_LEFT, 8, 122);
+        fpsGraph.add(Setting.bool("showLow", "Show 1% Low", true));
+        fpsGraph.add(Setting.bool("showMs", "Show Frame ms", true));
+        fpsGraph.renderer((ctx, x, y, w, h) -> renderFpsGraph(ctx, fpsGraph, x, y, w, h));
+
+        Module speedometer = hud(make("speedometer", "Speedometer",
+                "Live movement speed in blocks per second (BPS).",
+                Category.HUD, false), 84, 20, Module.Anchor.TOP_LEFT, 82, 8);
+        speedometer.add(Setting.bool("includeY", "Include vertical speed", false));
+        speedometer.measure((m, c) -> {
+            double spd = m.bool("includeY") ? ClientState.speedBps3d : ClientState.speedBps;
+            String txt = String.format(Locale.ROOT, "%.2f b/s", spd);
+            m.hudWidth = Math.max(66, GuiUtil.headingWidth(txt) + 16);
+            m.hudHeight = 20;
+        });
+        speedometer.renderer((ctx, x, y, w, h) -> renderSpeedometer(ctx, speedometer, x, y, w));
+
+        Module biomeHud = hud(make("biome_hud", "Biome Display",
+                "Shows your current biome in a clean formatted badge.",
+                Category.HUD, false), 98, 20, Module.Anchor.TOP_CENTER, 0, 32);
+        biomeHud.measure((m, c) -> {
+            String b = formatBiomeName(readBiomeRaw(c));
+            m.hudWidth = Math.max(72, GuiUtil.headingWidth(b) + 18);
+            m.hudHeight = 20;
+        });
+        biomeHud.renderer((ctx, x, y, w, h) -> renderBiomeHud(ctx, x, y, w));
+
+        Module serverHud = hud(make("server_hud", "Server Address",
+                "Displays the active multiplayer server IP. Auto-hides in singleplayer unless enabled.",
+                Category.HUD, false), 116, 20, Module.Anchor.TOP_RIGHT, 8, 32);
+        serverHud.add(Setting.bool("showSingleplayer", "Show in singleplayer", false));
+        serverHud.visibleWhen(c -> c != null && (!c.isInSingleplayer() || serverHud.bool("showSingleplayer")));
+        serverHud.measure((m, c) -> {
+            String srv = readServerAddress(c);
+            m.hudWidth = Math.max(78, GuiUtil.headingWidth(srv) + 18);
+            m.hudHeight = 20;
+        });
+        serverHud.renderer((ctx, x, y, w, h) -> renderServerHud(ctx, x, y, w));
+
+        Module sessionTimer = hud(make("session_timer", "Session Timer",
+                "Tracks active play session duration cleanly.",
+                Category.HUD, false), 82, 20, Module.Anchor.TOP_RIGHT, 72, 8);
+        sessionTimer.measure((m, c) -> {
+            String txt = formatSessionTimer();
+            m.hudWidth = Math.max(66, GuiUtil.headingWidth(txt) + 18);
+            m.hudHeight = 20;
+        });
+        sessionTimer.renderer((ctx, x, y, w, h) -> renderSessionTimer(ctx, x, y, w));
+
+        Module dayCounter = hud(make("day_counter", "Day Counter",
+                "Displays the current Minecraft world day number.",
+                Category.HUD, false), 72, 20, Module.Anchor.TOP_CENTER, 72, 8);
+        dayCounter.measure((m, c) -> {
+            long day = (c != null && c.world != null) ? (c.world.getTime() / 24000L) : 0L;
+            String txt = "Day " + day;
+            m.hudWidth = Math.max(58, GuiUtil.headingWidth(txt) + 16);
+            m.hudHeight = 20;
+        });
+        dayCounter.renderer((ctx, x, y, w, h) -> renderDayCounter(ctx, x, y, w));
+
+        Module arrowCounter = hud(make("arrow_counter", "Arrow Counter",
+                "Counts arrows, spectral, and tipped arrows in inventory. Auto-hides at 0.",
+                Category.HUD, false), 56, 22, Module.Anchor.BOTTOM_RIGHT, 8, 114);
+        arrowCounter.add(Setting.bool("showEmpty", "Show when 0", false));
+        arrowCounter.visibleWhen(c -> arrowCounter.bool("showEmpty") || countArrows(c) > 0);
+        arrowCounter.measure((m, c) -> {
+            int cnt = ModuleManager.renderingHudEditor ? 64 : countArrows(c);
+            m.hudWidth = Math.max(48, 28 + GuiUtil.headingWidth(String.valueOf(cnt)) + 8);
+            m.hudHeight = 22;
+        });
+        arrowCounter.renderer((ctx, x, y, w, h) -> renderArrowCounter(ctx, x, y, w));
+
+        Module saturationHud = hud(make("saturation_hud", "Hunger & Saturation",
+                "Displays food level and hidden saturation bar for optimal healing.",
+                Category.HUD, false), 112, 22, Module.Anchor.BOTTOM_CENTER, 0, 56);
+        saturationHud.renderer((ctx, x, y, w, h) -> renderSaturationHud(ctx, x, y, w));
+
+        Module packDisplay = hud(make("pack_display", "Pack Display",
+                "Displays your active custom resource pack name. Auto-hides on default vanilla.",
+                Category.HUD, false), 124, 20, Module.Anchor.BOTTOM_LEFT, 8, 108);
+        packDisplay.visibleWhen(c -> !readCustomPackName(c).isEmpty());
+        packDisplay.measure((m, c) -> {
+            String name = readCustomPackName(c);
+            if (name.isEmpty()) name = "LowCore Pack";
+            m.hudWidth = Math.max(82, Math.min(180, GuiUtil.headingWidth(name) + 18));
+            m.hudHeight = 20;
+        });
+        packDisplay.renderer((ctx, x, y, w, h) -> renderPackDisplay(ctx, x, y, w));
+
         Module keystrokes = hud(make("keystrokes", "Keystrokes",
                 "WASD, mouse clicks with live CPS, space and sprint display.",
                 Category.HUD, false), 72, 92, Module.Anchor.BOTTOM_LEFT, 8, 8);
@@ -272,23 +416,25 @@ public final class Modules {
         ping.renderer((ctx, x, y, w, h) -> renderPing(ctx, x, y, w));
 
         Module potions = hud(make("potion_effects", "Potion Effects",
-                "Active status effects with amplifiers and durations.",
+                "Active status effects with amplifiers and durations. Auto-hides when none active.",
                 Category.HUD, true), 126, 24, Module.Anchor.TOP_LEFT, 8, 120);
         potions.add(Setting.bool("amplifier", "Amplifier", true));
         potions.add(Setting.bool("time", "Time", true));
         potions.add(Setting.bool("ambient", "Ambient", true));
+        potions.visibleWhen(c -> hasMatchingPotions(potions, c));
         potions.measure((m, c) -> measurePotions(m, c));
         potions.renderer((ctx, x, y, w, h) -> renderPotions(ctx, potions, x, y));
 
         Module scoreboard = hud(make("scoreboard_hud", "Scoreboard HUD",
-                "Restyled sidebar scoreboard with optional scores.",
+                "Restyled sidebar scoreboard with optional scores. Auto-hides when no sidebar exists.",
                 Category.HUD, false), 150, 90, Module.Anchor.TOP_RIGHT, 8, 96);
         scoreboard.add(Setting.bool("hideScores", "Hide scores", false));
         scoreboard.add(Setting.number("lines", "Max lines", 10, 3, 15, 1));
+        scoreboard.visibleWhen(c -> !readScoreboard(c).isEmpty());
         scoreboard.measure((m, c) -> {
             List<ScoreLine> lines = readScoreboard(c);
             int max = (int) Math.round(m.number("lines"));
-            int shown = Math.min(max, lines.size());
+            int shown = ModuleManager.renderingHudEditor && lines.isEmpty() ? 3 : Math.min(max, lines.size());
             m.hudWidth = 152;
             m.hudHeight = Math.max(26, 20 + shown * 11);
         });
@@ -314,15 +460,16 @@ public final class Modules {
         crosshair.renderer((ctx, x, y, w, h) -> renderCrosshair(ctx, crosshair, x, y, w, h));
 
         Module waypoints = hud(make("waypoints", "Waypoints",
-                "Saves coordinates and shows live distance & direction in your HUD.",
+                "Saves coordinates and shows live distance in your HUD. Auto-hides when empty.",
                 Category.HUD, false), 156, 36, Module.Anchor.TOP_LEFT, 8, 190);
         waypoints.add(Setting.action("addHere", "Add waypoint here").onChange(s -> addWaypointHere()));
         waypoints.add(Setting.action("clearAll", "Clear waypoints").onChange(s -> {
             ConfigManager.waypoints.clear();
             ConfigManager.save();
         }));
+        waypoints.visibleWhen(c -> !ConfigManager.waypoints.isEmpty());
         waypoints.measure((m, c) -> {
-            int count = Math.max(1, Math.min(5, ConfigManager.waypoints.size()));
+            int count = ConfigManager.waypoints.isEmpty() ? 2 : Math.min(5, ConfigManager.waypoints.size());
             m.hudWidth = 160;
             m.hudHeight = 18 + count * 11;
         });
@@ -334,17 +481,26 @@ public final class Modules {
     // -------------------------------------------------------------------------
     private static void registerCombat() {
         Module indicator = hud(make("attack_indicator", "Attack Indicator",
-                "Custom weapon cooldown bar below the crosshair.",
+                "Custom weapon cooldown bar below the crosshair. Auto-hides when charged.",
                 Category.COMBAT, false), 84, 10, Module.Anchor.CENTER, 0, 18);
         indicator.hudPanel = false;
         indicator.defaultHudPanel = false;
         indicator.add(Setting.color("color", "Color", 0xFFFF6B35));
+        indicator.visibleWhen(c -> c != null && c.player != null && c.player.getAttackCooldownProgress(0.5f) < 0.999f);
         indicator.renderer((ctx, x, y, w, h) -> renderAttackIndicator(ctx, indicator, x, y, w, h));
 
         Module combo = hud(make("combo", "Combo Display",
-                "Consecutive hits landed without taking damage.",
+                "Consecutive hits landed without taking damage. Auto-hides at 0.",
                 Category.COMBAT, false), 94, 20, Module.Anchor.TOP_LEFT, 120, 70);
         combo.add(Setting.color("color", "Accent color", 0xFFFF6B35));
+        combo.visibleWhen(c -> ClientState.combo > 0);
+        combo.measure((m, c) -> {
+            int cur = ModuleManager.renderingHudEditor && ClientState.combo == 0 ? 4 : ClientState.combo;
+            int mx = Math.max(cur, ClientState.maxCombo);
+            String txt = "COMBO  " + cur + " (max " + mx + ")";
+            m.hudWidth = Math.max(94, GuiUtil.headingWidth(txt) + 18);
+            m.hudHeight = 20;
+        });
         combo.renderer((ctx, x, y, w, h) -> renderCombo(ctx, combo, x, y));
 
         Module hitbox = make("hitbox", "Hitbox",
@@ -354,26 +510,29 @@ public final class Modules {
         hitbox.onDisable(() -> setEntityHitboxes(MinecraftClient.getInstance(), false));
 
         Module reach = hud(make("reach", "Reach Display",
-                "Last and maximum attack distance in blocks.",
+                "Last and maximum attack distance in blocks. Auto-hides out of combat.",
                 Category.COMBAT, false), 126, 20, Module.Anchor.TOP_LEFT, 8, 236);
         reach.add(Setting.color("color", "Accent color", 0xFFFFFFFF));
+        reach.visibleWhen(c -> ClientState.lastReach > 0.01 && (System.currentTimeMillis() - ClientState.lastTargetTime < 8000L));
         reach.renderer((ctx, x, y, w, h) -> renderReach(ctx, reach, x, y));
 
         Module targetHud = hud(make("target_hud", "Target HUD",
-                "Frosted target card with health bar, distance badge and live combo pill.",
-                Category.COMBAT, true), 178, 48, Module.Anchor.CENTER, -130, 0);
+                "Smooth frosted target card with health bar, absorption, distance badge, and combo pill.",
+                Category.COMBAT, true), 182, 50, Module.Anchor.CENTER, -130, 0);
         targetHud.add(Setting.bool("bar", "Health bar", true));
         targetHud.add(Setting.bool("comboBadge", "Combo pill", true));
+        targetHud.visibleWhen(c -> ClientState.lastTarget instanceof LivingEntity l && l.isAlive());
         targetHud.renderer((ctx, x, y, w, h) -> renderTarget(ctx, targetHud, x, y, w, h));
 
         Module hitMarker = hud(make("hit_marker", "Hit Marker",
-                "Crisp crosshair flash when an attack lands.",
+                "Smooth anti-aliased crosshair flash when an attack lands.",
                 Category.COMBAT, false), 26, 26, Module.Anchor.CENTER, 0, 0);
         hitMarker.hudPanel = false;
         hitMarker.defaultHudPanel = false;
         hitMarker.add(Setting.color("color", "Color", 0xFFFF6B35));
         hitMarker.add(Setting.number("duration", "Duration (ms)", 180, 60, 500, 20));
         hitMarker.add(Setting.number("size", "Size", 6, 3, 12, 1));
+        hitMarker.visibleWhen(c -> System.currentTimeMillis() < ClientState.hitMarkerUntil);
         hitMarker.measure((m, c) -> {
             m.hudWidth = 28;
             m.hudHeight = 28;
@@ -397,17 +556,28 @@ public final class Modules {
             if (anyMove) client.player.setSprinting(true);
         });
 
+        Module lowHealth = make("low_health_alert", "Low Health Pulse",
+                "Renders a smooth pulsing red screen-edge vignette when health drops low.",
+                Category.COMBAT, false);
+        lowHealth.add(Setting.number("threshold", "Trigger hearts", 5, 2, 12, 1));
+        lowHealth.add(Setting.number("intensity", "Pulse intensity (%)", 65, 20, 100, 5));
+        lowHealth.add(Setting.color("color", "Alert tint", 0xFFEF4444));
+
+        // Fixed Totem Pop Counter (FREE) — packet-level entity status 35 hook + auto-hide when empty
         Module totemCounter = hud(make("totem_counter", "Totem Pop Counter",
-                "PRO: Tracks live Totem of Undying pops on nearby PvP opponents with auto-reset.",
-                Category.COMBAT, false).premium(), 138, 42, Module.Anchor.TOP_RIGHT, 8, 198);
+                "Tracks live Totem of Undying pops via packet events with chat alerts and auto-hide.",
+                Category.COMBAT, false), 146, 42, Module.Anchor.TOP_RIGHT, 8, 198);
         totemCounter.add(Setting.number("maxRows", "Max players shown", 5, 1, 8, 1));
         totemCounter.add(Setting.bool("clearOnDeath", "Clear on player death", true));
+        totemCounter.add(Setting.bool("countSelf", "Count own pops", true));
+        totemCounter.add(Setting.bool("chatAlert", "Chat alert on pop", true));
         totemCounter.add(Setting.action("reset", "Reset pop counts").onChange(s -> ClientState.clearTotemPops()));
+        totemCounter.visibleWhen(c -> ClientState.hasTotemPops());
         totemCounter.measure((m, c) -> {
             int maxRows = Math.max(1, (int) Math.round(m.number("maxRows")));
-            int count = Math.min(maxRows, ClientState.getTotemPops().size());
-            m.hudWidth = 142;
-            m.hudHeight = Math.max(32, 18 + Math.max(1, count) * 11);
+            int count = ClientState.hasTotemPops() ? Math.min(maxRows, ClientState.getTotemPops().size()) : 2;
+            m.hudWidth = 148;
+            m.hudHeight = Math.max(32, 18 + Math.max(1, count) * 12);
         });
         totemCounter.renderer((ctx, x, y, w, h) -> renderTotemCounter(ctx, totemCounter, x, y, w));
 
@@ -421,12 +591,93 @@ public final class Modules {
             m.hudHeight = 26;
         });
         crystalSupply.renderer((ctx, x, y, w, h) -> renderCrystalSupply(ctx, crystalSupply, x, y, w));
+
+        Module cpsGraph = hud(make("cps_graph", "CPS Dual Graph",
+                "PRO: Real-time anti-aliased LMB and RMB click cadence sparkline.",
+                Category.COMBAT, false).premium(), 148, 46, Module.Anchor.TOP_LEFT, 8, 178);
+        cpsGraph.add(Setting.bool("showRmb", "Track RMB", true));
+        cpsGraph.renderer((ctx, x, y, w, h) -> renderCpsGraph(ctx, cpsGraph, x, y, w, h));
+
+        Module pearlCooldown = hud(make("pearl_cooldown", "Item Cooldowns",
+                "PRO: Live cooldown timers for Ender Pearls, Wind Charges, Chorus, and Shields. Auto-hides when ready.",
+                Category.COMBAT, false).premium(), 134, 30, Module.Anchor.CENTER, 124, 16);
+        pearlCooldown.visibleWhen(Modules::hasAnyItemCooldown);
+        pearlCooldown.measure((m, c) -> {
+            int active = countActiveCooldowns(c);
+            int rows = active > 0 ? active : 2;
+            m.hudWidth = 136;
+            m.hudHeight = 10 + rows * 18;
+        });
+        pearlCooldown.renderer((ctx, x, y, w, h) -> renderPearlCooldown(ctx, x, y, w));
+
+        Module combatTimer = hud(make("combat_timer", "Combat Timer",
+                "PRO: Live PvP combat-tag countdown bar after dealing or taking damage. Auto-hides when safe.",
+                Category.COMBAT, false).premium(), 132, 26, Module.Anchor.TOP_CENTER, 0, 58);
+        combatTimer.add(Setting.number("duration", "Tag duration (sec)", 15, 5, 60, 1));
+        combatTimer.visibleWhen(c -> ClientState.isInCombat());
+        combatTimer.renderer((ctx, x, y, w, h) -> renderCombatTimer(ctx, combatTimer, x, y, w));
+
+        Module potionAlert = hud(make("potion_alert", "Buff Expiry Alert",
+                "PRO: Highlights active combat potions about to expire. Auto-hides when buffs are safe.",
+                Category.COMBAT, false).premium(), 156, 26, Module.Anchor.TOP_CENTER, 0, 88);
+        potionAlert.add(Setting.number("thresholdSec", "Warn under (sec)", 15, 5, 45, 5));
+        potionAlert.visibleWhen(c -> hasExpiringPotion(potionAlert, c));
+        potionAlert.measure((m, c) -> {
+            int cnt = countExpiringPotions(m, c);
+            int rows = cnt > 0 ? Math.min(3, cnt) : 1;
+            m.hudWidth = 158;
+            m.hudHeight = 10 + rows * 14;
+        });
+        potionAlert.renderer((ctx, x, y, w, h) -> renderPotionAlert(ctx, potionAlert, x, y, w));
+
+        Module armorWarning = hud(make("armor_warning", "Low Armor Alert",
+                "PRO: Urgent HUD warning when equipped armor drops below your durability threshold.",
+                Category.COMBAT, false).premium(), 148, 24, Module.Anchor.BOTTOM_CENTER, 0, 86);
+        armorWarning.add(Setting.number("thresholdPct", "Warn under (%)", 20, 5, 40, 5));
+        armorWarning.visibleWhen(c -> hasLowArmor(armorWarning, c));
+        armorWarning.renderer((ctx, x, y, w, h) -> renderArmorWarning(ctx, armorWarning, x, y, w));
+
+        Module combatStats = hud(make("combat_stats", "PvP Session Stats",
+                "PRO: Tracks Kills, Deaths, K/D ratio, and live Killstreak automatically.",
+                Category.COMBAT, false).premium(), 134, 44, Module.Anchor.TOP_RIGHT, 8, 146);
+        combatStats.add(Setting.action("resetStats", "Reset PvP stats").onChange(s -> ClientState.resetCombatStats()));
+        combatStats.renderer((ctx, x, y, w, h) -> renderCombatStats(ctx, x, y, w));
     }
 
     // -------------------------------------------------------------------------
     // UTILITY
     // -------------------------------------------------------------------------
     private static void registerUtility() {
+        Module toggleSneak = hud(make("toggle_sneak", "Toggle Sneak",
+                "Latches crouch with a single key press and shows a clean pill while sneaking.",
+                Category.UTILITY, false), 92, 20, Module.Anchor.BOTTOM_LEFT, 8, 134);
+        toggleSneak.visibleWhen(c -> ClientState.toggleSneakActive || (c != null && c.player != null && c.player.isSneaking()));
+        toggleSneak.onDisable(() -> {
+            ClientState.toggleSneakActive = false;
+            sneakLatchPrev = false;
+            MinecraftClient c = MinecraftClient.getInstance();
+            if (c != null && c.options != null) c.options.sneakKey.setPressed(false);
+        });
+        toggleSneak.tick(client -> {
+            if (client.player == null || client.options == null) return;
+            if (client.currentScreen != null) return;
+            boolean down = client.options.sneakKey.isPressed();
+            if (down && !sneakLatchPrev) {
+                ClientState.toggleSneakActive = !ClientState.toggleSneakActive;
+            }
+            sneakLatchPrev = down;
+            if (ClientState.toggleSneakActive) {
+                client.options.sneakKey.setPressed(true);
+            }
+        });
+        toggleSneak.renderer((ctx, x, y, w, h) -> renderToggleSneak(ctx, x, y, w));
+
+        Module autoGg = make("auto_gg", "Auto GG",
+                "Automatically sends a friendly GG message at the end of minigames and duels.",
+                Category.UTILITY, false);
+        autoGg.add(Setting.text("message", "Message", "gg"));
+        autoGg.add(Setting.number("cooldown", "Cooldown (sec)", 10, 3, 60, 1));
+
         Module autoText = make("auto_text", "Auto Text",
                 "Keybind chat & /command macros across singleplayer & multiplayer.",
                 Category.UTILITY, false);
@@ -452,6 +703,40 @@ public final class Modules {
                 Category.UTILITY, false);
         chatFilter.add(Setting.bool("duplicates", "Hide duplicates", true));
         chatFilter.add(Setting.text("keywords", "Keywords (comma separated)", ""));
+    }
+
+    // -------------------------------------------------------------------------
+    // FULLSCREEN EFFECTS (Low Health Pulse)
+    // -------------------------------------------------------------------------
+    public static void renderFullScreenEffects(DrawContext ctx, MinecraftClient client) {
+        if (client == null || client.player == null) return;
+        Module lowHp = ModuleManager.get("low_health_alert");
+        if (lowHp == null || !lowHp.enabled) return;
+        float thresholdHp = (float) (lowHp.number("threshold") * 2.0);
+        float hp = client.player.getHealth();
+        if (hp <= 0f || hp > thresholdHp) return;
+
+        float severity = MathHelper.clamp(1.0f - (hp / Math.max(2f, thresholdHp)), 0.15f, 1.0f);
+        double pulse = 0.65 + 0.35 * Math.sin(System.currentTimeMillis() / 190.0);
+        float maxAlpha = (float) (lowHp.number("intensity") / 100.0) * 0.42f * severity * (float) pulse;
+        int baseRgb = lowHp.color("color") & 0x00FFFFFF;
+        int sw = client.getWindow().getScaledWidth();
+        int sh = client.getWindow().getScaledHeight();
+        int edge = Math.max(16, Math.min(sw, sh) / 9);
+        int bands = 8;
+        for (int i = 0; i < bands; i++) {
+            float frac = 1.0f - (float) i / bands;
+            int a = Math.min(180, Math.round(maxAlpha * 255f * frac * frac));
+            if (a <= 1) continue;
+            int col = (a << 24) | baseRgb;
+            int d0 = (i * edge) / bands;
+            int d1 = ((i + 1) * edge) / bands;
+            if (d1 <= d0) continue;
+            ctx.fill(d0, d0, sw - d0, d1, col);
+            ctx.fill(d0, sh - d1, sw - d0, sh - d0, col);
+            ctx.fill(d0, d1, d1, sh - d1, col);
+            ctx.fill(sw - d1, d1, sw - d0, sh - d1, col);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -486,7 +771,6 @@ public final class Modules {
 
     public static void setEntityHitboxes(MinecraftClient client, boolean enabled) {
         if (client == null) return;
-        // 1.21.1 - 1.21.8: EntityRenderDispatcher#setRenderHitboxes(boolean)
         try {
             Object dispatcher = client.getEntityRenderDispatcher();
             if (dispatcher != null) {
@@ -503,7 +787,6 @@ public final class Modules {
             }
         } catch (Throwable ignored) {
         }
-        // 1.21.9 - 1.21.11+: DebugHudProfile / DebugScreenEntryList entity_hitboxes entry
         try {
             Identifier hitboxId = Identifier.tryParse("minecraft:entity_hitboxes");
             if (hitboxId == null) return;
@@ -550,7 +833,7 @@ public final class Modules {
         MinecraftClient client = MinecraftClient.getInstance();
         if (client.keyboard != null) client.keyboard.setClipboard(msg);
         if (client.player != null) {
-            client.player.sendMessage(Text.literal("§6LowCore:§r Copied death coords: " + msg), false);
+            client.player.sendMessage(Text.literal("\u00A76LowCore:\u00A7r Copied death coords: " + msg), false);
         }
     }
 
@@ -569,6 +852,162 @@ public final class Modules {
                 t.accent
         ));
         ConfigManager.save();
+    }
+
+    private static boolean hasArmorOrHeld(Module m, MinecraftClient c) {
+        if (c == null || c.player == null) return false;
+        if (m.bool("held") && !c.player.getMainHandStack().isEmpty()) return true;
+        for (EquipmentSlot slot : ARMOR_SLOTS) {
+            if (!c.player.getEquippedStack(slot).isEmpty()) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasMatchingPotions(Module m, MinecraftClient c) {
+        if (c == null || c.player == null) return false;
+        for (StatusEffectInstance inst : c.player.getStatusEffects()) {
+            if (!m.bool("ambient") && inst.isAmbient()) continue;
+            return true;
+        }
+        return false;
+    }
+
+    private static float getItemCooldownProgress(MinecraftClient c, Item item) {
+        if (c == null || c.player == null || item == null) return 0f;
+        try {
+            Object mgr = c.player.getItemCooldownManager();
+            if (mgr == null) return 0f;
+            if (!cooldownMethodsResolved) {
+                cooldownMethodsResolved = true;
+                for (Method m : mgr.getClass().getMethods()) {
+                    Class<?>[] p = m.getParameterTypes();
+                    if (p.length == 2 && p[1] == float.class && m.getReturnType() == float.class) {
+                        if (p[0] == ItemStack.class) cachedCooldownStackMethod = m;
+                        else if (p[0] == Item.class) cachedCooldownItemMethod = m;
+                    }
+                }
+            }
+            if (cachedCooldownStackMethod != null) {
+                return (Float) cachedCooldownStackMethod.invoke(mgr, new ItemStack(item), 0f);
+            }
+            if (cachedCooldownItemMethod != null) {
+                return (Float) cachedCooldownItemMethod.invoke(mgr, item, 0f);
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0f;
+    }
+
+    private static boolean hasAnyItemCooldown(MinecraftClient c) {
+        for (Item item : COOLDOWN_ITEMS) {
+            if (getItemCooldownProgress(c, item) > 0.01f) return true;
+        }
+        return false;
+    }
+
+    private static int countActiveCooldowns(MinecraftClient c) {
+        int n = 0;
+        for (Item item : COOLDOWN_ITEMS) {
+            if (getItemCooldownProgress(c, item) > 0.01f) n++;
+        }
+        return n;
+    }
+
+    private static int countArrows(MinecraftClient c) {
+        if (c == null || c.player == null) return 0;
+        int total = 0;
+        var inv = c.player.getInventory();
+        int sz = inv.size();
+        for (int i = 0; i < sz; i++) {
+            ItemStack st = inv.getStack(i);
+            if (st.isEmpty()) continue;
+            if (st.isOf(Items.ARROW) || st.isOf(Items.SPECTRAL_ARROW) || st.isOf(Items.TIPPED_ARROW)) {
+                total += st.getCount();
+            }
+        }
+        return total;
+    }
+
+    private static String readBiomeRaw(MinecraftClient c) {
+        if (c != null && c.player != null && c.world != null) {
+            return c.world.getBiome(c.player.getBlockPos()).getKey()
+                    .map(k -> k.getValue().getPath()).orElse("plains");
+        }
+        return "plains";
+    }
+
+    private static String formatBiomeName(String raw) {
+        if (raw == null || raw.isEmpty()) return "Plains";
+        String[] parts = raw.split("_");
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            if (p.isEmpty()) continue;
+            if (!sb.isEmpty()) sb.append(' ');
+            sb.append(Character.toUpperCase(p.charAt(0))).append(p.substring(1));
+        }
+        return sb.toString();
+    }
+
+    private static String readServerAddress(MinecraftClient c) {
+        if (c != null && !c.isInSingleplayer()) {
+            ServerInfo info = c.getCurrentServerEntry();
+            if (info != null && info.address != null && !info.address.isBlank()) {
+                return info.address;
+            }
+        }
+        return "Singleplayer";
+    }
+
+    private static String readCustomPackName(MinecraftClient c) {
+        if (c == null || c.getResourcePackManager() == null) return "";
+        String found = "";
+        for (ResourcePackProfile p : c.getResourcePackManager().getEnabledProfiles()) {
+            String id = p.getId();
+            if ("vanilla".equals(id) || "fabric".equals(id) || "programmer_art".equals(id)
+                    || "high_contrast".equals(id) || id.startsWith("fabric/")) {
+                continue;
+            }
+            String disp = p.getDisplayName().getString();
+            if (disp != null && !disp.isBlank()) found = disp;
+        }
+        return found;
+    }
+
+    private static String formatSessionTimer() {
+        long sec = Math.max(0L, (System.currentTimeMillis() - ClientState.SESSION_START_MS) / 1000L);
+        long hrs = sec / 3600L;
+        long mins = (sec % 3600L) / 60L;
+        long s = sec % 60L;
+        if (hrs > 0) return String.format(Locale.ROOT, "%d:%02d:%02d", hrs, mins, s);
+        return String.format(Locale.ROOT, "%02d:%02d", mins, s);
+    }
+
+    private static boolean hasExpiringPotion(Module m, MinecraftClient c) {
+        return countExpiringPotions(m, c) > 0;
+    }
+
+    private static int countExpiringPotions(Module m, MinecraftClient c) {
+        if (c == null || c.player == null) return 0;
+        int limitTicks = Math.max(100, (int) Math.round(m.number("thresholdSec")) * 20);
+        int cnt = 0;
+        for (StatusEffectInstance inst : c.player.getStatusEffects()) {
+            int dur = inst.getDuration();
+            if (dur > 0 && dur <= limitTicks) cnt++;
+        }
+        return cnt;
+    }
+
+    private static boolean hasLowArmor(Module m, MinecraftClient c) {
+        if (c == null || c.player == null) return false;
+        float thresh = (float) (m.number("thresholdPct") / 100.0);
+        for (EquipmentSlot slot : ARMOR_SLOTS) {
+            ItemStack st = c.player.getEquippedStack(slot);
+            if (!st.isEmpty() && st.isDamageable()) {
+                float pct = 1f - (float) st.getDamage() / Math.max(1, st.getMaxDamage());
+                if (pct <= thresh) return true;
+            }
+        }
+        return false;
     }
 
     // -------------------------------------------------------------------------
@@ -598,7 +1037,56 @@ public final class Modules {
         int totalW = GuiUtil.headingWidth(num) + GuiUtil.smallWidth(suffix);
         int sx = x + Math.max(6, (w - totalW) / 2);
         GuiUtil.heading(ctx, num, sx, y + 6, valCol);
-        GuiUtil.small(ctx, suffix, sx + GuiUtil.headingWidth(num), y + 6, GuiUtil.alpha(t.text, 215));
+        GuiUtil.small(ctx, suffix, sx + GuiUtil.headingWidth(num), y + 6, GuiUtil.alpha(t.text, 210));
+    }
+
+    private static void renderFpsGraph(DrawContext ctx, Module m, int x, int y, int w, int h) {
+        if (!LauncherGuard.checkPremiumGate(0x73)) return;
+        Theme t = ModuleManager.theme();
+        int accent = Theme.effectiveAccent(t, 0L);
+        int fps = MinecraftClient.getInstance().getCurrentFps();
+        GuiUtil.heading(ctx, fps + " FPS", x + 8, y + 5, t.text);
+
+        StringBuilder right = new StringBuilder();
+        if (m.bool("showLow") && ClientState.onePercentLowFps > 0) {
+            right.append("1% ").append(ClientState.onePercentLowFps);
+        }
+        if (m.bool("showMs")) {
+            if (!right.isEmpty()) right.append(" \u00B7 ");
+            right.append(String.format(Locale.ROOT, "%.1fms", ClientState.avgFrameMs));
+        }
+        if (!right.isEmpty()) {
+            String rs = right.toString();
+            GuiUtil.small(ctx, rs, x + w - 8 - GuiUtil.smallWidth(rs), y + 6, t.muted);
+        }
+
+        int gx = x + 8, gy = y + 19, gw = w - 16, gh = Math.max(16, h - 25);
+        GuiUtil.fillRounded(ctx, gx, gy, gw, gh, 4, GuiUtil.alpha(t.bg, 140));
+
+        int n = ClientState.GRAPH_SAMPLES;
+        int head = ClientState.graphHead;
+        int maxVal = Math.max(60, fps);
+        for (int i = 0; i < n; i++) {
+            int v = ClientState.FPS_HISTORY[i];
+            if (v > maxVal) maxVal = v;
+        }
+        float prevX = -1f, prevY = -1f;
+        for (int i = 0; i < n; i++) {
+            int idx = (head + 1 + i) % n;
+            int v = ClientState.FPS_HISTORY[idx];
+            if (v <= 0 && ModuleManager.renderingHudEditor) {
+                v = (int) (180 + Math.sin(i * 0.25) * 40);
+                maxVal = 240;
+            }
+            float px = gx + 2 + (float) i / (n - 1) * (gw - 4);
+            float frac = MathHelper.clamp((float) v / Math.max(1f, (float) maxVal), 0f, 1f);
+            float py = gy + gh - 2 - frac * (gh - 5);
+            if (prevX >= 0f) {
+                GuiUtil.drawSmoothLine(ctx, prevX, prevY, px, py, accent);
+            }
+            prevX = px;
+            prevY = py;
+        }
     }
 
     private static void renderCps(DrawContext ctx, Module m, int x, int y, int w) {
@@ -607,6 +1095,119 @@ public final class Modules {
         int rmb = ClientState.cps(false);
         String text = m.bool("right") ? (lmb + " | " + rmb + " CPS") : (lmb + " CPS");
         GuiUtil.centeredHeading(ctx, text, x + w / 2, y + 6, t.text);
+    }
+
+    private static void renderCpsGraph(DrawContext ctx, Module m, int x, int y, int w, int h) {
+        if (!LauncherGuard.checkPremiumGate(0x74)) return;
+        Theme t = ModuleManager.theme();
+        int accent = Theme.effectiveAccent(t, 0L);
+        int lmb = ClientState.cps(true);
+        int rmb = ClientState.cps(false);
+        GuiUtil.heading(ctx, "CPS", x + 8, y + 5, accent);
+        String stat = m.bool("showRmb") ? (lmb + "L / " + rmb + "R") : (lmb + " LMB");
+        GuiUtil.small(ctx, stat, x + w - 8 - GuiUtil.smallWidth(stat), y + 6, t.text);
+
+        int gx = x + 8, gy = y + 18, gw = w - 16, gh = Math.max(14, h - 24);
+        GuiUtil.fillRounded(ctx, gx, gy, gw, gh, 4, GuiUtil.alpha(t.bg, 140));
+
+        int n = ClientState.GRAPH_SAMPLES;
+        int head = ClientState.graphHead;
+        int maxVal = 14;
+        for (int i = 0; i < n; i++) {
+            maxVal = Math.max(maxVal, ClientState.CPS_LMB_HISTORY[i]);
+            if (m.bool("showRmb")) maxVal = Math.max(maxVal, ClientState.CPS_RMB_HISTORY[i]);
+        }
+        float pLx = -1f, pLy = -1f, pRx = -1f, pRy = -1f;
+        for (int i = 0; i < n; i++) {
+            int idx = (head + 1 + i) % n;
+            int vl = ClientState.CPS_LMB_HISTORY[idx];
+            int vr = ClientState.CPS_RMB_HISTORY[idx];
+            if (ModuleManager.renderingHudEditor && vl == 0 && vr == 0) {
+                vl = (int) (7 + Math.sin(i * 0.35) * 4);
+                vr = (int) (4 + Math.cos(i * 0.28) * 3);
+            }
+            float px = gx + 2 + (float) i / (n - 1) * (gw - 4);
+            float pyL = gy + gh - 2 - MathHelper.clamp((float) vl / maxVal, 0f, 1f) * (gh - 5);
+            if (pLx >= 0f) GuiUtil.drawSmoothLine(ctx, pLx, pLy, px, pyL, accent);
+            pLx = px; pLy = pyL;
+            if (m.bool("showRmb")) {
+                float pyR = gy + gh - 2 - MathHelper.clamp((float) vr / maxVal, 0f, 1f) * (gh - 5);
+                if (pRx >= 0f) GuiUtil.drawSmoothLine(ctx, pRx, pRy, px, pyR, t.success);
+                pRx = px; pRy = pyR;
+            }
+        }
+    }
+
+    private static void renderSpeedometer(DrawContext ctx, Module m, int x, int y, int w) {
+        Theme t = ModuleManager.theme();
+        double spd = m.bool("includeY") ? ClientState.speedBps3d : ClientState.speedBps;
+        String val = String.format(Locale.ROOT, "%.2f", spd);
+        String unit = " b/s";
+        int totalW = GuiUtil.headingWidth(val) + GuiUtil.smallWidth(unit);
+        int sx = x + Math.max(6, (w - totalW) / 2);
+        GuiUtil.heading(ctx, val, sx, y + 6, t.text);
+        GuiUtil.small(ctx, unit, sx + GuiUtil.headingWidth(val), y + 6, t.muted);
+    }
+
+    private static void renderBiomeHud(DrawContext ctx, int x, int y, int w) {
+        Theme t = ModuleManager.theme();
+        String b = formatBiomeName(readBiomeRaw(MinecraftClient.getInstance()));
+        GuiUtil.centeredHeading(ctx, GuiUtil.trimHeading(b, w - 12), x + w / 2, y + 6, t.text);
+    }
+
+    private static void renderServerHud(DrawContext ctx, int x, int y, int w) {
+        Theme t = ModuleManager.theme();
+        String srv = readServerAddress(MinecraftClient.getInstance());
+        GuiUtil.centeredHeading(ctx, GuiUtil.trimHeading(srv, w - 12), x + w / 2, y + 6, Theme.effectiveAccent(t, 0L));
+    }
+
+    private static void renderSessionTimer(DrawContext ctx, int x, int y, int w) {
+        Theme t = ModuleManager.theme();
+        GuiUtil.centeredHeading(ctx, formatSessionTimer(), x + w / 2, y + 6, t.text);
+    }
+
+    private static void renderDayCounter(DrawContext ctx, int x, int y, int w) {
+        Theme t = ModuleManager.theme();
+        MinecraftClient c = MinecraftClient.getInstance();
+        long day = (c != null && c.world != null) ? (c.world.getTime() / 24000L) : 0L;
+        GuiUtil.centeredHeading(ctx, "Day " + day, x + w / 2, y + 6, t.text);
+    }
+
+    private static void renderArrowCounter(DrawContext ctx, int x, int y, int w) {
+        Theme t = ModuleManager.theme();
+        int cnt = ModuleManager.renderingHudEditor ? 64 : countArrows(MinecraftClient.getInstance());
+        ctx.drawItem(new ItemStack(Items.ARROW), x + 5, y + 3);
+        int col = cnt == 0 ? t.danger : (cnt <= 8 ? t.warning : t.text);
+        GuiUtil.heading(ctx, String.valueOf(cnt), x + 24, y + 7, col);
+    }
+
+    private static void renderSaturationHud(DrawContext ctx, int x, int y, int w) {
+        Theme t = ModuleManager.theme();
+        MinecraftClient c = MinecraftClient.getInstance();
+        int food = c.player != null ? c.player.getHungerManager().getFoodLevel() : 20;
+        float sat = c.player != null ? c.player.getHungerManager().getSaturationLevel() : 12.0f;
+        GuiUtil.small(ctx, "Food " + food, x + 8, y + 4, t.text);
+        String satTxt = String.format(Locale.ROOT, "Sat %.1f", sat);
+        GuiUtil.small(ctx, satTxt, x + w - 8 - GuiUtil.smallWidth(satTxt), y + 4, t.warning);
+        int barW = Math.max(20, w - 16);
+        GuiUtil.fillRounded(ctx, x + 8, y + 15, barW, 4, 2, GuiUtil.alpha(t.border, 140));
+        float frac = MathHelper.clamp(sat / 20f, 0f, 1f);
+        if (frac > 0.01f) {
+            GuiUtil.fillRounded(ctx, x + 8, y + 15, Math.max(3, Math.round(barW * frac)), 4, 2, t.warning);
+        }
+    }
+
+    private static void renderPackDisplay(DrawContext ctx, int x, int y, int w) {
+        Theme t = ModuleManager.theme();
+        String name = readCustomPackName(MinecraftClient.getInstance());
+        if (name.isEmpty()) name = "LowCore Pack";
+        GuiUtil.centeredHeading(ctx, GuiUtil.trimHeading(name, w - 12), x + w / 2, y + 6, t.text);
+    }
+
+    private static void renderToggleSneak(DrawContext ctx, int x, int y, int w) {
+        Theme t = ModuleManager.theme();
+        String label = ClientState.toggleSneakActive ? "Sneak (Toggled)" : "Sneaking";
+        GuiUtil.centeredSmall(ctx, label, x + w / 2, y + 6, Theme.effectiveAccent(t, 0L));
     }
 
     private static String readPingText(MinecraftClient c) {
@@ -670,8 +1271,7 @@ public final class Modules {
             maxVal = Math.max(maxVal, GuiUtil.smallWidth(String.valueOf(c.player.getBlockX())));
             maxVal = Math.max(maxVal, GuiUtil.smallWidth(String.valueOf(c.player.getBlockZ())));
             if (m.bool("biome") && c.world != null) {
-                String biome = c.world.getBiome(c.player.getBlockPos()).getKey()
-                        .map(k -> k.getValue().getPath()).orElse("unknown");
+                String biome = formatBiomeName(readBiomeRaw(c));
                 maxVal = Math.max(maxVal, GuiUtil.smallWidth(biome));
             }
         }
@@ -710,14 +1310,12 @@ public final class Modules {
             cy += 11;
         }
         if (m.bool("biome") && c.player != null && c.world != null) {
-            String biome = c.world.getBiome(c.player.getBlockPos()).getKey()
-                    .map(k -> k.getValue().getPath()).orElse("unknown");
             GuiUtil.small(ctx, "Bio", lx, cy, t.muted);
-            GuiUtil.small(ctx, biome, vx, cy, t.text);
+            GuiUtil.small(ctx, formatBiomeName(readBiomeRaw(c)), vx, cy, t.text);
             cy += 11;
         }
         if (m.bool("dimension") && c.world != null) {
-            String dim = c.world.getRegistryKey().getValue().getPath();
+            String dim = formatBiomeName(c.world.getRegistryKey().getValue().getPath());
             GuiUtil.small(ctx, "Dim", lx, cy, t.muted);
             GuiUtil.small(ctx, dim, vx, cy, t.text);
         }
@@ -732,9 +1330,9 @@ public final class Modules {
         String dir = GuiUtil.facing(yaw);
 
         int cx = x + w / 2;
-        GuiUtil.centeredHeading(ctx, dir + "  " + deg + "°", cx, y + 6, t.text);
-        ctx.fill(x + 12, y + h - 4, x + w - 12, y + h - 3, GuiUtil.alpha(t.border, 150));
-        ctx.fill(cx - 1, y + h - 6, cx + 1, y + h - 2, Theme.effectiveAccent(t, 0L));
+        GuiUtil.centeredHeading(ctx, dir + "  " + deg + "\u00B0", cx, y + 6, t.text);
+        GuiUtil.fillRounded(ctx, x + 12, y + h - 4, w - 24, 2, 1, GuiUtil.alpha(t.border, 140));
+        GuiUtil.fillCircle(ctx, cx, y + h - 3, 2, Theme.effectiveAccent(t, 0L));
     }
 
     private static void renderKeystrokes(DrawContext ctx, Module m, int x, int y) {
@@ -779,10 +1377,13 @@ public final class Modules {
     }
 
     private static void drawKey(DrawContext ctx, Theme t, String label, String sub, int x, int y, int w, int h, boolean pressed) {
-        int bg = pressed ? 0xE8FFFFFF : (t.light ? GuiUtil.alpha(t.panel, 200) : GuiUtil.alpha(t.panel, 132));
-        int brd = pressed ? 0xFFFFFFFF : (t.light ? GuiUtil.alpha(t.border, 150) : 0x36FFFFFF);
-        GuiUtil.fillRounded(ctx, x, y, w, h, 4, bg);
-        GuiUtil.drawRoundedBorder(ctx, x, y, w, h, 4, brd);
+        if (pressed) {
+            int accent = Theme.effectiveAccent(t, 0L);
+            GuiUtil.fillRounded(ctx, x, y, w, h, 5, 0xECFFFFFF);
+            GuiUtil.drawRoundedBorder(ctx, x, y, w, h, 5, GuiUtil.alpha(accent, 210));
+        } else {
+            GuiUtil.drawSmoothGlass(ctx, t, x, y, w, h, 5, t.light ? 208 : 148, t.glassRim);
+        }
         int fg = pressed ? 0xFF0E121B : t.text;
         if (sub == null) {
             int tx = x + (w - GuiUtil.smallWidth(label)) / 2;
@@ -795,14 +1396,16 @@ public final class Modules {
     }
 
     private static void drawSpaceKey(DrawContext ctx, Theme t, int x, int y, int w, int h, boolean pressed) {
-        int bg = pressed ? 0xE8FFFFFF : (t.light ? GuiUtil.alpha(t.panel, 200) : GuiUtil.alpha(t.panel, 132));
-        int brd = pressed ? 0xFFFFFFFF : (t.light ? GuiUtil.alpha(t.border, 150) : 0x36FFFFFF);
-        GuiUtil.fillRounded(ctx, x, y, w, h, 4, bg);
-        GuiUtil.drawRoundedBorder(ctx, x, y, w, h, 4, brd);
+        if (pressed) {
+            GuiUtil.fillRounded(ctx, x, y, w, h, 5, 0xECFFFFFF);
+            GuiUtil.drawRoundedBorder(ctx, x, y, w, h, 5, 0xFFFFFFFF);
+        } else {
+            GuiUtil.drawSmoothGlass(ctx, t, x, y, w, h, 5, t.light ? 208 : 148, t.glassRim);
+        }
         int barW = Math.max(16, w / 2);
         int bx = x + (w - barW) / 2;
         int by = y + h / 2;
-        ctx.fill(bx, by, bx + barW, by + 1, pressed ? 0xFF0E121B : GuiUtil.alpha(t.text, 220));
+        GuiUtil.fillRounded(ctx, bx, by, barW, 2, 1, pressed ? 0xFF0E121B : GuiUtil.alpha(t.text, 220));
     }
 
     private static void measureArmorStatus(Module m, MinecraftClient c) {
@@ -813,6 +1416,7 @@ public final class Modules {
                 if (!c.player.getEquippedStack(slot).isEmpty()) items++;
             }
         }
+        if (items == 0 && ModuleManager.renderingHudEditor) items = 4;
         items = Math.max(1, items);
         if (m.setting("layout").getInt() == 1) {
             m.hudWidth = items * 42 + 10;
@@ -826,21 +1430,22 @@ public final class Modules {
     private static void renderArmorStatus(DrawContext ctx, Module m, int x, int y, int w) {
         Theme t = ModuleManager.theme();
         MinecraftClient c = MinecraftClient.getInstance();
-        if (c.player == null) {
-            GuiUtil.small(ctx, "Armor", x + 8, y + 7, t.muted);
-            return;
-        }
         List<ItemStack> stacks = new ArrayList<>();
-        if (m.bool("held") && !c.player.getMainHandStack().isEmpty()) {
-            stacks.add(c.player.getMainHandStack());
-        }
-        for (EquipmentSlot slot : ARMOR_SLOTS) {
-            ItemStack st = c.player.getEquippedStack(slot);
-            if (!st.isEmpty()) stacks.add(st);
+        if (c.player != null) {
+            if (m.bool("held") && !c.player.getMainHandStack().isEmpty()) {
+                stacks.add(c.player.getMainHandStack());
+            }
+            for (EquipmentSlot slot : ARMOR_SLOTS) {
+                ItemStack st = c.player.getEquippedStack(slot);
+                if (!st.isEmpty()) stacks.add(st);
+            }
         }
         if (stacks.isEmpty()) {
-            GuiUtil.small(ctx, "No armor", x + 8, y + 7, t.muted);
-            return;
+            if (!ModuleManager.renderingHudEditor) return;
+            stacks.add(new ItemStack(Items.DIAMOND_HELMET));
+            stacks.add(new ItemStack(Items.DIAMOND_CHESTPLATE));
+            stacks.add(new ItemStack(Items.DIAMOND_LEGGINGS));
+            stacks.add(new ItemStack(Items.DIAMOND_BOOTS));
         }
         boolean horiz = m.setting("layout").getInt() == 1;
         boolean useColors = m.bool("colors");
@@ -870,6 +1475,7 @@ public final class Modules {
         Theme t = ModuleManager.theme();
         MinecraftClient c = MinecraftClient.getInstance();
         int totalArmor = c.player != null ? c.player.getArmor() : 0;
+        if (totalArmor == 0 && ModuleManager.renderingHudEditor) totalArmor = 16;
         float frac = MathHelper.clamp(totalArmor / 20f, 0f, 1f);
         int pad = 8;
         int barW = Math.max(30, w - pad * 2);
@@ -895,13 +1501,14 @@ public final class Modules {
                 count++;
             }
         }
+        if (count == 0 && ModuleManager.renderingHudEditor) count = 2;
         int rowH = m.bool("time") ? 20 : 12;
         m.hudWidth = Math.max(108, maxW + 24);
-        m.hudHeight = Math.max(22, count * rowH + 10);
+        m.hudHeight = Math.max(22, Math.max(1, count) * rowH + 10);
     }
 
     private static String formatPotionClock(int ticks) {
-        if (ticks < 0) return "∞";
+        if (ticks < 0) return "\u221E";
         int secs = ticks / 20;
         int mins = secs / 60;
         return String.format(Locale.ROOT, "%d:%02d", mins, secs % 60);
@@ -910,35 +1517,38 @@ public final class Modules {
     private static void renderPotions(DrawContext ctx, Module m, int x, int y) {
         Theme t = ModuleManager.theme();
         MinecraftClient c = MinecraftClient.getInstance();
-        if (c.player == null) {
-            GuiUtil.small(ctx, "No active effects", x + 8, y + 7, t.muted);
-            return;
-        }
         boolean showTime = m.bool("time");
         int rowH = showTime ? 20 : 12;
         int cy = y + 6;
         int drawn = 0;
-        for (StatusEffectInstance inst : c.player.getStatusEffects()) {
-            if (!m.bool("ambient") && inst.isAmbient()) continue;
-            String name = Text.translatable(inst.getTranslationKey()).getString();
-            String amp = (m.bool("amplifier") && inst.getAmplifier() > 0)
-                    ? " " + GuiUtil.roman(inst.getAmplifier() + 1) : "";
-            int effColor = 0xFF38BDF8;
-            try {
-                effColor = inst.getEffectType().value().getColor() | 0xFF000000;
-            } catch (Throwable ignored) {
+        if (c.player != null) {
+            for (StatusEffectInstance inst : c.player.getStatusEffects()) {
+                if (!m.bool("ambient") && inst.isAmbient()) continue;
+                String name = Text.translatable(inst.getTranslationKey()).getString();
+                String amp = (m.bool("amplifier") && inst.getAmplifier() > 0)
+                        ? " " + GuiUtil.roman(inst.getAmplifier() + 1) : "";
+                int effColor = 0xFF38BDF8;
+                try {
+                    effColor = inst.getEffectType().value().getColor() | 0xFF000000;
+                } catch (Throwable ignored) {
+                }
+                GuiUtil.fillCircle(ctx, x + 11, cy + (showTime ? 7 : 4), 3, effColor);
+                GuiUtil.text(ctx, GuiUtil.trim(name + amp, 120), x + 19, cy, t.text);
+                if (showTime) {
+                    GuiUtil.small(ctx, formatPotionClock(inst.getDuration()), x + 19, cy + 10, t.muted);
+                }
+                cy += rowH;
+                drawn++;
             }
-            // Sleek effect dot badge on left
-            GuiUtil.fillRounded(ctx, x + 8, cy + (showTime ? 4 : 1), 6, 6, 3, effColor);
-            GuiUtil.text(ctx, GuiUtil.trim(name + amp, 120), x + 19, cy, t.text);
-            if (showTime) {
-                GuiUtil.small(ctx, formatPotionClock(inst.getDuration()), x + 19, cy + 10, t.muted);
-            }
-            cy += rowH;
-            drawn++;
         }
-        if (drawn == 0) {
-            GuiUtil.small(ctx, "No active effects", x + 8, y + 7, t.muted);
+        if (drawn == 0 && ModuleManager.renderingHudEditor) {
+            GuiUtil.fillCircle(ctx, x + 11, cy + (showTime ? 7 : 4), 3, 0xFF38BDF8);
+            GuiUtil.text(ctx, "Speed II", x + 19, cy, t.text);
+            if (showTime) GuiUtil.small(ctx, "2:45", x + 19, cy + 10, t.muted);
+            cy += rowH;
+            GuiUtil.fillCircle(ctx, x + 11, cy + (showTime ? 7 : 4), 3, 0xFFEF4444);
+            GuiUtil.text(ctx, "Strength II", x + 19, cy, t.text);
+            if (showTime) GuiUtil.small(ctx, "1:18", x + 19, cy + 10, t.muted);
         }
     }
 
@@ -968,14 +1578,17 @@ public final class Modules {
             ScoreboardObjective obj = c.world.getScoreboard().getObjectiveForSlot(ScoreboardDisplaySlot.SIDEBAR);
             if (obj != null) title = obj.getDisplayName().getString();
         }
-        GuiUtil.heading(ctx, GuiUtil.trimHeading(title, w - 16), x + 8, y + 5, t.accent);
+        GuiUtil.heading(ctx, GuiUtil.trimHeading(title, w - 16), x + 8, y + 5, Theme.effectiveAccent(t, 0L));
         List<ScoreLine> lines = readScoreboard(c);
-        int maxLines = Math.max(1, (int) Math.round(m.number("lines")));
         int cy = y + 18;
         if (lines.isEmpty()) {
-            GuiUtil.small(ctx, "No sidebar entries", x + 8, cy, t.muted);
+            if (!ModuleManager.renderingHudEditor) return;
+            GuiUtil.small(ctx, "Rank: Champion", x + 8, cy, t.text);
+            GuiUtil.small(ctx, "Kills: 14", x + 8, cy + 11, t.text);
+            GuiUtil.small(ctx, "play.lowcore.gg", x + 8, cy + 22, t.muted);
             return;
         }
+        int maxLines = Math.max(1, (int) Math.round(m.number("lines")));
         boolean hideScores = m.bool("hideScores");
         int shown = Math.min(maxLines, lines.size());
         for (int i = 0; i < shown; i++) {
@@ -1001,17 +1614,18 @@ public final class Modules {
         int outCol = m.color("outlineColor");
         int half = thick / 2;
 
-        if (style == 1) { // Dot
-            if (outline) ctx.fill(cx - half - 1, cy - half - 1, cx - half + thick + 1, cy - half + thick + 1, outCol);
-            ctx.fill(cx - half, cy - half, cx - half + thick, cy - half + thick, col);
+        if (style == 1) {
+            int r = Math.max(1, thick);
+            if (outline) GuiUtil.fillCircle(ctx, cx, cy, r + 1, outCol);
+            GuiUtil.fillCircle(ctx, cx, cy, r, col);
             return;
         }
-        if (style == 2) { // Circle
-            drawRing(ctx, cx, cy, gap + len, thick, col);
-            ctx.fill(cx - 1, cy - 1, cx + 1, cy + 1, col);
+        if (style == 2) {
+            int r = gap + len;
+            GuiUtil.drawRoundedBorder(ctx, cx - r, cy - r, r * 2, r * 2, r, col);
+            GuiUtil.fillCircle(ctx, cx, cy, 1, col);
             return;
         }
-        // Cross or T-Shape (T skips top arm)
         if (outline) {
             if (style != 3) ctx.fill(cx - half - 1, cy - gap - len - 1, cx - half + thick + 1, cy - gap + 1, outCol);
             ctx.fill(cx - half - 1, cy + gap - 1, cx - half + thick + 1, cy + gap + len + 1, outCol);
@@ -1024,29 +1638,27 @@ public final class Modules {
         ctx.fill(cx + gap, cy - half, cx + gap + len, cy - half + thick, col);
     }
 
-    private static void drawRing(DrawContext ctx, int cx, int cy, int r, int thickness, int color) {
-        int steps = Math.max(16, r * 6);
-        for (int i = 0; i < steps; i++) {
-            double ang = (Math.PI * 2.0 * i) / steps;
-            int px = cx + (int) Math.round(Math.cos(ang) * r);
-            int py = cy + (int) Math.round(Math.sin(ang) * r);
-            ctx.fill(px, py, px + thickness, py + thickness, color);
-        }
-    }
-
     private static void renderWaypoints(DrawContext ctx, int x, int y, int w) {
         Theme t = ModuleManager.theme();
-        GuiUtil.heading(ctx, "Waypoints", x + 8, y + 4, t.accent);
+        int accent = Theme.effectiveAccent(t, 0L);
+        GuiUtil.heading(ctx, "Waypoints", x + 8, y + 4, accent);
         MinecraftClient c = MinecraftClient.getInstance();
+        int cy = y + 17;
         if (ConfigManager.waypoints.isEmpty()) {
-            GuiUtil.small(ctx, "None saved", x + 8, y + 17, t.muted);
+            if (!ModuleManager.renderingHudEditor) return;
+            GuiUtil.fillCircle(ctx, x + 10, cy + 4, 2, accent);
+            GuiUtil.small(ctx, "Base", x + 16, cy, t.text);
+            GuiUtil.small(ctx, "142m", x + w - 8 - GuiUtil.smallWidth("142m"), cy, t.muted);
+            cy += 11;
+            GuiUtil.fillCircle(ctx, x + 10, cy + 4, 2, t.success);
+            GuiUtil.small(ctx, "Portal", x + 16, cy, t.text);
+            GuiUtil.small(ctx, "38m", x + w - 8 - GuiUtil.smallWidth("38m"), cy, t.muted);
             return;
         }
-        int cy = y + 17;
         int shown = Math.min(5, ConfigManager.waypoints.size());
         for (int i = 0; i < shown; i++) {
             ConfigManager.Waypoint wp = ConfigManager.waypoints.get(i);
-            ctx.fill(x + 8, cy + 2, x + 12, cy + 6, wp.color | 0xFF000000);
+            GuiUtil.fillCircle(ctx, x + 10, cy + 4, 2, wp.color | 0xFF000000);
             String dist = c.player != null
                     ? String.format(Locale.ROOT, "%.0fm", Math.hypot(wp.x - c.player.getX(), wp.z - c.player.getZ()))
                     : "--";
@@ -1059,7 +1671,9 @@ public final class Modules {
     private static void renderAttackIndicator(DrawContext ctx, Module m, int x, int y, int w, int h) {
         Theme t = ModuleManager.theme();
         MinecraftClient c = MinecraftClient.getInstance();
-        float prog = c.player != null ? c.player.getAttackCooldownProgress(0.5f) : 1.0f;
+        float prog = (ModuleManager.renderingHudEditor && (c.player == null || c.player.getAttackCooldownProgress(0.5f) >= 0.99f))
+                ? 0.65f
+                : (c.player != null ? c.player.getAttackCooldownProgress(0.5f) : 1.0f);
         int barW = w - 4;
         GuiUtil.fillRounded(ctx, x + 2, y + 3, barW, 4, 2, GuiUtil.alpha(t.bg, 210));
         GuiUtil.fillRounded(ctx, x + 2, y + 3, Math.max(2, Math.round(barW * MathHelper.clamp(prog, 0f, 1f))), 4, 2, m.color("color"));
@@ -1067,16 +1681,17 @@ public final class Modules {
 
     private static void renderCombo(DrawContext ctx, Module m, int x, int y) {
         Theme t = ModuleManager.theme();
+        int cur = (ModuleManager.renderingHudEditor && ClientState.combo == 0) ? 4 : ClientState.combo;
+        int mx = Math.max(cur, ClientState.maxCombo);
         GuiUtil.small(ctx, "COMBO", x + 8, y + 6, t.muted);
-        GuiUtil.heading(ctx, ClientState.combo + "  (max " + ClientState.maxCombo + ")", x + 44, y + 6, m.color("color"));
+        GuiUtil.heading(ctx, cur + "  (max " + mx + ")", x + 44, y + 6, m.color("color"));
     }
 
     private static void renderReach(DrawContext ctx, Module m, int x, int y) {
-        Theme t = ModuleManager.theme();
-        String s = ClientState.lastReach <= 0.0
-                ? "Reach --"
-                : String.format(Locale.ROOT, "Reach %.2f  (%.2f)", ClientState.lastReach, ClientState.maxReach);
-        GuiUtil.small(ctx, s, x + 8, y + 6, ClientState.lastReach <= 0.0 ? t.muted : m.color("color"));
+        double last = (ModuleManager.renderingHudEditor && ClientState.lastReach <= 0.01) ? 2.84 : ClientState.lastReach;
+        double mx = Math.max(last, ClientState.maxReach);
+        String s = String.format(Locale.ROOT, "Reach %.2fb  (%.2f)", last, mx);
+        GuiUtil.small(ctx, s, x + 8, y + 6, m.color("color"));
     }
 
     private static void renderTarget(DrawContext ctx, Module m, int x, int y, int w, int h) {
@@ -1085,9 +1700,12 @@ public final class Modules {
         int accent = Theme.effectiveAccent(t, 0L);
 
         boolean hasLive = (ClientState.lastTarget instanceof LivingEntity living && living.isAlive());
+        if (!hasLive && !ModuleManager.renderingHudEditor) return;
+
         String rawName;
         float hp;
         float maxHp;
+        float abs;
         String distText;
         int comboCount;
 
@@ -1096,105 +1714,102 @@ public final class Modules {
             rawName = target.getName().getString();
             hp = target.getHealth();
             maxHp = Math.max(1f, target.getMaxHealth());
+            abs = target.getAbsorptionAmount();
             if (ClientState.animatedTargetHp < 0f) ClientState.animatedTargetHp = hp;
             ClientState.animatedTargetHp += (hp - ClientState.animatedTargetHp) * 0.25f;
             distText = c.player != null ? String.format(Locale.ROOT, "%.1fm", c.player.distanceTo(target)) : "--";
             comboCount = ClientState.combo;
         } else {
-            // Crisp preview in HUD Layout Editor
-            rawName = "LowCore";
-            hp = 7.0f;
+            rawName = "Opponent";
+            hp = 13.5f;
             maxHp = 20.0f;
+            abs = 4.0f;
             ClientState.animatedTargetHp = hp;
-            distText = "3.6m";
+            distText = "3.2m";
             comboCount = 3;
         }
 
-        // Floating rounded COMBO pill above top-right of Target HUD
+        // Smooth floating COMBO pill above top-right
         if (m.bool("comboBadge") && comboCount > 0) {
             String comboLabel = comboCount + " COMBO";
             int cw = GuiUtil.smallWidth(comboLabel) + 14;
             int cx = x + w - cw - 6;
             int cy = y - 16;
-            GuiUtil.fillRounded(ctx, cx, cy, cw, 13, 6, GuiUtil.alpha(t.bg, 195));
-            GuiUtil.drawRoundedBorder(ctx, cx, cy, cw, 13, 6, GuiUtil.alpha(accent, 215));
+            GuiUtil.drawSmoothGlass(ctx, t, cx, cy, cw, 13, 6, 210, GuiUtil.alpha(accent, 210));
             GuiUtil.centeredSmall(ctx, comboLabel, cx + cw / 2, cy + 3, accent);
         }
 
-        // Stylized avatar square with subtle cyan/accent rim
+        // Smooth studio monogram avatar medallion (zero blocky pixel-art rectangles)
         int avX = x + 8;
-        int avY = y + 8;
+        int avY = y + 9;
         int avS = 32;
-        GuiUtil.fillRounded(ctx, avX, avY, avS, avS, 5, GuiUtil.alpha(t.surface, 225));
-        GuiUtil.drawRoundedBorder(ctx, avX, avY, avS, avS, 5, GuiUtil.alpha(accent, 190));
-        // Clean geometric player head silhouette inside avatar
-        GuiUtil.fillRounded(ctx, avX + 5, avY + 5, 22, 22, 3, 0xFF9C6F52);
-        ctx.fill(avX + 5, avY + 5, avX + 27, avY + 11, 0xFF422C1D);
-        ctx.fill(avX + 8, avY + 14, avX + 13, avY + 17, 0xFFFFFFFF);
-        ctx.fill(avX + 10, avY + 14, avX + 13, avY + 17, 0xFF3E4CA8);
-        ctx.fill(avX + 19, avY + 14, avX + 24, avY + 17, 0xFFFFFFFF);
-        ctx.fill(avX + 19, avY + 14, avX + 22, avY + 17, 0xFF3E4CA8);
-        ctx.fill(avX + 12, avY + 20, avX + 20, avY + 23, 0xFF6B422E);
+        GuiUtil.fillRoundedGradient(ctx, avX, avY, avS, avS, 9,
+                GuiUtil.alpha(accent, 88), GuiUtil.alpha(t.surface, 235));
+        GuiUtil.drawRoundedBorder(ctx, avX, avY, avS, avS, 9, GuiUtil.alpha(accent, 210));
+        String initial = rawName.isEmpty() ? "?" : rawName.substring(0, 1).toUpperCase(Locale.ROOT);
+        GuiUtil.centeredHeading(ctx, initial, avX + avS / 2, avY + 12, t.text);
 
-        int infoX = avX + avS + 8;
+        int infoX = avX + avS + 9;
         int infoW = Math.max(40, w - (infoX - x) - 8);
         String name = GuiUtil.trimHeading(rawName, infoW);
         GuiUtil.heading(ctx, name, infoX, y + 7, t.text);
 
-        // HP label (cyan/accent) + value + frosted distance badge on right
         GuiUtil.small(ctx, "HP", infoX, y + 20, accent);
-        String hpStr = String.format(Locale.ROOT, "%.1f", hp);
+        String hpStr = abs > 0.1f
+                ? String.format(Locale.ROOT, "%.1f +%.0f", hp, abs)
+                : String.format(Locale.ROOT, "%.1f", hp);
         GuiUtil.heading(ctx, hpStr, infoX + GuiUtil.smallWidth("HP") + 4, y + 19, t.text);
 
         int distW = GuiUtil.smallWidth(distText) + 10;
         int distX = x + w - distW - 8;
-        GuiUtil.fillRounded(ctx, distX, y + 18, distW, 12, 3, GuiUtil.alpha(accent, 52));
+        GuiUtil.fillRounded(ctx, distX, y + 18, distW, 12, 5, GuiUtil.alpha(accent, 52));
         GuiUtil.centeredSmall(ctx, distText, distX + distW / 2, y + 20, t.text);
 
-        // Smooth animated health bar
         if (m.bool("bar")) {
             float frac = MathHelper.clamp((hasLive ? ClientState.animatedTargetHp : hp) / maxHp, 0f, 1f);
             int barCol = frac > 0.55f ? t.success : (frac > 0.25f ? t.warning : t.danger);
-            GuiUtil.fillRounded(ctx, infoX, y + 35, infoW, 5, 2, GuiUtil.alpha(t.bg, 185));
-            GuiUtil.fillRounded(ctx, infoX, y + 35, Math.max(4, Math.round(infoW * frac)), 5, 2, barCol);
+            GuiUtil.fillRounded(ctx, infoX, y + 36, infoW, 5, 2, GuiUtil.alpha(t.bg, 185));
+            GuiUtil.fillRounded(ctx, infoX, y + 36, Math.max(4, Math.round(infoW * frac)), 5, 2, barCol);
         }
     }
 
     private static void renderHitMarker(DrawContext ctx, Module m, int x, int y, int w, int h) {
         long now = System.currentTimeMillis();
-        if (now > ClientState.hitMarkerUntil) return;
+        if (now > ClientState.hitMarkerUntil && !ModuleManager.renderingHudEditor) return;
         int cx = x + w / 2;
         int cy = y + h / 2;
         int size = Math.max(3, (int) Math.round(m.number("size")));
         int col = m.color("color");
-        for (int i = 2; i <= size; i++) {
-            ctx.fill(cx - i, cy - i, cx - i + 2, cy - i + 2, col);
-            ctx.fill(cx + i - 1, cy - i, cx + i + 1, cy - i + 2, col);
-            ctx.fill(cx - i, cy + i - 1, cx - i + 2, cy + i + 1, col);
-            ctx.fill(cx + i - 1, cy + i - 1, cx + i + 1, cy + i + 1, col);
-        }
+        GuiUtil.drawSmoothLine(ctx, cx - size, cy - size, cx - 2, cy - 2, col);
+        GuiUtil.drawSmoothLine(ctx, cx + 2, cy - 2, cx + size, cy - size, col);
+        GuiUtil.drawSmoothLine(ctx, cx - size, cy + size, cx - 2, cy + 2, col);
+        GuiUtil.drawSmoothLine(ctx, cx + 2, cy + 2, cx + size, cy + size, col);
     }
 
     private static void renderTotemCounter(DrawContext ctx, Module m, int x, int y, int w) {
-        if (!LauncherGuard.checkPremiumGate(0x71)) return;
         Theme t = ModuleManager.theme();
         int accent = Theme.effectiveAccent(t, 0L);
         GuiUtil.heading(ctx, "Totem Pops", x + 8, y + 4, accent);
         List<ClientState.TotemEntry> entries = ClientState.getTotemPops();
+        int cy = y + 17;
         if (entries.isEmpty()) {
-            GuiUtil.small(ctx, "No pops recorded", x + 8, y + 17, t.muted);
+            if (!ModuleManager.renderingHudEditor) return;
+            GuiUtil.small(ctx, "RivalPvP", x + 8, cy, t.text);
+            GuiUtil.small(ctx, "-3", x + w - 8 - GuiUtil.smallWidth("-3"), cy, t.warning);
+            cy += 12;
+            GuiUtil.small(ctx, "CrystalPro", x + 8, cy, t.text);
+            GuiUtil.small(ctx, "-1", x + w - 8 - GuiUtil.smallWidth("-1"), cy, t.text);
             return;
         }
         int maxRows = Math.max(1, (int) Math.round(m.number("maxRows")));
         int shown = Math.min(maxRows, entries.size());
-        int cy = y + 17;
         for (int i = 0; i < shown; i++) {
             ClientState.TotemEntry e = entries.get(i);
             String pops = "-" + e.pops;
             int col = e.pops >= 4 ? t.danger : (e.pops >= 2 ? t.warning : t.text);
             GuiUtil.small(ctx, GuiUtil.trim(e.name, w - 42), x + 8, cy, t.text);
             GuiUtil.small(ctx, pops, x + w - 8 - GuiUtil.smallWidth(pops), cy, col);
-            cy += 11;
+            cy += 12;
         }
     }
 
@@ -1221,9 +1836,9 @@ public final class Modules {
         }
 
         boolean showAnchors = m.bool("anchors");
-        net.minecraft.item.Item[] icons = showAnchors
-                ? new net.minecraft.item.Item[]{Items.END_CRYSTAL, Items.OBSIDIAN, Items.TOTEM_OF_UNDYING, Items.EXPERIENCE_BOTTLE, Items.GOLDEN_APPLE, Items.RESPAWN_ANCHOR, Items.GLOWSTONE}
-                : new net.minecraft.item.Item[]{Items.END_CRYSTAL, Items.OBSIDIAN, Items.TOTEM_OF_UNDYING, Items.EXPERIENCE_BOTTLE, Items.GOLDEN_APPLE};
+        Item[] icons = showAnchors
+                ? new Item[]{Items.END_CRYSTAL, Items.OBSIDIAN, Items.TOTEM_OF_UNDYING, Items.EXPERIENCE_BOTTLE, Items.GOLDEN_APPLE, Items.RESPAWN_ANCHOR, Items.GLOWSTONE}
+                : new Item[]{Items.END_CRYSTAL, Items.OBSIDIAN, Items.TOTEM_OF_UNDYING, Items.EXPERIENCE_BOTTLE, Items.GOLDEN_APPLE};
         int[] counts = showAnchors
                 ? new int[]{crystals, obi, totems, xp, gaps, anchors, glow}
                 : new int[]{crystals, obi, totems, xp, gaps};
@@ -1238,5 +1853,131 @@ public final class Modules {
             GuiUtil.small(ctx, cs, ix + 15, iy + 8, col);
             ix += 28;
         }
+    }
+
+    private static void renderPearlCooldown(DrawContext ctx, int x, int y, int w) {
+        if (!LauncherGuard.checkPremiumGate(0x75)) return;
+        Theme t = ModuleManager.theme();
+        int accent = Theme.effectiveAccent(t, 0L);
+        MinecraftClient c = MinecraftClient.getInstance();
+        int cy = y + 5;
+        int drawn = 0;
+        for (int i = 0; i < COOLDOWN_ITEMS.length; i++) {
+            float prog = getItemCooldownProgress(c, COOLDOWN_ITEMS[i]);
+            if (prog <= 0.01f) continue;
+            drawCooldownRow(ctx, t, accent, COOLDOWN_ITEMS[i], COOLDOWN_LABELS[i], prog, x, cy, w);
+            cy += 18;
+            drawn++;
+        }
+        if (drawn == 0 && ModuleManager.renderingHudEditor) {
+            drawCooldownRow(ctx, t, accent, Items.ENDER_PEARL, "Pearl", 0.62f, x, cy, w);
+            cy += 18;
+            drawCooldownRow(ctx, t, accent, Items.SHIELD, "Shield", 0.35f, x, cy, w);
+        }
+    }
+
+    private static void drawCooldownRow(DrawContext ctx, Theme t, int accent, Item item, String label, float prog, int x, int y, int w) {
+        ctx.drawItem(new ItemStack(item), x + 5, y);
+        GuiUtil.small(ctx, label, x + 24, y + 1, t.text);
+        String pct = Math.round(prog * 100f) + "%";
+        GuiUtil.small(ctx, pct, x + w - 8 - GuiUtil.smallWidth(pct), y + 1, t.muted);
+        int bw = Math.max(24, w - 32);
+        GuiUtil.fillRounded(ctx, x + 24, y + 11, bw, 3, 1, GuiUtil.alpha(t.border, 140));
+        GuiUtil.fillRounded(ctx, x + 24, y + 11, Math.max(3, Math.round(bw * MathHelper.clamp(prog, 0f, 1f))), 3, 1, accent);
+    }
+
+    private static void renderCombatTimer(DrawContext ctx, Module m, int x, int y, int w) {
+        if (!LauncherGuard.checkPremiumGate(0x76)) return;
+        Theme t = ModuleManager.theme();
+        float total = Math.max(3f, (float) m.number("duration"));
+        float left = ClientState.isInCombat() ? ClientState.combatSecondsLeft() : (ModuleManager.renderingHudEditor ? total * 0.6f : 0f);
+        if (left <= 0f && !ModuleManager.renderingHudEditor) return;
+        float frac = MathHelper.clamp(left / total, 0f, 1f);
+        GuiUtil.small(ctx, "IN COMBAT", x + 8, y + 5, t.danger);
+        String secStr = String.format(Locale.ROOT, "%.1fs", left);
+        GuiUtil.heading(ctx, secStr, x + w - 8 - GuiUtil.headingWidth(secStr), y + 4, t.text);
+        int bw = Math.max(20, w - 16);
+        GuiUtil.fillRounded(ctx, x + 8, y + 17, bw, 4, 2, GuiUtil.alpha(t.bg, 180));
+        GuiUtil.fillRounded(ctx, x + 8, y + 17, Math.max(3, Math.round(bw * frac)), 4, 2, t.danger);
+    }
+
+    private static void renderPotionAlert(DrawContext ctx, Module m, int x, int y, int w) {
+        if (!LauncherGuard.checkPremiumGate(0x77)) return;
+        Theme t = ModuleManager.theme();
+        MinecraftClient c = MinecraftClient.getInstance();
+        int limitTicks = Math.max(100, (int) Math.round(m.number("thresholdSec")) * 20);
+        int cy = y + 6;
+        int drawn = 0;
+        if (c.player != null) {
+            for (StatusEffectInstance inst : c.player.getStatusEffects()) {
+                int dur = inst.getDuration();
+                if (dur <= 0 || dur > limitTicks) continue;
+                String name = Text.translatable(inst.getTranslationKey()).getString();
+                String rem = formatPotionClock(dur);
+                GuiUtil.fillCircle(ctx, x + 11, cy + 4, 3, t.warning);
+                GuiUtil.small(ctx, GuiUtil.trim(name + " expiring", w - 50), x + 18, cy, t.warning);
+                GuiUtil.heading(ctx, rem, x + w - 8 - GuiUtil.headingWidth(rem), cy - 1, t.danger);
+                cy += 14;
+                if (++drawn >= 3) break;
+            }
+        }
+        if (drawn == 0 && ModuleManager.renderingHudEditor) {
+            GuiUtil.fillCircle(ctx, x + 11, cy + 4, 3, t.warning);
+            GuiUtil.small(ctx, "Strength expiring", x + 18, cy, t.warning);
+            GuiUtil.heading(ctx, "0:08", x + w - 8 - GuiUtil.headingWidth("0:08"), cy - 1, t.danger);
+        }
+    }
+
+    private static void renderArmorWarning(DrawContext ctx, Module m, int x, int y, int w) {
+        if (!LauncherGuard.checkPremiumGate(0x78)) return;
+        Theme t = ModuleManager.theme();
+        MinecraftClient c = MinecraftClient.getInstance();
+        float thresh = (float) (m.number("thresholdPct") / 100.0);
+        String pieceName = null;
+        int lowestPct = 100;
+        if (c.player != null) {
+            for (EquipmentSlot slot : ARMOR_SLOTS) {
+                ItemStack st = c.player.getEquippedStack(slot);
+                if (!st.isEmpty() && st.isDamageable()) {
+                    float pct = 1f - (float) st.getDamage() / Math.max(1, st.getMaxDamage());
+                    if (pct <= thresh) {
+                        int ip = Math.max(0, Math.round(pct * 100f));
+                        if (ip < lowestPct) {
+                            lowestPct = ip;
+                            pieceName = st.getName().getString();
+                        }
+                    }
+                }
+            }
+        }
+        if (pieceName == null) {
+            if (!ModuleManager.renderingHudEditor) return;
+            pieceName = "Helmet";
+            lowestPct = 12;
+        }
+        GuiUtil.fillCircle(ctx, x + 11, y + 12, 3, t.danger);
+        GuiUtil.small(ctx, GuiUtil.trim("LOW: " + pieceName, w - 44), x + 18, y + 8, t.text);
+        String pctStr = lowestPct + "%";
+        GuiUtil.heading(ctx, pctStr, x + w - 8 - GuiUtil.headingWidth(pctStr), y + 7, t.danger);
+    }
+
+    private static void renderCombatStats(DrawContext ctx, int x, int y, int w) {
+        if (!LauncherGuard.checkPremiumGate(0x79)) return;
+        Theme t = ModuleManager.theme();
+        int accent = Theme.effectiveAccent(t, 0L);
+        int kills = ClientState.sessionKills;
+        int deaths = ClientState.sessionDeaths;
+        int streak = ClientState.killStreak;
+        if (ModuleManager.renderingHudEditor && kills == 0 && deaths == 0) {
+            kills = 12;
+            deaths = 3;
+            streak = 5;
+        }
+        double kd = deaths == 0 ? kills : ((double) kills / deaths);
+        GuiUtil.heading(ctx, "PvP Stats", x + 8, y + 5, accent);
+        String kdStr = String.format(Locale.ROOT, "%.2f KD", kd);
+        GuiUtil.small(ctx, kdStr, x + w - 8 - GuiUtil.smallWidth(kdStr), y + 6, t.success);
+        GuiUtil.small(ctx, "Kills: " + kills + "   Deaths: " + deaths, x + 8, y + 19, t.text);
+        GuiUtil.small(ctx, "Streak: " + streak + "  (Best " + Math.max(streak, ClientState.bestKillStreak) + ")", x + 8, y + 31, t.muted);
     }
 }

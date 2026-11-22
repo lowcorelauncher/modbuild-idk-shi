@@ -9,6 +9,7 @@
   ],
   "client": [
     "BlockEntityRenderDispatcherMixin",
+    "ClientPlayNetworkHandlerMixin",
     "EntityRendererMixin",
     "FogRendererMixin",
     "GameRendererMixin",

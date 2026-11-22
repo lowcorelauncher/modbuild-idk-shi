@@ -24,8 +24,10 @@ import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 public class ClickGuiScreen extends LowCoreScreen {
     private enum Tab {
@@ -104,6 +106,13 @@ public class ClickGuiScreen extends LowCoreScreen {
     private List<String> pendingTooltip;
     private String toastMsg = "";
     private long toastUntil;
+
+    private List<Module> cachedVisibleModules;
+    private Tab cachedVisibleTab;
+    private String cachedVisibleQuery;
+    private int cachedVisibleCount = -1;
+    private static final Map<String, List<String>> WRAP_CACHE = new HashMap<>();
+    private static boolean lastWrapCustomFont = true;
 
     private static final int[] COLOR_PRESETS = {
             0xFF38BDF8, 0xFFFF6B35, 0xFFF87171, 0xFFFBBF24,
@@ -215,6 +224,7 @@ public class ClickGuiScreen extends LowCoreScreen {
 
     @Override
     protected void renderScreen(GuiGraphicsExtractor ctx, int mouseX, int mouseY, float delta) {
+        GuiUtil.beginGuiFrame();
         long now = System.currentTimeMillis();
         float dt = Mth.clamp((now - lastFrameMs) / 1000f, 0.001f, 0.05f);
         lastFrameMs = now;
@@ -226,10 +236,10 @@ public class ClickGuiScreen extends LowCoreScreen {
             return;
         }
 
-        float openT = Mth.clamp((now - openedAtMs) / 150f, 0f, 1f);
+        float openT = Mth.clamp((now - openedAtMs) / 120f, 0f, 1f);
         float ease = 1f - (1f - openT) * (1f - openT);
 
-        int veilAlpha = Math.round((t.light ? 96 : 118) * ease);
+        int veilAlpha = Math.round((t.light ? 92 : 126) * ease);
         ctx.fill(0, 0, width, height, GuiUtil.alpha(t.bg, veilAlpha));
 
         float uiScale = computeUiScale();
@@ -399,21 +409,21 @@ public class ClickGuiScreen extends LowCoreScreen {
             m.hoverAnim += ((hovered ? 1f : 0f) - m.hoverAnim) * Math.min(1f, dt * 14f);
             m.toggleAnim += ((m.enabled ? 1f : 0f) - m.toggleAnim) * Math.min(1f, dt * 14f);
 
-            int baseAlpha = t.light ? 202 : 122;
-            int hovAlpha = t.light ? 228 : 154;
+            int baseAlpha = t.light ? 210 : 148;
+            int hovAlpha = t.light ? 236 : 178;
             int fillAlpha = Math.round(baseAlpha + (hovAlpha - baseAlpha) * m.hoverAnim);
-            int rimCol = isSelected ? GuiUtil.alpha(accentCol, 225)
-                    : (hovered ? (t.light ? GuiUtil.alpha(t.border, 220) : 0x72FFFFFF)
+            int rimCol = isSelected ? GuiUtil.alpha(accentCol, 235)
+                    : (hovered ? GuiUtil.alpha(accentCol, 155)
                     : glassRim(t));
 
             drawFrostedBox(ctx, t, cx, cy, cardW, cardH, 10, fillAlpha, rimCol);
 
             int dotCol = lockedPro ? t.warning
-                    : (m.enabled ? (t.light ? accentCol : 0xF5FFFFFF) : (t.light ? GuiUtil.alpha(t.muted, 130) : 0x55FFFFFF));
-            GuiUtil.fillRounded(ctx, cx + 10, cy + 12, 5, 5, 2, dotCol);
-            if (m.enabled && !lockedPro && !t.light) {
-                GuiUtil.fillRounded(ctx, cx + 9, cy + 11, 7, 7, 3, 0x35FFFFFF);
+                    : (m.enabled ? accentCol : (t.light ? GuiUtil.alpha(t.muted, 130) : 0x55FFFFFF));
+            if (m.enabled && !lockedPro) {
+                GuiUtil.fillCircle(ctx, cx + 12, cy + 14, 5, t.accentGlow);
             }
+            GuiUtil.fillCircle(ctx, cx + 12, cy + 14, 3, dotCol);
 
             int titleMaxW = cardW - 60;
             GuiUtil.heading(ctx, GuiUtil.trimHeading(m.name, titleMaxW), cx + 19, cy + 10, t.text);
@@ -575,33 +585,34 @@ public class ClickGuiScreen extends LowCoreScreen {
                 }
             }
             case "armor_status" -> {
-                int bw = 48;
+                int bw = 54;
                 int bx = cx - bw / 2;
                 int by = y + 3;
-                GuiUtil.fillRounded(ctx, bx, by, bw, 40, 5, miniBg);
-                int[] cols = {0xFF38BDF8, 0xFF38BDF8, 0xFF38BDF8, 0xFFE2E8F0};
+                GuiUtil.fillRounded(ctx, bx, by, bw, 40, 6, miniBg);
+                int[] cols = {0xFF38BDF8, 0xFF38BDF8, 0xFF34D399, 0xFFFBBF24};
+                String[] vals = {"100%", "96%", "88%", "74%"};
                 for (int i = 0; i < 4; i++) {
-                    GuiUtil.fillRounded(ctx, bx + 6, by + 4 + i * 9, 6, 6, 1, cols[i]);
-                    GuiUtil.small(ctx, "100%", bx + 16, by + 4 + i * 9, t.text);
+                    GuiUtil.fillCircle(ctx, bx + 9, by + 7 + i * 9, 3, cols[i]);
+                    GuiUtil.small(ctx, vals[i], bx + 17, by + 4 + i * 9, t.text);
                 }
             }
             case "potion_effects" -> {
-                int bw = Math.min(w - 6, 86);
+                int bw = Math.min(w - 6, 88);
                 int bx = cx - bw / 2;
                 int by = y + 4;
-                GuiUtil.fillRounded(ctx, bx, by, bw, 38, 5, miniBg);
-                GuiUtil.fillRounded(ctx, bx + 6, by + 7, 5, 5, 2, 0xFFF87171);
-                GuiUtil.small(ctx, "Strength", bx + 15, by + 4, t.text);
-                GuiUtil.small(ctx, "14:41", bx + 15, by + 12, t.muted);
-                GuiUtil.fillRounded(ctx, bx + 6, by + 24, 5, 5, 2, 0xFF38BDF8);
-                GuiUtil.small(ctx, "Speed II", bx + 15, by + 21, t.text);
-                GuiUtil.small(ctx, "14:41", bx + 15, by + 29, t.muted);
+                GuiUtil.fillRounded(ctx, bx, by, bw, 38, 6, miniBg);
+                GuiUtil.fillCircle(ctx, bx + 9, by + 10, 3, 0xFFF87171);
+                GuiUtil.small(ctx, "Strength II", bx + 16, by + 4, t.text);
+                GuiUtil.small(ctx, "2:45", bx + 16, by + 12, t.muted);
+                GuiUtil.fillCircle(ctx, bx + 9, by + 27, 3, 0xFF38BDF8);
+                GuiUtil.small(ctx, "Speed II", bx + 16, by + 21, t.text);
+                GuiUtil.small(ctx, "1:52", bx + 16, by + 29, t.muted);
             }
             case "coordinates" -> {
                 int bw = Math.min(w - 6, 94);
                 int bx = cx - bw / 2;
                 int by = y + 2;
-                GuiUtil.fillRounded(ctx, bx, by, bw, 42, 5, miniBg);
+                GuiUtil.fillRounded(ctx, bx, by, bw, 42, 6, miniBg);
                 Minecraft mc = Minecraft.getInstance();
                 int px = mc.player != null ? mc.player.getBlockX() : -576;
                 int py = mc.player != null ? mc.player.getBlockY() : 70;
@@ -617,23 +628,95 @@ public class ClickGuiScreen extends LowCoreScreen {
                 GuiUtil.small(ctx, GuiUtil.trim(dir, bw - 26), bx + 22, by + 30, t.text);
             }
             case "target_hud" -> {
-                int bw = Math.min(w - 8, 108);
+                int bw = Math.min(w - 8, 110);
                 int bx = cx - bw / 2;
                 int by = y + 12;
                 if (m.bool("comboBadge")) {
-                    GuiUtil.fillRounded(ctx, bx + bw - 42, by - 10, 40, 9, 4, 0xB80E121B);
+                    GuiUtil.fillRounded(ctx, bx + bw - 42, by - 10, 40, 9, 4, GuiUtil.alpha(t.bg, 210));
                     GuiUtil.drawRoundedBorder(ctx, bx + bw - 42, by - 10, 40, 9, 4, GuiUtil.alpha(accent, 210));
                     GuiUtil.centeredSmall(ctx, "3 COMBO", bx + bw - 22, by - 9, accent);
                 }
                 GuiUtil.fillRounded(ctx, bx - 3, by + 4, 2, 20, 1, accent);
-                GuiUtil.fillRounded(ctx, bx, by, bw, 28, 6, miniBg);
-                GuiUtil.drawRoundedBorder(ctx, bx, by, bw, 28, 6, 0x35FFFFFF);
-                GuiUtil.fillRounded(ctx, bx + 5, by + 5, 18, 18, 3, 0xFF9C6F52);
-                GuiUtil.drawRoundedBorder(ctx, bx + 5, by + 5, 18, 18, 3, accent);
-                GuiUtil.small(ctx, "Target", bx + 27, by + 5, t.text);
-                GuiUtil.small(ctx, "HP 7.0", bx + 27, by + 14, accent);
+                GuiUtil.fillRounded(ctx, bx, by, bw, 28, 7, miniBg);
+                GuiUtil.drawRoundedBorder(ctx, bx, by, bw, 28, 7, t.glassRim);
+                GuiUtil.fillRoundedGradient(ctx, bx + 5, by + 5, 18, 18, 5, GuiUtil.alpha(accent, 90), GuiUtil.alpha(t.surface, 220));
+                GuiUtil.drawRoundedBorder(ctx, bx + 5, by + 5, 18, 18, 5, accent);
+                GuiUtil.centeredSmall(ctx, "O", bx + 14, by + 11, t.text);
+                GuiUtil.small(ctx, "Opponent", bx + 27, by + 5, t.text);
+                GuiUtil.small(ctx, "HP 13.5", bx + 27, by + 14, accent);
                 GuiUtil.fillRounded(ctx, bx + 27, by + 22, bw - 33, 3, 1, 0x60000000);
-                GuiUtil.fillRounded(ctx, bx + 27, by + 22, Math.max(8, (bw - 33) * 2 / 5), 3, 1, t.warning);
+                GuiUtil.fillRounded(ctx, bx + 27, by + 22, Math.max(8, (bw - 33) * 2 / 3), 3, 1, t.success);
+            }
+            case "fps_graph", "cps_graph" -> {
+                int bw = Math.min(w - 10, 102);
+                int bx = cx - bw / 2;
+                int by = y + 6;
+                GuiUtil.fillRounded(ctx, bx, by, bw, 34, 6, miniBg);
+                GuiUtil.small(ctx, "fps_graph".equals(m.id) ? "240 FPS  4.1ms" : "12 LMB / 8 RMB", bx + 6, by + 4, t.text);
+                float[] pts = {0.55f, 0.72f, 0.64f, 0.85f, 0.78f, 0.92f, 0.80f, 0.88f, 0.95f};
+                for (int i = 0; i < pts.length - 1; i++) {
+                    float x0 = bx + 6 + (bw - 12) * (i / (float) (pts.length - 1));
+                    float y0 = by + 30 - pts[i] * 14f;
+                    float x1 = bx + 6 + (bw - 12) * ((i + 1) / (float) (pts.length - 1));
+                    float y1 = by + 30 - pts[i + 1] * 14f;
+                    GuiUtil.drawSmoothLine(ctx, x0, y0, x1, y1, accent);
+                }
+            }
+            case "totem_counter" -> {
+                int bw = Math.min(w - 10, 96);
+                int bx = cx - bw / 2;
+                int by = y + 6;
+                GuiUtil.fillRounded(ctx, bx, by, bw, 34, 6, miniBg);
+                GuiUtil.small(ctx, "Totem Pops", bx + 6, by + 4, accent);
+                GuiUtil.small(ctx, "RivalPvP", bx + 6, by + 15, t.text);
+                GuiUtil.small(ctx, "-3", bx + bw - 18, by + 15, t.warning);
+                GuiUtil.small(ctx, "CrystalPro", bx + 6, by + 24, t.text);
+                GuiUtil.small(ctx, "-1", bx + bw - 18, by + 24, t.text);
+            }
+            case "combat_timer" -> {
+                int bw = Math.min(w - 14, 96);
+                GuiUtil.fillRounded(ctx, cx - bw / 2, cy - 11, bw, 22, 6, miniBg);
+                GuiUtil.small(ctx, "COMBAT", cx - bw / 2 + 6, cy - 8, t.danger);
+                GuiUtil.small(ctx, "9.4s", cx + bw / 2 - 24, cy - 8, t.text);
+                GuiUtil.fillRounded(ctx, cx - bw / 2 + 6, cy + 4, bw - 12, 3, 1, 0x38FFFFFF);
+                GuiUtil.fillRounded(ctx, cx - bw / 2 + 6, cy + 4, (bw - 12) * 3 / 5, 3, 1, t.danger);
+            }
+            case "pearl_cooldown" -> {
+                int bw = Math.min(w - 14, 94);
+                GuiUtil.fillRounded(ctx, cx - bw / 2, cy - 11, bw, 22, 6, miniBg);
+                GuiUtil.small(ctx, "Pearl", cx - bw / 2 + 6, cy - 8, t.text);
+                GuiUtil.small(ctx, "62%", cx + bw / 2 - 24, cy - 8, accent);
+                GuiUtil.fillRounded(ctx, cx - bw / 2 + 6, cy + 4, bw - 12, 3, 1, 0x38FFFFFF);
+                GuiUtil.fillRounded(ctx, cx - bw / 2 + 6, cy + 4, (bw - 12) * 5 / 8, 3, 1, accent);
+            }
+            case "speedometer" -> {
+                GuiUtil.fillRounded(ctx, cx - 34, cy - 9, 68, 18, 6, miniBg);
+                GuiUtil.centeredHeading(ctx, "5.61 b/s", cx, cy - 3, t.text);
+            }
+            case "biome_hud" -> {
+                GuiUtil.fillRounded(ctx, cx - 38, cy - 9, 76, 18, 6, miniBg);
+                GuiUtil.centeredSmall(ctx, "Cherry Grove", cx, cy - 3, t.text);
+            }
+            case "session_timer" -> {
+                GuiUtil.fillRounded(ctx, cx - 30, cy - 9, 60, 18, 6, miniBg);
+                GuiUtil.centeredHeading(ctx, "01:24:15", cx, cy - 3, t.text);
+            }
+            case "day_counter" -> {
+                GuiUtil.fillRounded(ctx, cx - 28, cy - 9, 56, 18, 6, miniBg);
+                GuiUtil.centeredHeading(ctx, "Day 14", cx, cy - 3, t.text);
+            }
+            case "combat_stats" -> {
+                int bw = Math.min(w - 10, 98);
+                GuiUtil.fillRounded(ctx, cx - bw / 2, cy - 14, bw, 28, 6, miniBg);
+                GuiUtil.small(ctx, "12K / 3D", cx - bw / 2 + 6, cy - 10, t.text);
+                GuiUtil.small(ctx, "4.0 KD", cx + bw / 2 - 34, cy - 10, t.success);
+                GuiUtil.small(ctx, "Streak: 5", cx - bw / 2 + 6, cy + 2, accent);
+            }
+            case "saturation_hud" -> {
+                int bw = Math.min(w - 16, 92);
+                GuiUtil.centeredSmall(ctx, "Food 20  Sat 14.0", cx, cy - 9, t.warning);
+                GuiUtil.fillRounded(ctx, cx - bw / 2, cy + 3, bw, 4, 2, 0x38FFFFFF);
+                GuiUtil.fillRounded(ctx, cx - bw / 2, cy + 3, bw * 7 / 10, 4, 2, t.warning);
             }
             case "memory" -> {
                 int bw = Math.min(w - 16, 92);
@@ -642,9 +725,9 @@ public class ClickGuiScreen extends LowCoreScreen {
                 GuiUtil.fillRounded(ctx, cx - bw / 2, cy + 3, bw * 42 / 100, 4, 2, t.success);
             }
             case "compass" -> {
-                GuiUtil.centeredSmall(ctx, "W   270°", cx, cy - 6, t.text);
-                ctx.fill(cx - 28, cy + 6, cx + 28, cy + 7, 0x40FFFFFF);
-                ctx.fill(cx - 1, cy + 4, cx + 1, cy + 8, accent);
+                GuiUtil.centeredSmall(ctx, "W   270\u00B0", cx, cy - 6, t.text);
+                GuiUtil.fillRounded(ctx, cx - 28, cy + 6, 56, 2, 1, 0x40FFFFFF);
+                GuiUtil.fillCircle(ctx, cx, cy + 7, 2, accent);
             }
             case "crosshair" -> {
                 int col = m.color("color");
@@ -660,7 +743,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                 GuiUtil.centeredSmall(ctx, "3 COMBO", cx, cy - 4, accent);
             }
             case "reach" -> {
-                GuiUtil.fillRounded(ctx, cx - 36, cy - 8, 72, 16, 5, miniBg);
+                GuiUtil.fillRounded(ctx, cx - 36, cy - 8, 72, 16, 6, miniBg);
                 GuiUtil.centeredSmall(ctx, "2.85 blocks", cx, cy - 4, t.text);
             }
             case "armor_bar" -> {
@@ -676,15 +759,13 @@ public class ClickGuiScreen extends LowCoreScreen {
             }
             default -> {
                 int iconCol = lockedPro ? t.warning : (m.enabled ? accent : t.muted);
-                GuiUtil.fillRounded(ctx, cx - 12, y + 2, 24, 24, 12,
-                        m.enabled ? GuiUtil.alpha(accent, 34) : 0x20FFFFFF);
-                if (!GuiUtil.drawModuleIcon(ctx, m.id, cx - 8, y + 6, 16, iconCol)) {
-                    drawBits(ctx, ModuleIcons.forModule(m.id), cx - 8, y + 6, 2, iconCol);
-                }
+                GuiUtil.fillCircle(ctx, cx, y + 14, 12,
+                        m.enabled ? GuiUtil.alpha(accent, 38) : 0x20FFFFFF);
+                GuiUtil.drawModuleIcon(ctx, m.id, cx - 8, y + 6, 16, iconCol);
                 List<String> lines = wrap(m.description, w - 6, 2);
                 int dy = y + 29;
                 for (String line : lines) {
-                    GuiUtil.centeredSmall(ctx, line, cx, dy, GuiUtil.alpha(t.muted, 210));
+                    GuiUtil.centeredSmall(ctx, line, cx, dy, GuiUtil.alpha(t.muted, 215));
                     dy += 9;
                 }
             }
@@ -901,9 +982,9 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         int startY = gy + barH + 10;
         int cols = gw >= 540 ? 3 : (gw >= 320 ? 2 : 1);
-        int gap = 9;
+        int gap = 10;
         int cardW = (gw - gap * (cols - 1)) / cols;
-        int cardH = 58;
+        int cardH = 76;
         int rows = (Theme.ALL.size() + cols - 1) / cols;
         int totalH = barH + 10 + rows * (cardH + gap);
         maxThemeScroll = Math.max(0, totalH - gh);
@@ -919,18 +1000,37 @@ public class ClickGuiScreen extends LowCoreScreen {
             boolean hov = GuiUtil.hover(mx, my, cx, cy, cardW, cardH);
             boolean lockedPro = th.premium && !isPro;
 
-            int rim = active ? th.accent : (hov ? 0x72FFFFFF : GuiUtil.alpha(th.border, 170));
-            GuiUtil.glassCard(ctx, cx, cy, cardW, cardH, 9, GuiUtil.alpha(th.panel, 215), rim, true);
+            int rim = active ? GuiUtil.alpha(th.accent, 245)
+                    : (hov ? GuiUtil.alpha(th.accent, 175) : th.glassRim);
+            GuiUtil.drawSmoothGlass(ctx, th, cx, cy, cardW, cardH, 10, th.light ? 238 : 226, rim);
 
-            GuiUtil.fillRounded(ctx, cx + 10, cy + 10, 14, 14, 4, th.bg);
-            GuiUtil.fillRounded(ctx, cx + 27, cy + 10, 14, 14, 4, th.surface);
-            GuiUtil.fillRounded(ctx, cx + 44, cy + 10, 14, 14, 4, th.accent);
-            GuiUtil.fillRounded(ctx, cx + 61, cy + 10, 14, 14, 4, th.success);
+            // Studio miniature UI mockup strip on right side of theme card
+            int mockW = Math.min(72, Math.max(46, cardW / 3));
+            int mockX = cx + cardW - mockW - 10;
+            int mockY = cy + 10;
+            int mockH = 34;
+            GuiUtil.fillRounded(ctx, mockX, mockY, mockW, mockH, 6, GuiUtil.alpha(th.bg, 225));
+            GuiUtil.drawRoundedBorder(ctx, mockX, mockY, mockW, mockH, 6, th.glassRim);
+            GuiUtil.fillRounded(ctx, mockX + 5, mockY + 6, mockW - 22, 4, 2, GuiUtil.alpha(th.text, 195));
+            GuiUtil.fillRounded(ctx, mockX + mockW - 14, mockY + 5, 9, 5, 2, th.accent);
+            GuiUtil.fillRounded(ctx, mockX + 5, mockY + 15, mockW - 10, 6, 3, GuiUtil.alpha(th.surface, 230));
+            GuiUtil.fillRounded(ctx, mockX + 5, mockY + 24, (mockW - 10) * 3 / 5, 4, 2, th.accent);
 
-            GuiUtil.heading(ctx, GuiUtil.trimHeading(th.name, cardW - 22), cx + 10, cy + 30, th.text);
-            String sub = active ? "ACTIVE" : (lockedPro ? "PRO ONLY" : (th.premium ? "PRO Theme" : (th.light ? "Light Glass" : "Dark Glass")));
+            // 4 smooth anti-aliased circular palette swatches
+            int swY = cy + 18;
+            GuiUtil.fillCircle(ctx, cx + 16, swY, 6, th.bg);
+            GuiUtil.fillCircle(ctx, cx + 31, swY, 6, th.surface);
+            GuiUtil.fillCircle(ctx, cx + 46, swY, 6, th.accentGlow);
+            GuiUtil.fillCircle(ctx, cx + 46, swY, 5, th.accent);
+            GuiUtil.fillCircle(ctx, cx + 61, swY, 5, th.success);
+
+            GuiUtil.heading(ctx, GuiUtil.trimHeading(th.name, cardW - mockW - 24), cx + 11, cy + 44, th.text);
+            String sub = active ? "ACTIVE" : (lockedPro ? "PRO ONLY" : (th.premium ? "PRO Studio" : (th.light ? "Light Glass" : "Dark Glass")));
             int subCol = active ? th.accent : (th.premium ? t.warning : th.muted);
-            GuiUtil.small(ctx, sub, cx + 10, cy + 43, subCol);
+            GuiUtil.small(ctx, sub, cx + 11, cy + 58, subCol);
+            if (active) {
+                GuiUtil.fillCircle(ctx, cx + cardW - 14, cy + 60, 3, th.accent);
+            }
         }
         GuiUtil.disableScissor(ctx);
         GuiUtil.drawScrollbar(ctx, t, gx + gw + 2, gy, gh, themeScroll, totalH, gh);
@@ -1149,13 +1249,18 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
 
         Minecraft mc = Minecraft.getInstance();
-        for (Module m : ModuleManager.modules()) {
-            if (!m.hud) continue;
-            if (!m.enabled && !showDisabledHud) continue;
-            m.measureHud(mc);
-            int rx = m.resolvedX(width);
-            int ry = m.resolvedY(height);
-            ModuleManager.drawHudModule(ctx, m, rx, ry, m.scale, m.hudPanel, m == selectedHud);
+        ModuleManager.renderingHudEditor = true;
+        try {
+            for (Module m : ModuleManager.modules()) {
+                if (!m.hud) continue;
+                if (!m.enabled && !showDisabledHud) continue;
+                m.measureHud(mc);
+                int rx = m.resolvedX(width);
+                int ry = m.resolvedY(height);
+                ModuleManager.drawHudModule(ctx, m, rx, ry, m.scale, m.hudPanel, m == selectedHud);
+            }
+        } finally {
+            ModuleManager.renderingHudEditor = false;
         }
 
         int tw = Math.min(404, Math.max(260, width - 20));
@@ -1392,9 +1497,9 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         int startY = gy + 54 + 10;
         int cols = gw >= 540 ? 3 : (gw >= 320 ? 2 : 1);
-        int gap = 9;
+        int gap = 10;
         int cardW = (gw - gap * (cols - 1)) / cols;
-        int cardH = 58;
+        int cardH = 76;
         for (int i = 0; i < Theme.ALL.size(); i++) {
             int cx = gx + (i % cols) * (cardW + gap);
             int cy = startY + (i / cols) * (cardH + gap) - themeScroll;
@@ -1925,40 +2030,46 @@ public class ClickGuiScreen extends LowCoreScreen {
         drawFrostedBox(ctx, t, pickerX, pickerY, pw, ph, 10, 240, Theme.effectiveAccent(t, 0L));
 
         int fx = pickerX + 10, fy = pickerY + 10, fw = 110, fh = 86;
-        int steps = 16;
+        int steps = 10;
         for (int ix = 0; ix < steps; ix++) {
             float sat = (ix + 0.5f) / steps;
+            int rx0 = fx + (ix * fw) / steps;
+            int rx1 = fx + ((ix + 1) * fw) / steps;
             for (int iy = 0; iy < steps; iy++) {
                 float val = 1f - (iy + 0.5f) / steps;
                 int rgb = java.awt.Color.HSBtoRGB(pickerHue, sat, val);
-                int rx0 = fx + (ix * fw) / steps;
                 int ry0 = fy + (iy * fh) / steps;
-                int rx1 = fx + ((ix + 1) * fw) / steps;
                 int ry1 = fy + ((iy + 1) * fh) / steps;
                 ctx.fill(rx0, ry0, rx1, ry1, rgb | 0xFF000000);
             }
         }
         int cx = fx + Math.round(pickerSat * (fw - 4));
         int cy = fy + Math.round((1f - pickerVal) * (fh - 4));
-        GuiUtil.border(ctx, cx, cy, 5, 5, 0xFFFFFFFF);
+        GuiUtil.drawRoundedBorder(ctx, cx - 1, cy - 1, 7, 7, 3, 0xFFFFFFFF);
 
         int hx = fx + fw + 8, hw = 16;
-        for (int i = 0; i < fh; i++) {
-            int rgb = java.awt.Color.HSBtoRGB((float) i / fh, 1f, 1f) | 0xFF000000;
-            ctx.fill(hx, fy + i, hx + hw, fy + i + 1, rgb);
+        int hueBands = 24;
+        for (int i = 0; i < hueBands; i++) {
+            int y0 = fy + (i * fh) / hueBands;
+            int y1 = fy + ((i + 1) * fh) / hueBands;
+            int rgb = java.awt.Color.HSBtoRGB((i + 0.5f) / hueBands, 1f, 1f) | 0xFF000000;
+            ctx.fill(hx, y0, hx + hw, y1, rgb);
         }
         int hy = fy + Math.round(pickerHue * (fh - 2));
-        ctx.fill(hx - 1, hy, hx + hw + 1, hy + 2, 0xFFFFFFFF);
+        GuiUtil.fillRounded(ctx, hx - 1, hy, hw + 2, 3, 1, 0xFFFFFFFF);
 
         int ay = fy + fh + 8, aw = pw - 20;
         GuiUtil.fillRounded(ctx, fx, ay, aw, 10, 3, GuiUtil.alpha(t.surface, 230));
         int fullRgb = java.awt.Color.HSBtoRGB(pickerHue, pickerSat, pickerVal) & 0xFFFFFF;
-        for (int i = 0; i < aw; i++) {
-            int a = Math.round((i / (float) aw) * 255);
-            ctx.fill(fx + i, ay, fx + i + 1, ay + 10, (a << 24) | fullRgb);
+        int alphaBands = 24;
+        for (int i = 0; i < alphaBands; i++) {
+            int x0 = fx + (i * aw) / alphaBands;
+            int x1 = fx + ((i + 1) * aw) / alphaBands;
+            int a = Math.round(((i + 0.5f) / alphaBands) * 255);
+            ctx.fill(x0, ay, x1, ay + 10, (a << 24) | fullRgb);
         }
         int ax = fx + Math.round((pickerAlpha / 255f) * (aw - 3));
-        ctx.fill(ax, ay - 1, ax + 3, ay + 11, 0xFFFFFFFF);
+        GuiUtil.fillRounded(ctx, ax, ay - 1, 3, 12, 1, 0xFFFFFFFF);
 
         int hby = ay + 16;
         GuiUtil.fillRounded(ctx, fx, hby, aw, 16, 4, GuiUtil.alpha(t.surface, 230));
@@ -2054,31 +2165,27 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     private static int glassRim(Theme t) {
-        return t.light ? GuiUtil.alpha(t.border, 175) : 0x42FFFFFF;
+        return t.glassRim;
     }
 
     private static int glassPillBg(Theme t) {
-        return t.light ? GuiUtil.alpha(t.surface, 220) : 0x26FFFFFF;
+        return t.light ? GuiUtil.alpha(t.surface, 224) : 0x26FFFFFF;
     }
 
     private static void drawFrostedBox(GuiGraphicsExtractor ctx, Theme t, int x, int y, int w, int h, int radius, int alpha, int rimColor) {
-        GuiUtil.fillRounded(ctx, x + 1, y + 2, w, h, radius + 1, 0x28000000);
-        GuiUtil.fillRounded(ctx, x, y, w, h, radius, GuiUtil.alpha(t.panel, alpha));
-        GuiUtil.drawRoundedBorder(ctx, x, y, w, h, radius, rimColor);
-        if (!t.light && w > radius * 2 + 6) {
-            ctx.fill(x + radius, y + 1, x + w - radius, y + 2, 0x1EFFFFFF);
-        }
+        GuiUtil.drawSmoothGlass(ctx, t, x, y, w, h, radius, alpha, rimColor);
     }
 
     private static void drawFrostedToggle(GuiGraphicsExtractor ctx, Theme t, int x, int y, float progress) {
         int w = 26, h = 13;
+        int accent = Theme.effectiveAccent(t, 0L);
         int offTrack = t.light ? GuiUtil.alpha(t.border, 195) : 0x36FFFFFF;
-        int onTrack = t.light ? Theme.effectiveAccent(t, 0L) : 0xCCFFFFFF;
+        int onTrack = GuiUtil.alpha(accent, t.light ? 235 : 220);
         int trackCol = GuiUtil.lerpColor(offTrack, onTrack, progress);
         GuiUtil.fillRounded(ctx, x, y, w, h, 6, trackCol);
-        int thumbX = x + 2 + Math.round(progress * (w - 13));
-        int thumbCol = progress > 0.5f ? 0xFFFFFFFF : 0xD8E2E8F0;
-        GuiUtil.fillRounded(ctx, thumbX, y + 2, 9, 9, 4, thumbCol);
+        int knobCx = x + 6 + Math.round(progress * (w - 13));
+        int knobCol = progress > 0.5f ? 0xFFFFFFFF : 0xDDE2E8F0;
+        GuiUtil.fillCircle(ctx, knobCx, y + 6, 4, knobCol);
     }
 
     private static void drawQuickPill(GuiGraphicsExtractor ctx, Theme t, int x, int y, int w, int h, String label, boolean active, boolean hovered) {
@@ -2090,7 +2197,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.centeredSmall(ctx, GuiUtil.trim(label, w - 8), x + w / 2, y + (h - 7) / 2, fg);
         } else {
             int bg = hovered ? (t.light ? 0x26000000 : 0x36FFFFFF) : (t.light ? 0x16000000 : 0x22FFFFFF);
-            int rim = hovered ? (t.light ? GuiUtil.alpha(t.border, 220) : 0x55FFFFFF) : (t.light ? GuiUtil.alpha(t.border, 145) : 0x2EFFFFFF);
+            int rim = hovered ? (t.light ? GuiUtil.alpha(t.border, 220) : 0x58FFFFFF) : t.glassRim;
             GuiUtil.fillRounded(ctx, x, y, w, h, r, bg);
             GuiUtil.drawRoundedBorder(ctx, x, y, w, h, r, rim);
             GuiUtil.centeredSmall(ctx, GuiUtil.trim(label, w - 8), x + w / 2, y + (h - 7) / 2, hovered ? t.text : t.muted);
@@ -2105,9 +2212,16 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     private List<Module> visibleModules() {
+        List<Module> all = ModuleManager.modules();
+        if (cachedVisibleModules != null
+                && cachedVisibleTab == activeTab
+                && cachedVisibleCount == all.size()
+                && searchQuery.equals(cachedVisibleQuery)) {
+            return cachedVisibleModules;
+        }
         String q = searchQuery.trim().toLowerCase(Locale.ROOT);
-        List<Module> out = new ArrayList<>();
-        for (Module m : ModuleManager.modules()) {
+        List<Module> out = new ArrayList<>(all.size());
+        for (Module m : all) {
             boolean tabMatch = switch (activeTab) {
                 case ALL -> true;
                 case PERFORMANCE -> m.category == Category.PERFORMANCE;
@@ -2129,6 +2243,10 @@ public class ClickGuiScreen extends LowCoreScreen {
         out.sort(Comparator.comparingInt(ClickGuiScreen::featuredOrder)
                 .thenComparing((Module m) -> !m.favorite)
                 .thenComparing(m -> m.name));
+        cachedVisibleModules = out;
+        cachedVisibleTab = activeTab;
+        cachedVisibleQuery = searchQuery;
+        cachedVisibleCount = all.size();
         return out;
     }
 
@@ -2143,10 +2261,15 @@ public class ClickGuiScreen extends LowCoreScreen {
             case "coordinates" -> 6;
             case "clock" -> 7;
             case "target_hud" -> 8;
-            case "fps_booster" -> 9;
-            case "render_optimizer" -> 10;
-            case "multi_core" -> 11;
-            default -> 20 + m.category.ordinal();
+            case "totem_counter" -> 9;
+            case "fps_booster" -> 10;
+            case "chunk_optimizer" -> 11;
+            case "render_optimizer" -> 12;
+            case "fps_graph" -> 13;
+            case "frame_pacer" -> 14;
+            case "combat_timer" -> 15;
+            case "multi_core" -> 16;
+            default -> 24 + m.category.ordinal();
         };
     }
 
@@ -2155,19 +2278,6 @@ public class ClickGuiScreen extends LowCoreScreen {
         int bg = hovered ? GuiUtil.lerpColor(fill, 0xFFFFFFFF, 0.10f) : fill;
         GuiUtil.fillRounded(ctx, x, y, w, h, 5, bg);
         GuiUtil.centeredSmall(ctx, GuiUtil.trim(label, w - 8), x + w / 2, y + (h - 7) / 2, textColor);
-    }
-
-    private static void drawBits(GuiGraphicsExtractor ctx, String[] bits, int x, int y, int scale, int color) {
-        if (bits == null) return;
-        for (int row = 0; row < bits.length; row++) {
-            String line = bits[row];
-            for (int col = 0; col < line.length(); col++) {
-                if (line.charAt(col) == '#') {
-                    ctx.fill(x + col * scale, y + row * scale,
-                            x + (col + 1) * scale, y + (row + 1) * scale, color);
-                }
-            }
-        }
     }
 
     private void drawPreviewImage(GuiGraphicsExtractor ctx, BufferedImage img, int x, int y, int maxW, int maxH) {
@@ -2202,8 +2312,17 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     private static List<String> wrap(String text, int maxW, int maxLines) {
-        List<String> lines = new ArrayList<>();
-        if (text == null || text.isBlank()) return lines;
+        if (text == null || text.isBlank()) return List.of();
+        boolean customFont = ConfigManager.useCustomFont();
+        if (customFont != lastWrapCustomFont) {
+            lastWrapCustomFont = customFont;
+            WRAP_CACHE.clear();
+        }
+        String key = maxW + ":" + maxLines + ":" + text;
+        List<String> cached = WRAP_CACHE.get(key);
+        if (cached != null) return cached;
+
+        List<String> lines = new ArrayList<>(maxLines);
         String[] words = text.split("\\s+");
         StringBuilder cur = new StringBuilder();
         for (String w : words) {
@@ -2217,6 +2336,8 @@ public class ClickGuiScreen extends LowCoreScreen {
             }
         }
         if (!cur.isEmpty() && lines.size() < maxLines) lines.add(cur.toString());
+        if (WRAP_CACHE.size() > 512) WRAP_CACHE.clear();
+        WRAP_CACHE.put(key, lines);
         return lines;
     }
 }

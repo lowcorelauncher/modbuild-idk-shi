@@ -5,6 +5,7 @@ import dev.lowcore.core.OptimizationEngine;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -30,5 +31,23 @@ public class GuiMixin {
             at = @At("HEAD"), cancellable = true, require = 0)
     private void lowcore$skipVignette(GuiGraphicsExtractor graphics, Entity entity, CallbackInfo info) {
         if (OptimizationEngine.shouldSkipVignette()) info.cancel();
+    }
+
+    @Inject(method = "extractPortalOverlay(Lnet/minecraft/client/gui/GuiGraphicsExtractor;F)V",
+            at = @At("HEAD"), cancellable = true, require = 0)
+    private void lowcore$clearPortal(GuiGraphicsExtractor graphics, float alpha, CallbackInfo info) {
+        if (OptimizationEngine.shouldClearPortal()) info.cancel();
+    }
+
+    @Inject(method = "extractSpyglassOverlay(Lnet/minecraft/client/gui/GuiGraphicsExtractor;F)V",
+            at = @At("HEAD"), cancellable = true, require = 0)
+    private void lowcore$clearSpyglass(GuiGraphicsExtractor graphics, float scale, CallbackInfo info) {
+        if (OptimizationEngine.shouldClearSpyglass()) info.cancel();
+    }
+
+    @Inject(method = "extractTextureOverlay(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/resources/Identifier;F)V",
+            at = @At("HEAD"), cancellable = true, require = 0)
+    private void lowcore$clearTextureOverlay(GuiGraphicsExtractor graphics, Identifier texture, float alpha, CallbackInfo info) {
+        if (OptimizationEngine.shouldClearScreenOverlay()) info.cancel();
     }
 }

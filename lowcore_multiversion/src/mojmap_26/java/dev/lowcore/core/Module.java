@@ -5,8 +5,11 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 public final class Module {
     public enum Anchor {
@@ -34,6 +37,7 @@ public final class Module {
     public final String description;
     public final Category category;
     public final List<Setting> settings = new ArrayList<>();
+    private final Map<String, Setting> settingMap = new HashMap<>();
 
     public boolean enabled;
     public boolean premium;
@@ -65,6 +69,7 @@ public final class Module {
     private Consumer<Minecraft> ticker;
     private HudRenderer hudRenderer;
     private HudMeasure hudMeasure;
+    private Predicate<Minecraft> hudVisible;
     private Runnable enableAction;
     private Runnable disableAction;
 
@@ -115,6 +120,11 @@ public final class Module {
         return this;
     }
 
+    public Module visibleWhen(Predicate<Minecraft> predicate) {
+        this.hudVisible = predicate;
+        return this;
+    }
+
     public Module onEnable(Runnable action) {
         this.enableAction = action;
         return this;
@@ -130,33 +140,31 @@ public final class Module {
             if (!ConfigManager.isLoading()) ConfigManager.save();
         });
         settings.add(setting);
+        settingMap.put(setting.id, setting);
         return setting;
     }
 
     public Setting setting(String id) {
-        for (Setting s : settings) {
-            if (s.id.equals(id)) return s;
-        }
-        return null;
+        return settingMap.get(id);
     }
 
     public boolean bool(String id) {
-        Setting s = setting(id);
+        Setting s = settingMap.get(id);
         return s != null && s.getBool();
     }
 
     public double number(String id) {
-        Setting s = setting(id);
+        Setting s = settingMap.get(id);
         return s == null ? 0.0 : s.getNumber();
     }
 
     public int color(String id) {
-        Setting s = setting(id);
+        Setting s = settingMap.get(id);
         return s == null ? 0xFFFFFFFF : s.getInt();
     }
 
     public String text(String id) {
-        Setting s = setting(id);
+        Setting s = settingMap.get(id);
         return s == null ? "" : s.getText();
     }
 
@@ -185,6 +193,10 @@ public final class Module {
 
     public boolean hasHudRenderer() {
         return hudRenderer != null;
+    }
+
+    public boolean shouldRenderHud(Minecraft client) {
+        return hudVisible == null || hudVisible.test(client);
     }
 
     public void measureHud(Minecraft client) {

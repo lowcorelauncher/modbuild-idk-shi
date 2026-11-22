@@ -12,9 +12,11 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -23,6 +25,24 @@ public final class ClientState {
     private static final Deque<Long> RIGHT_CLICKS = new ArrayDeque<>();
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
 
+    public static final int GRAPH_SAMPLES = 64;
+    public static final int[] FPS_HISTORY = new int[GRAPH_SAMPLES];
+    public static final float[] FRAMETIME_HISTORY = new float[GRAPH_SAMPLES];
+    public static final int[] CPS_LMB_HISTORY = new int[GRAPH_SAMPLES];
+    public static final int[] CPS_RMB_HISTORY = new int[GRAPH_SAMPLES];
+    public static volatile int graphHead;
+    public static volatile int onePercentLowFps;
+    public static volatile float avgFrameMs = 8.0f;
+    public static volatile float currentFrameMs = 8.0f;
+
+    private static final float[] FRAME_WINDOW = new float[120];
+    private static int frameWindowIdx;
+    private static int frameWindowCount;
+    private static long lastFrameNs;
+    private static long lastGraphPushMs;
+    private static long lastStatsCalcMs;
+
+    public static final long SESSION_START_MS = System.currentTimeMillis();
     public static int combo;
     public static int maxCombo;
     public static double lastReach;
@@ -35,6 +55,17 @@ public final class ClientState {
     public static long entitiesCulledThisFrame;
     public static long blockEntitiesCulledThisFrame;
     public static long particlesSkippedThisSec;
+
+    public static volatile long combatUntilMs;
+    public static volatile int sessionKills;
+    public static volatile int sessionDeaths;
+    public static volatile int killStreak;
+    public static volatile int bestKillStreak;
+    public static volatile double speedBps;
+    public static volatile double speedBps3d;
+    public static volatile boolean toggleSneakActive;
+    private static long lastAutoGgMs;
+    private static double prevPlayerX = Double.NaN, prevPlayerY = Double.NaN, prevPlayerZ = Double.NaN;
 
     public static final class TotemEntry {
         public final UUID uuid;
@@ -57,6 +88,50 @@ public final class ClientState {
     private ClientState() {
     }
 
+    public static void recordFrame() {
+        long nowNs = System.nanoTime();
+        if (lastFrameNs != 0L) {
+            float dtMs = (nowNs - lastFrameNs) / 1_000_000.0f;
+            if (dtMs > 0.05f && dtMs < 500.0f) {
+                currentFrameMs = dtMs;
+                FRAME_WINDOW[frameWindowIdx] = dtMs;
+                frameWindowIdx = (frameWindowIdx + 1) % FRAME_WINDOW.length;
+                if (frameWindowCount < FRAME_WINDOW.length) frameWindowCount++;
+            }
+        }
+        lastFrameNs = nowNs;
+
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - lastStatsCalcMs >= 250L && frameWindowCount >= 8) {
+            lastStatsCalcMs = nowMs;
+            int n = frameWindowCount;
+            float[] copy = new float[n];
+            float sum = 0f;
+            for (int i = 0; i < n; i++) {
+                float v = FRAME_WINDOW[i];
+                copy[i] = v;
+                sum += v;
+            }
+            Arrays.sort(copy);
+            avgFrameMs = sum / n;
+            int idx99 = Math.max(0, Math.min(n - 1, (int) Math.floor(n * 0.99)));
+            float p99Ms = Math.max(0.5f, copy[idx99]);
+            onePercentLowFps = Math.max(1, Math.round(1000.0f / p99Ms));
+        }
+
+        if (nowMs - lastGraphPushMs >= 125L) {
+            lastGraphPushMs = nowMs;
+            Minecraft mc = Minecraft.getInstance();
+            int fps = mc != null ? mc.getFps() : 0;
+            int head = (graphHead + 1) % GRAPH_SAMPLES;
+            FPS_HISTORY[head] = fps;
+            FRAMETIME_HISTORY[head] = currentFrameMs;
+            CPS_LMB_HISTORY[head] = cps(true);
+            CPS_RMB_HISTORY[head] = cps(false);
+            graphHead = head;
+        }
+    }
+
     public static void recordClick(boolean left) {
         long now = System.currentTimeMillis();
         Deque<Long> q = left ? LEFT_CLICKS : RIGHT_CLICKS;
@@ -75,6 +150,21 @@ public final class ClientState {
         while (!q.isEmpty() && now - q.peekFirst() > 1000L) {
             q.pollFirst();
         }
+    }
+
+    public static void triggerCombatTag() {
+        Module ct = ModuleManager.get("combat_timer");
+        long sec = ct != null ? Math.max(3L, Math.round(ct.number("duration"))) : 15L;
+        combatUntilMs = System.currentTimeMillis() + sec * 1000L;
+    }
+
+    public static boolean isInCombat() {
+        return System.currentTimeMillis() < combatUntilMs;
+    }
+
+    public static float combatSecondsLeft() {
+        long rem = combatUntilMs - System.currentTimeMillis();
+        return rem > 0L ? rem / 1000.0f : 0.0f;
     }
 
     public static void onAttack(Entity target, Player player) {
@@ -97,6 +187,9 @@ public final class ClientState {
             lastTarget = target;
             lastTargetTime = now;
         }
+        if (target instanceof Player) {
+            triggerCombatTag();
+        }
 
         combo++;
         if (combo > maxCombo) maxCombo = combo;
@@ -104,6 +197,46 @@ public final class ClientState {
         Module hitMarker = ModuleManager.get("hit_marker");
         int duration = hitMarker != null ? Math.max(40, (int) Math.round(hitMarker.number("duration"))) : 180;
         hitMarkerUntil = now + duration;
+    }
+
+    public static void onChatMessage(Minecraft client, String raw) {
+        if (client == null || raw == null || raw.isBlank()) return;
+        String lower = raw.toLowerCase(Locale.ROOT);
+        long now = System.currentTimeMillis();
+
+        Module autoGg = ModuleManager.get("auto_gg");
+        if (autoGg != null && autoGg.enabled && client.player != null) {
+            long cdMs = Math.max(3000L, Math.round(autoGg.number("cooldown")) * 1000L);
+            if (now - lastAutoGgMs >= cdMs) {
+                if (lower.contains("victory!") || lower.contains("game over")
+                        || lower.contains("1st killer") || lower.contains("won the game")
+                        || lower.contains("winner -") || lower.contains("match ended")
+                        || lower.contains("reward summary")) {
+                    String msg = autoGg.text("message");
+                    if (msg == null || msg.isBlank()) msg = "gg";
+                    lastAutoGgMs = now;
+                    ModuleManager.sendMacro(client, msg);
+                }
+            }
+        }
+
+        if (client.player != null && client.player.getName() != null) {
+            String myName = client.player.getName().getString().toLowerCase(Locale.ROOT);
+            if (!myName.isEmpty() && lower.contains(myName)) {
+                boolean isKill = lower.contains("was slain by " + myName)
+                        || lower.contains("was killed by " + myName)
+                        || lower.contains("killed by " + myName)
+                        || lower.contains("eliminated by " + myName)
+                        || lower.contains("was blown up by " + myName)
+                        || lower.contains("was shot by " + myName)
+                        || lower.contains(myName + " killed ");
+                if (isKill) {
+                    sessionKills++;
+                    killStreak++;
+                    if (killStreak > bestKillStreak) bestKillStreak = killStreak;
+                }
+            }
+        }
     }
 
     public static void tick(Minecraft client) {
@@ -116,12 +249,34 @@ public final class ClientState {
         if (client.player == null || client.level == null) {
             lastHealth = -1f;
             deathRecorded = false;
+            prevPlayerX = Double.NaN;
+            speedBps = 0.0;
+            speedBps3d = 0.0;
             TOTEM_POPS.clear();
             return;
         }
 
+        double px = client.player.getX();
+        double py = client.player.getY();
+        double pz = client.player.getZ();
+        if (!Double.isNaN(prevPlayerX)) {
+            double ddx = px - prevPlayerX;
+            double ddy = py - prevPlayerY;
+            double ddz = pz - prevPlayerZ;
+            double horiz = Math.sqrt(ddx * ddx + ddz * ddz) * 20.0;
+            double full = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz) * 20.0;
+            if (horiz < 200.0) {
+                speedBps = speedBps * 0.55 + horiz * 0.45;
+                speedBps3d = speedBps3d * 0.55 + full * 0.45;
+            }
+        }
+        prevPlayerX = px;
+        prevPlayerY = py;
+        prevPlayerZ = pz;
+
         Module totemMod = ModuleManager.get("totem_counter");
-        if (totemMod != null && totemMod.enabled && totemMod.bool("clearOnDeath") && !TOTEM_POPS.isEmpty()) {
+        boolean clearDead = totemMod == null || totemMod.bool("clearOnDeath");
+        if (clearDead && !TOTEM_POPS.isEmpty()) {
             for (Player p : client.level.players()) {
                 if (p.getHealth() <= 0f || !p.isAlive()) {
                     TOTEM_POPS.remove(p.getUUID());
@@ -132,12 +287,16 @@ public final class ClientState {
         float hp = client.player.getHealth();
         if (lastHealth >= 0f && hp < lastHealth) {
             combo = 0;
+            triggerCombatTag();
         }
         lastHealth = hp;
 
         if (hp <= 0f) {
             if (!deathRecorded) {
                 deathRecorded = true;
+                sessionDeaths++;
+                killStreak = 0;
+                combatUntilMs = 0L;
                 String dim = client.level.dimension().identifier().toString();
                 double x = client.player.getX();
                 double y = client.player.getY();
@@ -151,7 +310,7 @@ public final class ClientState {
                 if (ModuleManager.isEnabled("death_info")) {
                     String time = LocalDateTime.ofInstant(Instant.ofEpochMilli(now), ZoneId.systemDefault()).format(TIME_FMT);
                     client.player.sendSystemMessage(Component.literal(String.format(
-                            "§6LowCore Death:§r %.1f, %.1f, %.1f in %s at %s",
+                            "\u00A76LowCore Death:\u00A7r %.1f, %.1f, %.1f in %s at %s",
                             x, y, z, dim, time)));
                 }
             }
@@ -167,12 +326,34 @@ public final class ClientState {
 
     public static void recordTotemPop(LivingEntity entity) {
         if (!(entity instanceof Player player)) return;
+        Minecraft mc = Minecraft.getInstance();
+        Module totemMod = ModuleManager.get("totem_counter");
+        boolean isSelf = mc != null && mc.player != null && player.getUUID().equals(mc.player.getUUID());
+        if (isSelf && totemMod != null && !totemMod.bool("countSelf")) return;
+
+        long now = System.currentTimeMillis();
         UUID id = player.getUUID();
         String pname = player.getName() != null ? player.getName().getString() : "Player";
         TotemEntry entry = TOTEM_POPS.computeIfAbsent(id, k -> new TotemEntry(k, pname));
+        if (now - entry.lastPopMs < 120L) return;
         entry.name = pname;
         entry.pops++;
-        entry.lastPopMs = System.currentTimeMillis();
+        entry.lastPopMs = now;
+        if (TOTEM_POPS.size() > 64) {
+            TOTEM_POPS.clear();
+            TOTEM_POPS.put(id, entry);
+        }
+
+        if (totemMod != null && totemMod.enabled && totemMod.bool("chatAlert")
+                && mc != null && mc.player != null) {
+            mc.player.sendSystemMessage(Component.literal(
+                    "\u00A7bLowCore \u00A78\u00BB \u00A7f" + pname + " \u00A77popped \u00A7e"
+                            + entry.pops + "\u00A77 totem" + (entry.pops == 1 ? "" : "s")));
+        }
+    }
+
+    public static boolean hasTotemPops() {
+        return !TOTEM_POPS.isEmpty();
     }
 
     public static List<TotemEntry> getTotemPops() {
@@ -193,5 +374,12 @@ public final class ClientState {
     public static void resetCombo() {
         combo = 0;
         maxCombo = 0;
+    }
+
+    public static void resetCombatStats() {
+        sessionKills = 0;
+        sessionDeaths = 0;
+        killStreak = 0;
+        bestKillStreak = 0;
     }
 }

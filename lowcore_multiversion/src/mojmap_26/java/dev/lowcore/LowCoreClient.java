@@ -2,17 +2,20 @@ package dev.lowcore;
 
 import dev.lowcore.client.VersionScreenBridge;
 import dev.lowcore.client.VersionTextureBackend;
+import dev.lowcore.core.ClientState;
 import dev.lowcore.core.ConfigManager;
 import dev.lowcore.core.LauncherGuard;
 import dev.lowcore.core.Module;
 import dev.lowcore.core.ModuleManager;
 import dev.lowcore.cosmetic.CapeManager;
 import dev.lowcore.gui.ClickGuiScreen;
+import dev.lowcore.gui.ModuleIcons;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,6 +33,8 @@ public final class LowCoreClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         LauncherGuard.verifyOrThrow();
+        BrandLogo.warmupAsync();
+        ModuleIcons.warmupAsync();
         CapeManager.setBackend(new VersionTextureBackend());
         ModuleManager.init();
         CapeManager.init();
@@ -59,10 +64,12 @@ public final class LowCoreClient implements ClientModInitializer {
 
     private static boolean allowChat(Component message) {
         if (message == null) return true;
+        String raw = message.getString();
+        ClientState.onChatMessage(Minecraft.getInstance(), raw);
+
         Module filter = ModuleManager.get("chat_filter");
         if (filter == null || !filter.enabled) return true;
 
-        String raw = message.getString();
         String lower = raw.toLowerCase(Locale.ROOT);
         String kw = filter.text("keywords");
         if (kw != null && !kw.isBlank()) {

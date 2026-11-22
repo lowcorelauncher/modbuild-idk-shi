@@ -6,15 +6,19 @@ import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public final class ModuleManager {
     private static final List<Module> MODULES = new ArrayList<>();
+    private static final Map<String, Module> BY_ID = new HashMap<>();
     private static final Set<Integer> PRESSED = new HashSet<>();
     private static boolean initialized;
     private static boolean initialSynced;
+    public static volatile boolean renderingHudEditor;
 
     private ModuleManager() {
     }
@@ -29,6 +33,7 @@ public final class ModuleManager {
 
     public static Module register(Module module) {
         MODULES.add(module);
+        BY_ID.put(module.id, module);
         return module;
     }
 
@@ -37,14 +42,11 @@ public final class ModuleManager {
     }
 
     public static Module get(String id) {
-        for (Module m : MODULES) {
-            if (m.id.equals(id)) return m;
-        }
-        return null;
+        return BY_ID.get(id);
     }
 
     public static boolean isEnabled(String id) {
-        Module m = get(id);
+        Module m = BY_ID.get(id);
         return m != null && m.enabled;
     }
 
@@ -139,18 +141,18 @@ public final class ModuleManager {
     }
 
     public static void renderHud(DrawContext context, float tickDelta) {
+        ClientState.recordFrame();
         MinecraftClient client = MinecraftClient.getInstance();
         if (client.options.hudHidden || client.currentScreen != null) return;
+
+        // Low Health Alert smooth pulsing edge glow (full-screen overlay, no panel)
+        Modules.renderFullScreenEffects(context, client);
 
         int sw = context.getScaledWindowWidth();
         int sh = context.getScaledWindowHeight();
         for (Module m : MODULES) {
             if (!m.enabled || !m.hud || !m.hasHudRenderer()) continue;
-            if ("target_hud".equals(m.id)) {
-                if (!(ClientState.lastTarget instanceof net.minecraft.entity.LivingEntity living) || !living.isAlive()) {
-                    continue;
-                }
-            }
+            if (!m.shouldRenderHud(client)) continue;
             m.measureHud(client);
             int rx = m.resolvedX(sw);
             int ry = m.resolvedY(sh);
@@ -172,26 +174,17 @@ public final class ModuleManager {
 
         if (drawPanel) {
             int accent = Theme.effectiveAccent(t, 0L);
-            int radius = isTarget ? 10 : 6;
-            int bg = t.light
-                    ? GuiUtil.alpha(t.panel, 212)
-                    : GuiUtil.alpha(t.panel, isTarget ? 168 : 138);
-            int brd = selectedInEditor
-                    ? GuiUtil.alpha(accent, 240)
-                    : (t.light ? GuiUtil.alpha(t.border, 155) : 0x3AFFFFFF);
-            GuiUtil.fillRounded(context, 1, 2, w, h, radius + 1, 0x26000000);
-            GuiUtil.fillRounded(context, 0, 0, w, h, radius, bg);
-            GuiUtil.drawRoundedBorder(context, 0, 0, w, h, radius, brd);
-            if (!t.light && w > radius * 2 + 4) {
-                context.fill(radius, 1, w - radius, 2, 0x20FFFFFF);
-            }
+            int radius = isTarget ? 11 : 8;
+            int alphaVal = t.light ? 218 : (isTarget ? 188 : 158);
+            int rim = selectedInEditor ? GuiUtil.alpha(accent, 240) : t.glassRim;
+            GuiUtil.drawSmoothGlass(context, t, 0, 0, w, h, radius, alphaVal, rim);
             if (isTarget) {
                 // Signature glowing vertical left accent bar (Target HUD)
-                context.fill(-5, 6, -1, h - 6, GuiUtil.alpha(accent, 75));
-                GuiUtil.fillRounded(context, -4, 7, 2, h - 14, 1, GuiUtil.alpha(accent, 255));
+                GuiUtil.fillRounded(context, -6, 6, 4, h - 12, 2, GuiUtil.alpha(accent, 68));
+                GuiUtil.fillRounded(context, -5, 8, 2, h - 16, 1, GuiUtil.alpha(accent, 255));
             }
         } else if (selectedInEditor) {
-            GuiUtil.drawRoundedBorder(context, -1, -1, w + 2, h + 2, 6, GuiUtil.alpha(Theme.effectiveAccent(t, 0L), 220));
+            GuiUtil.drawRoundedBorder(context, -1, -1, w + 2, h + 2, 7, GuiUtil.alpha(Theme.effectiveAccent(t, 0L), 225));
         }
 
         m.renderHud(context, 0, 0, w, h);

@@ -5,10 +5,19 @@ import java.awt.image.BufferedImage;
 import java.io.InputStream;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Crisp 64x64 anti-aliased vector PNG icons with dynamic theme tinting + bitmap fallback. */
+/** Crisp 64x64 anti-aliased vector PNG icons with background async warmup and dynamic theme tinting. */
 public final class ModuleIcons {
+    private static final String[] ALL_KEYS = {
+            "bolt", "boot", "box", "camera", "chat", "clock", "compass", "crosshair",
+            "default", "eye", "filter", "flag", "gauge", "hit", "keys", "list",
+            "mouse", "pin", "potion", "ram", "shield", "signal", "skull", "spark",
+            "sun", "sword", "tag", "target"
+    };
+
     private static final Map<String, IconMask> MASK_CACHE = new ConcurrentHashMap<>();
+    private static final AtomicBoolean WARMED = new AtomicBoolean(false);
 
     private ModuleIcons() {
     }
@@ -25,34 +34,52 @@ public final class ModuleIcons {
         }
     }
 
+    /** Pre-decodes all 64x64 PNG alpha masks off the render thread during client boot to eliminate RShift lag spikes. */
+    public static void warmupAsync() {
+        if (!WARMED.compareAndSet(false, true)) return;
+        Thread t = new Thread(() -> {
+            for (String key : ALL_KEYS) {
+                MASK_CACHE.computeIfAbsent(key, ModuleIcons::loadMask);
+            }
+        }, "LowCore-IconWarmup");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY + 1);
+        t.start();
+    }
+
+    public static boolean isMaskReady(String moduleId) {
+        String key = keyForModule(moduleId);
+        return MASK_CACHE.containsKey(key) || MASK_CACHE.containsKey("default");
+    }
+
     public static String keyForModule(String id) {
         if (id == null) return "default";
         return switch (id) {
-            case "fps_booster", "multi_core" -> "bolt";
-            case "render_optimizer", "crystal_supply" -> "spark";
+            case "fps_booster", "multi_core", "chunk_optimizer", "frame_pacer" -> "bolt";
+            case "render_optimizer", "crystal_supply", "world_tint" -> "spark";
             case "memory_optimizer", "memory" -> "ram";
-            case "fps" -> "gauge";
-            case "coordinates" -> "pin";
+            case "fps", "fps_graph", "speedometer" -> "gauge";
+            case "coordinates", "biome_hud" -> "pin";
             case "waypoints" -> "flag";
-            case "death_info", "totem_counter" -> "skull";
+            case "death_info", "totem_counter", "combat_stats" -> "skull";
             case "keystrokes" -> "keys";
-            case "cps" -> "mouse";
+            case "cps", "cps_graph" -> "mouse";
             case "compass" -> "compass";
-            case "ping" -> "signal";
-            case "potion_effects" -> "potion";
-            case "time_changer", "clock" -> "clock";
-            case "zoom" -> "eye";
-            case "fullbright" -> "sun";
+            case "ping", "server_hud" -> "signal";
+            case "potion_effects", "potion_alert", "saturation_hud" -> "potion";
+            case "time_changer", "clock", "session_timer", "day_counter", "combat_timer", "pearl_cooldown" -> "clock";
+            case "zoom", "freelook", "static_fov", "clear_overlays" -> "eye";
+            case "fullbright", "no_weather", "low_fire" -> "sun";
             case "no_hurt_cam", "view_bobbing_mod", "screenshot_utility" -> "camera";
-            case "nametag_prefix" -> "tag";
-            case "armor_status", "armor_bar" -> "shield";
+            case "nametag_prefix", "pack_display" -> "tag";
+            case "armor_status", "armor_bar", "armor_warning", "low_shield" -> "shield";
             case "crosshair" -> "crosshair";
-            case "hit_marker" -> "hit";
-            case "attack_indicator", "combo", "reach" -> "sword";
+            case "hit_marker", "low_health_alert" -> "hit";
+            case "attack_indicator", "combo", "reach", "arrow_counter" -> "sword";
             case "target_hud" -> "target";
-            case "auto_sprint" -> "boot";
+            case "auto_sprint", "toggle_sneak" -> "boot";
             case "hitbox" -> "box";
-            case "auto_text" -> "chat";
+            case "auto_text", "auto_gg" -> "chat";
             case "chat_filter" -> "filter";
             case "scoreboard_hud" -> "list";
             default -> "default";
@@ -106,346 +133,6 @@ public final class ModuleIcons {
     }
 
     public static String[] forModule(String id) {
-        if (id == null) return DEFAULT;
-        return switch (id) {
-            case "fps_booster", "multi_core" -> BOLT;
-            case "render_optimizer", "crystal_supply" -> SPARK;
-            case "memory_optimizer" -> RAM;
-            case "fps" -> GAUGE;
-            case "memory" -> RAM;
-            case "coordinates" -> PIN;
-            case "waypoints" -> FLAG;
-            case "death_info", "totem_counter" -> SKULL;
-            case "keystrokes" -> KEYS;
-            case "cps" -> MOUSE;
-            case "compass" -> COMPASS;
-            case "ping" -> SIGNAL;
-            case "potion_effects" -> POTION;
-            case "time_changer", "clock" -> CLOCK;
-            case "zoom" -> EYE;
-            case "fullbright" -> SUN;
-            case "no_hurt_cam", "view_bobbing_mod" -> CAMERA;
-            case "nametag_prefix" -> TAG;
-            case "armor_status", "armor_bar" -> SHIELD;
-            case "crosshair" -> CROSSHAIR;
-            case "hit_marker" -> HIT;
-            case "attack_indicator", "combo", "reach" -> SWORD;
-            case "target_hud" -> TARGET;
-            case "auto_sprint" -> BOOT;
-            case "hitbox" -> BOX;
-            case "auto_text" -> CHAT;
-            case "screenshot_utility" -> CAMERA;
-            case "chat_filter" -> FILTER;
-            case "scoreboard_hud" -> LIST;
-            default -> DEFAULT;
-        };
+        return null;
     }
-
-    private static final String[] BOLT = {
-            "....##..",
-            "...##...",
-            "..##....",
-            ".######.",
-            "....##..",
-            "...##...",
-            "..##....",
-            ".#......"
-    };
-
-    private static final String[] SPARK = {
-            "...##...",
-            "...##...",
-            ".#.##.#.",
-            "########",
-            "########",
-            ".#.##.#.",
-            "...##...",
-            "...##..."
-    };
-
-    private static final String[] GAUGE = {
-            "..####..",
-            ".#....#.",
-            "#..##..#",
-            "#.#..#.#",
-            "#...#..#",
-            ".#....#.",
-            "..####..",
-            "........"
-    };
-
-    private static final String[] RAM = {
-            ".######.",
-            "#......#",
-            "#.####.#",
-            "#.#..#.#",
-            "#.####.#",
-            "#......#",
-            ".#.#.#.#",
-            "........"
-    };
-
-    private static final String[] PIN = {
-            "..####..",
-            ".#....#.",
-            "#..##..#",
-            "#..##..#",
-            ".#....#.",
-            "..#..#..",
-            "...##...",
-            "...##..."
-    };
-
-    private static final String[] FLAG = {
-            ".#......",
-            ".######.",
-            ".#####..",
-            ".######.",
-            ".#......",
-            ".#......",
-            ".#......",
-            "###....."
-    };
-
-    private static final String[] SKULL = {
-            "..####..",
-            ".######.",
-            "#.#..#.#",
-            "########",
-            ".######.",
-            "..#..#..",
-            "..####..",
-            "........"
-    };
-
-    private static final String[] KEYS = {
-            "...##...",
-            "..####..",
-            "........",
-            ".##..##.",
-            "##.##.##",
-            ".######.",
-            "........",
-            "........"
-    };
-
-    private static final String[] MOUSE = {
-            "..####..",
-            ".#.#..#.",
-            ".#.#..#.",
-            ".######.",
-            ".#....#.",
-            ".#....#.",
-            "..####..",
-            "........"
-    };
-
-    private static final String[] COMPASS = {
-            "..####..",
-            ".#...##.",
-            "#...##.#",
-            "#..##..#",
-            "#.##...#",
-            ".##...#.",
-            "..####..",
-            "........"
-    };
-
-    private static final String[] SIGNAL = {
-            "......##",
-            "......##",
-            "....#.##",
-            "....#.##",
-            "..#.#.##",
-            "#.#.#.##",
-            "#.#.#.##",
-            "........"
-    };
-
-    private static final String[] POTION = {
-            "..####..",
-            "...##...",
-            "..#..#..",
-            ".#....#.",
-            "#..##..#",
-            "#.####.#",
-            ".######.",
-            "........"
-    };
-
-    private static final String[] CLOCK = {
-            "..####..",
-            ".#.##.#.",
-            "#..##..#",
-            "#..###.#",
-            "#......#",
-            ".#....#.",
-            "..####..",
-            "........"
-    };
-
-    private static final String[] EYE = {
-            "........",
-            "..####..",
-            ".#....#.",
-            "#..##..#",
-            "#..##..#",
-            ".#....#.",
-            "..####..",
-            "........"
-    };
-
-    private static final String[] SUN = {
-            "#..##..#",
-            "..####..",
-            ".######.",
-            "########",
-            ".######.",
-            "..####..",
-            "#..##..#",
-            "........"
-    };
-
-    private static final String[] CAMERA = {
-            "..####..",
-            "########",
-            "#......#",
-            "#..##..#",
-            "#..##..#",
-            "#......#",
-            "########",
-            "........"
-    };
-
-    private static final String[] TAG = {
-            ".####...",
-            "##.###..",
-            "#.#..##.",
-            "......##",
-            "..#..##.",
-            "...###..",
-            "....#...",
-            "........"
-    };
-
-    private static final String[] SHIELD = {
-            ".######.",
-            "#......#",
-            "#..##..#",
-            "#..##..#",
-            ".#....#.",
-            "..#..#..",
-            "...##...",
-            "........"
-    };
-
-    private static final String[] CROSSHAIR = {
-            "...##...",
-            "...##...",
-            "........",
-            "##....##",
-            "##....##",
-            "........",
-            "...##...",
-            "...##..."
-    };
-
-    private static final String[] HIT = {
-            "#......#",
-            ".#....#.",
-            "..#..#..",
-            "........",
-            "........",
-            "..#..#..",
-            ".#....#.",
-            "#......#"
-    };
-
-    private static final String[] SWORD = {
-            "......##",
-            ".....##.",
-            "....##..",
-            ".#.##...",
-            "..###...",
-            ".#..#...",
-            "#.......",
-            "........"
-    };
-
-    private static final String[] TARGET = {
-            "..####..",
-            ".#....#.",
-            "#..##..#",
-            "#.#..#.#",
-            "#..##..#",
-            ".#....#.",
-            "..####..",
-            "........"
-    };
-
-    private static final String[] BOOT = {
-            "..###...",
-            "..#.#...",
-            "..#.#...",
-            "..#.##..",
-            ".######.",
-            ".######.",
-            "........",
-            "........"
-    };
-
-    private static final String[] BOX = {
-            "########",
-            "#......#",
-            "#......#",
-            "#......#",
-            "#......#",
-            "#......#",
-            "########",
-            "........"
-    };
-
-    private static final String[] CHAT = {
-            ".######.",
-            "#......#",
-            "#.####.#",
-            "#......#",
-            ".######.",
-            ".##.....",
-            ".#......",
-            "........"
-    };
-
-    private static final String[] FILTER = {
-            "########",
-            ".######.",
-            "..####..",
-            "...##...",
-            "...##...",
-            "...##...",
-            "........",
-            "........"
-    };
-
-    private static final String[] LIST = {
-            "#..#####",
-            "........",
-            "#..#####",
-            "........",
-            "#..#####",
-            "........",
-            "#..#####",
-            "........"
-    };
-
-    private static final String[] DEFAULT = {
-            "..####..",
-            ".######.",
-            "########",
-            "########",
-            "########",
-            ".######.",
-            "..####..",
-            "........"
-    };
 }
