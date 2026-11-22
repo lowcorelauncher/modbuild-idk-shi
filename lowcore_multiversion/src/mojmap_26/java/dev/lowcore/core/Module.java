@@ -168,6 +168,11 @@ public final class Module {
         return s == null ? "" : s.getText();
     }
 
+    public String mode(String id) {
+        Setting s = settingMap.get(id);
+        return s == null ? "" : s.getMode();
+    }
+
     public void setEnabled(boolean value) {
         if (value && premium && !LauncherGuard.checkPremiumGate(id.hashCode())) {
             this.enabled = false;
