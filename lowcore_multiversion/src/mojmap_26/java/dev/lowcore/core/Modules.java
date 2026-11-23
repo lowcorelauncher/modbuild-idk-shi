@@ -246,7 +246,7 @@ public final class Modules {
     private static void registerHud() {
         Module armorStatus = hud(make("armor_status", "Armor Status",
                 "Armor and held-item durability with icons and percentages. Auto-hides when empty.",
-                Category.HUD, true), 64, 96, Module.Anchor.BOTTOM_RIGHT, 8, 8);
+                Category.HUD, false), 64, 96, Module.Anchor.BOTTOM_RIGHT, 8, 8);
         armorStatus.add(Setting.bool("held", "Hand", true));
         armorStatus.add(Setting.bool("colors", "Colors", true));
         armorStatus.add(Setting.mode("layout", "Layout", 0, "Vertical", "Horizontal"));
@@ -263,7 +263,7 @@ public final class Modules {
 
         Module coords = hud(make("coordinates", "Coordinates",
                 "Position, facing direction, chunk, biome and dimension info.",
-                Category.HUD, true), 116, 54, Module.Anchor.TOP_LEFT, 8, 56);
+                Category.HUD, false), 116, 54, Module.Anchor.TOP_LEFT, 8, 56);
         coords.add(Setting.bool("direction", "Direction", true));
         coords.add(Setting.bool("biome", "Biome", false));
         coords.add(Setting.bool("chunk", "Chunk", false));
@@ -273,7 +273,7 @@ public final class Modules {
 
         Module cps = hud(make("cps", "CPS",
                 "Live left and right clicks per second.",
-                Category.HUD, true), 76, 20, Module.Anchor.TOP_LEFT, 8, 32);
+                Category.HUD, false), 76, 20, Module.Anchor.TOP_LEFT, 8, 32);
         cps.add(Setting.bool("right", "RMB", true));
         cps.measure((m, c) -> {
             int lmb = ClientState.cps(true);
@@ -286,7 +286,7 @@ public final class Modules {
 
         Module clock = hud(make("clock", "Clock",
                 "Real-time system clock displayed in a clean frosted pill.",
-                Category.HUD, true), 52, 20, Module.Anchor.TOP_CENTER, 0, 8);
+                Category.HUD, false), 52, 20, Module.Anchor.TOP_CENTER, 0, 8);
         clock.add(Setting.bool("hour24", "24h", true));
         clock.add(Setting.bool("seconds", "Seconds", false));
         clock.measure((m, c) -> {
@@ -303,7 +303,7 @@ public final class Modules {
 
         Module fps = hud(make("fps", "FPS",
                 "Frames per second displayed in a sleek translucent pill.",
-                Category.HUD, true), 68, 20, Module.Anchor.TOP_LEFT, 8, 8);
+                Category.HUD, false), 68, 20, Module.Anchor.TOP_LEFT, 8, 8);
         fps.add(Setting.bool("colors", "Color FPS", false));
         fps.measure((m, c) -> {
             String txt = c.getFps() + " FPS";
@@ -426,7 +426,7 @@ public final class Modules {
 
         Module ping = hud(make("ping", "Ping",
                 "Live latency to the current server.",
-                Category.HUD, true), 56, 20, Module.Anchor.TOP_RIGHT, 8, 8);
+                Category.HUD, false), 56, 20, Module.Anchor.TOP_RIGHT, 8, 8);
         ping.measure((m, c) -> {
             String txt = readPingText(c);
             m.hudWidth = Math.max(46, GuiUtil.headingWidth(txt) + 16);
@@ -436,7 +436,7 @@ public final class Modules {
 
         Module potions = hud(make("potion_effects", "Potion Effects",
                 "Active status effects with amplifiers and durations. Auto-hides when none active.",
-                Category.HUD, true), 126, 24, Module.Anchor.TOP_LEFT, 8, 120);
+                Category.HUD, false), 126, 24, Module.Anchor.TOP_LEFT, 8, 120);
         potions.add(Setting.bool("amplifier", "Amplifier", true));
         potions.add(Setting.bool("time", "Time", true));
         potions.add(Setting.bool("ambient", "Ambient", true));
@@ -539,7 +539,7 @@ public final class Modules {
 
         Module targetHud = hud(make("target_hud", "Target HUD",
                 "Smooth frosted target card with health bar, absorption, distance badge, and combo pill.",
-                Category.COMBAT, true), 182, 50, Module.Anchor.CENTER, -130, 0);
+                Category.COMBAT, false), 182, 50, Module.Anchor.CENTER, -130, 0);
         targetHud.add(Setting.bool("bar", "Health bar", true));
         targetHud.add(Setting.bool("comboBadge", "Combo pill", true));
         targetHud.visibleWhen(c -> ClientState.lastTarget instanceof LivingEntity l && l.isAlive());

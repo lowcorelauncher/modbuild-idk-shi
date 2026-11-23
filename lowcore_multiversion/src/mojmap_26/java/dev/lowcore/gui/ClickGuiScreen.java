@@ -158,14 +158,18 @@ public class ClickGuiScreen extends LowCoreScreen {
 
     private float computeUiScale() {
         if (hudEditor) return 1.0f;
+        Minecraft mc = Minecraft.getInstance();
+        double mcScale = (mc != null && mc.getWindow() != null)
+                ? Math.max(1.0, mc.getWindow().getGuiScale()) : 1.0;
         float pref = ConfigManager.menuScale();
         if (pref > 0.05f && Math.abs(pref - 1.0f) > 0.04f) {
-            return Mth.clamp(pref, 0.50f, 1.35f);
+            return Mth.clamp(pref, 0.45f, 1.30f);
         }
-        if (width < 420 || height < 245) {
-            return 0.75f;
-        }
-        return 1.0f;
+        double fbH = Math.max(240.0, height * mcScale);
+        double targetPhysical = fbH >= 1900.0 ? 3.0 : (fbH >= 640.0 ? 2.0 : 1.0);
+        float rel = (float) Math.min(1.0, targetPhysical / mcScale);
+        if (Math.abs(rel - 1.0f) < 0.04f) rel = 1.0f;
+        return Mth.clamp(rel, 0.45f, 1.0f);
     }
 
     private int virtualW(float uiScale) {
@@ -179,10 +183,10 @@ public class ClickGuiScreen extends LowCoreScreen {
     private static final class Layout {
         final int vw, vh;
         final int padX;
-        final int headerY = 12;
-        final int titleY = 46;
-        final int contentY = 66;
-        final int dockH = 32;
+        final int headerY;
+        final int titleY;
+        final int contentY;
+        final int dockH = 28;
         final int dockY;
         final int contentH;
         final int contentX;
@@ -200,22 +204,29 @@ public class ClickGuiScreen extends LowCoreScreen {
         Layout(int vw, int vh, boolean drawerVisible) {
             this.vw = vw;
             this.vh = vh;
-            this.padX = Mth.clamp(vw / 24, 14, 34);
-            this.contentX = padX;
-            this.contentW = Math.max(280, vw - padX * 2);
-            this.dockY = vh - dockH - 10;
-            this.contentH = Math.max(110, dockY - contentY - 10);
+            int maxW = Math.min(vw - 28, 560);
+            int maxH = Math.min(vh - 24, 340);
+            this.contentW = Math.max(280, maxW);
+            this.contentX = (vw - contentW) / 2;
+            this.padX = contentX;
 
-            this.showDrawer = drawerVisible && vw >= 480;
-            this.drawerW = showDrawer ? Mth.clamp(vw / 4, 194, 232) : 0;
+            int topY = Math.max(10, (vh - maxH) / 2);
+            this.headerY = topY;
+            this.titleY = topY + 33;
+            this.contentY = topY + 51;
+            this.dockY = topY + maxH - dockH;
+            this.contentH = Math.max(104, dockY - contentY - 8);
+
+            this.showDrawer = drawerVisible && contentW >= 440;
+            this.drawerW = showDrawer ? Mth.clamp(contentW / 3, 174, 206) : 0;
             this.drawerX = contentX + contentW - drawerW;
-            this.gridW = showDrawer ? Math.max(180, contentW - drawerW - 10) : contentW;
+            this.gridW = showDrawer ? Math.max(180, contentW - drawerW - 8) : contentW;
 
             this.closeX = contentX + contentW - 24;
-            this.searchW = Mth.clamp(vw / 4, 112, 186);
-            this.searchX = closeX - searchW - 8;
-            this.maxFpsW = 64;
-            this.maxFpsX = searchX - maxFpsW - 8;
+            this.searchW = Mth.clamp(contentW / 4, 108, 152);
+            this.searchX = closeX - searchW - 7;
+            this.maxFpsW = 60;
+            this.maxFpsX = searchX - maxFpsW - 7;
         }
     }
 
