@@ -40,14 +40,10 @@ public final class ScreenWatermark {
         int x = screenW - boxW - 12;
         int y = screenH - boxH - 12;
 
-        // Subtle shadow + frosted dark glass pill
-        GuiUtil.fillRounded(ctx, x, y + 2, boxW, boxH, 9, 0x36000000);
-        int bgTop = isPro ? 0xD215120B : 0xC60C0E14;
-        int bgBot = isPro ? 0xD80D0B07 : 0xCE080A0F;
-        int rim = isPro ? 0x99FFD447 : 0x42FFFFFF;
-        GuiUtil.fillRoundedGradient(ctx, x, y, boxW, boxH, 9, bgTop, bgBot);
-        ctx.fill(x + 10, y + 1, x + boxW - 10, y + 2, isPro ? 0x66FFE999 : 0x26FFFFFF);
-        GuiUtil.drawRoundedBorder(ctx, x, y, boxW, boxH, 9, rim);
+        int bgCol = isPro ? 0xC814110A : 0xBA0B0D14;
+        int rim = isPro ? 0x88FFD447 : 0x36FFFFFF;
+        GuiUtil.fillRounded(ctx, x, y, boxW, boxH, 8, bgCol);
+        GuiUtil.drawRoundedBorder(ctx, x, y, boxW, boxH, 8, rim);
 
         int cx = x + padX;
         int logoY = y + (boxH - logoSize) / 2;
@@ -65,11 +61,10 @@ public final class ScreenWatermark {
         int pillH = 14;
         int pillY = y + (boxH - pillH) / 2;
         if (isPro) {
-            GuiUtil.fillRoundedGradient(ctx, cx, pillY, badgePillW, pillH, 5, 0xFFFFE066, 0xFFD99B16);
+            GuiUtil.fillRounded(ctx, cx, pillY, badgePillW, pillH, 5, 0xFFF2C238);
             GuiUtil.small(ctx, badge, cx + 5, pillY + 3, 0xFF171206);
         } else {
-            GuiUtil.fillRounded(ctx, cx, pillY, badgePillW, pillH, 5, 0x24FFFFFF);
-            GuiUtil.drawRoundedBorder(ctx, cx, pillY, badgePillW, pillH, 5, 0x38FFFFFF);
+            GuiUtil.fillRounded(ctx, cx, pillY, badgePillW, pillH, 5, 0x22FFFFFF);
             GuiUtil.small(ctx, badge, cx + 5, pillY + 3, 0xFFD0D7E5);
         }
         cx += badgePillW;

@@ -5,7 +5,7 @@
       "file": "lowcore:inter_semibold.ttf",
       "shift": [0, 0.6],
       "size": 10.5,
-      "oversample": 3.0,
+      "oversample": 4.0,
       "skip": ""
     }
   ]

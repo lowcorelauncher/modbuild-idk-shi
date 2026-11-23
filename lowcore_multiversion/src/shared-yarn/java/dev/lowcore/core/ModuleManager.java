@@ -140,6 +140,8 @@ public final class ModuleManager {
         }
     }
 
+    private static long lastHudMeasureMs;
+
     public static void renderHud(DrawContext context, float tickDelta) {
         ClientState.recordFrame();
         MinecraftClient client = MinecraftClient.getInstance();
@@ -148,12 +150,16 @@ public final class ModuleManager {
         // Low Health Alert smooth pulsing edge glow (full-screen overlay, no panel)
         Modules.renderFullScreenEffects(context, client);
 
+        long now = System.currentTimeMillis();
+        boolean doMeasure = (now - lastHudMeasureMs) >= 200L;
+        if (doMeasure) lastHudMeasureMs = now;
+
         int sw = context.getScaledWindowWidth();
         int sh = context.getScaledWindowHeight();
         for (Module m : MODULES) {
             if (!m.enabled || !m.hud || !m.hasHudRenderer()) continue;
             if (!m.shouldRenderHud(client)) continue;
-            m.measureHud(client);
+            if (doMeasure || m.hudWidth <= 0) m.measureHud(client);
             int rx = m.resolvedX(sw);
             int ry = m.resolvedY(sh);
             drawHudModule(context, m, rx, ry, m.scale, m.hudPanel, false);
@@ -174,17 +180,16 @@ public final class ModuleManager {
 
         if (drawPanel) {
             int accent = Theme.effectiveAccent(t, 0L);
-            int radius = isTarget ? 11 : 8;
-            int alphaVal = t.light ? 218 : (isTarget ? 188 : 158);
-            int rim = selectedInEditor ? GuiUtil.alpha(accent, 240) : t.glassRim;
-            GuiUtil.drawSmoothGlass(context, t, 0, 0, w, h, radius, alphaVal, rim);
+            int radius = isTarget ? 9 : 6;
+            int alphaVal = t.light ? 196 : (isTarget ? 156 : 126);
+            int rim = selectedInEditor ? GuiUtil.alpha(accent, 235) : GuiUtil.alpha(t.glassRim, t.light ? 130 : 90);
+            GuiUtil.fillRounded(context, 0, 0, w, h, radius, GuiUtil.alpha(t.panel, alphaVal));
+            GuiUtil.drawRoundedBorder(context, 0, 0, w, h, radius, rim);
             if (isTarget) {
-                // Signature glowing vertical left accent bar (Target HUD)
-                GuiUtil.fillRounded(context, -6, 6, 4, h - 12, 2, GuiUtil.alpha(accent, 68));
-                GuiUtil.fillRounded(context, -5, 8, 2, h - 16, 1, GuiUtil.alpha(accent, 255));
+                GuiUtil.fillRounded(context, -4, 7, 2, h - 14, 1, GuiUtil.alpha(accent, 240));
             }
         } else if (selectedInEditor) {
-            GuiUtil.drawRoundedBorder(context, -1, -1, w + 2, h + 2, 7, GuiUtil.alpha(Theme.effectiveAccent(t, 0L), 225));
+            GuiUtil.drawRoundedBorder(context, -1, -1, w + 2, h + 2, 6, GuiUtil.alpha(Theme.effectiveAccent(t, 0L), 225));
         }
 
         m.renderHud(context, 0, 0, w, h);
