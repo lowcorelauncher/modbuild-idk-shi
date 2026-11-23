@@ -1,5 +1,6 @@
 package dev.lowcore.mixin;
 
+import dev.lowcore.client.VersionScreenBridge;
 import dev.lowcore.core.Module;
 import dev.lowcore.core.ModuleManager;
 import net.minecraft.client.Minecraft;
@@ -17,7 +18,7 @@ public abstract class SelfNameTagMixin {
     private void lowcore$showOwnNameTag(LivingEntity entity, double distanceToCameraSq, CallbackInfoReturnable<Boolean> cir) {
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.player == null || entity != mc.player) return;
-        if (mc.options.hideGui || mc.options.getCameraType().isFirstPerson() || entity.isInvisible()) return;
+        if (VersionScreenBridge.isHudHidden(mc) || mc.options.getCameraType().isFirstPerson() || entity.isInvisible()) return;
         Module mod = ModuleManager.get("nametag_prefix");
         if (mod != null && mod.enabled && mod.bool("showSelf")) {
             cir.setReturnValue(true);
