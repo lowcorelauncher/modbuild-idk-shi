@@ -124,8 +124,8 @@ public final class Modules {
                 Category.PERFORMANCE, true);
         chunkOpt.add(Setting.bool("behindCamCull", "Behind-Camera Cone Cull", true)
                 .describe("Skips distant non-player entities and block entities completely behind your camera view."));
-        chunkOpt.add(Setting.bool("wallOcclusion", "Wall Occlusion Culling", true)
-                .describe("Zero-allocation 3D raycast hides chests, mobs, and block entities completely behind solid walls."));
+        chunkOpt.add(Setting.bool("wallOcclusion", "Wall Occlusion Culling", false)
+                .describe("Optional budget-capped 3D raycast that hides distant mobs/chests behind solid walls (auto-paused in combat)."));
         chunkOpt.add(Setting.bool("lightmapCache", "Lightmap Update Cache", true)
                 .describe("Skips redundant GPU lightmap texture uploads when sky/ambient light hasn't changed."));
         chunkOpt.add(Setting.bool("halfRateTextures", "Half-Rate Texture Ticks", true)
@@ -146,10 +146,10 @@ public final class Modules {
                 .describe("Lowest dynamic distance multiplier allowed under severe frame pressure."));
 
         Module memOpt = make("memory_optimizer", "Memory Optimizer",
-                "Monitors JVM heap pressure and runs combat-safe cooldown-guarded memory trims.",
-                Category.PERFORMANCE, true);
-        memOpt.add(Setting.number("threshold", "Trim threshold (%)", 84, 70, 95, 2));
-        memOpt.add(Setting.number("cooldownSec", "Min cooldown (sec)", 25, 10, 120, 5));
+                "Monitors heap pressure and clears LowCore caches without triggering GC freezes.",
+                Category.PERFORMANCE, false);
+        memOpt.add(Setting.number("threshold", "Trim threshold (%)", 86, 70, 95, 2));
+        memOpt.add(Setting.number("cooldownSec", "Min cooldown (sec)", 30, 15, 120, 5));
         memOpt.add(Setting.action("trimNow", "Trim memory now").onChange(s -> System.gc()));
 
         Module multiCore = make("multi_core", "Multi-Core Engine",

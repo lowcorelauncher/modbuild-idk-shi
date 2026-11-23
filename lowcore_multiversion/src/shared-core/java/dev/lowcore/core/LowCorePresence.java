@@ -68,6 +68,7 @@ public final class LowCorePresence {
     private static final long REMOTE_POLL_INTERVAL_MS = 18_000L;
     private static final long LAN_BEACON_INTERVAL_MS = 7_500L;
 
+    private static final ConcurrentHashMap<UUID, PeerBadge> BY_RAW_UUID = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, PeerBadge> BY_UUID = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, PeerBadge> BY_NAME = new ConcurrentHashMap<>();
     private static final Set<String> TRACKED_UUIDS = ConcurrentHashMap.newKeySet();
@@ -77,6 +78,11 @@ public final class LowCorePresence {
     private static volatile boolean stopping = false;
     private static ScheduledExecutorService scheduler;
     private static Thread lanListenerThread;
+
+    private static volatile UUID selfRawUuid = null;
+    private static volatile PeerBadge selfBadge = null;
+    private static volatile boolean hasRemotePeers = false;
+    private static volatile boolean hasNameOnlyRemotePeers = false;
 
     private static volatile String selfUuidNoDash = "";
     private static volatile String selfName = "";
@@ -90,6 +96,8 @@ public final class LowCorePresence {
     private static volatile long lastRemotePollMs = 0L;
     private static volatile long lastLanBeaconMs = 0L;
     private static volatile int lastPeerCountSnapshot = -1;
+    private static volatile InetAddress cachedLanGroup;
+    private static volatile InetAddress cachedBroadcast;
 
     private static final String PRESENCE_API_URL = readSetting("LOWCORE_PRESENCE_URL", "lowcore.presence.url");
     private static final String FIREBASE_PROJECT_ID = readSetting("LOWCORE_PRESENCE_FIREBASE", "lowcore.presence.firebase");
@@ -115,6 +123,17 @@ public final class LowCorePresence {
     public static String normalizeUuid(String raw) {
         if (raw == null) return "";
         return raw.replace("-", "").trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static UUID parseUuidNoDash(String noDash) {
+        if (noDash == null || noDash.length() != 32) return null;
+        try {
+            long msb = Long.parseUnsignedLong(noDash.substring(0, 16), 16);
+            long lsb = Long.parseUnsignedLong(noDash.substring(16, 32), 16);
+            return new UUID(msb, lsb);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static volatile java.lang.reflect.Method cachedProfileIdMethod;
@@ -215,8 +234,75 @@ public final class LowCorePresence {
     }
 
     /**
-     * Called from the client tick (throttled every ~2s) with zero blocking I/O.
-     * Immediately keeps the local player registered and updates tracked nearby/tab players.
+     * Lightweight O(1) main-thread state sync with zero reflection or Tab-list iteration.
+     */
+    public static void updateClientStateFast(
+            UUID playerUuid,
+            String playerName,
+            String serverKey,
+            int styleMode,
+            int customColor,
+            String customTag,
+            int onlinePlayerCount
+    ) {
+        if (!STARTED.get()) start();
+
+        String normUuid = (playerUuid != null && playerUuid.equals(selfRawUuid))
+                ? selfUuidNoDash
+                : normalizeUuid(playerUuid);
+        String cleanName = playerName == null ? "" : playerName.trim();
+        boolean pro = LauncherGuard.isPremiumForPlayer(cleanName);
+        int effectiveStyle = (!pro && styleMode == STYLE_CHROMA) ? STYLE_AUTO : styleMode;
+        String cleanTag = safeTag(customTag);
+        int rgb = customColor & 0xFFFFFF;
+
+        boolean changed = !normUuid.equals(selfUuidNoDash)
+                || !cleanName.equals(selfName)
+                || pro != selfPremium
+                || effectiveStyle != selfStyle
+                || rgb != selfColor
+                || !cleanTag.equals(selfTag);
+
+        selfRawUuid = playerUuid;
+        selfUuidNoDash = normUuid;
+        selfName = cleanName;
+        selfPremium = pro;
+        selfStyle = effectiveStyle;
+        selfColor = rgb;
+        selfTag = cleanTag;
+        if (serverKey != null && !serverKey.isBlank()) {
+            currentServerKey = sanitizeServerKey(serverKey);
+        }
+
+        if (!normUuid.isEmpty() || !cleanName.isEmpty()) {
+            PeerBadge sb = new PeerBadge(
+                    normUuid,
+                    cleanName,
+                    pro,
+                    effectiveStyle,
+                    rgb,
+                    cleanTag,
+                    System.currentTimeMillis() + PEER_TTL_MS
+            );
+            selfBadge = sb;
+            registerPeer(sb, playerUuid, true);
+        }
+
+        if (changed) {
+            lastHeartbeatMs = 0L;
+            lastLanBeaconMs = 0L;
+        }
+        if (hasGlobalSyncConfigured() && onlinePlayerCount != lastPeerCountSnapshot) {
+            lastPeerCountSnapshot = onlinePlayerCount;
+            long now = System.currentTimeMillis();
+            if (now - lastRemotePollMs > 4_000L) {
+                lastRemotePollMs = now - REMOTE_POLL_INTERVAL_MS + 1_500L;
+            }
+        }
+    }
+
+    /**
+     * Compatibility overload delegating to the zero-allocation fast path.
      */
     public static void updateClientState(
             UUID playerUuid,
@@ -228,98 +314,45 @@ public final class LowCorePresence {
             Collection<UUID> onlineUuids,
             Collection<String> onlineNames
     ) {
-        if (!STARTED.get()) start();
-
-        String normUuid = normalizeUuid(playerUuid);
-        String cleanName = playerName == null ? "" : playerName.trim();
-        boolean pro = LauncherGuard.isPremiumForPlayer(cleanName);
-        int effectiveStyle = (!pro && styleMode == STYLE_CHROMA) ? STYLE_AUTO : styleMode;
-
-        boolean changed = !normUuid.equals(selfUuidNoDash)
-                || !cleanName.equals(selfName)
-                || pro != selfPremium
-                || effectiveStyle != selfStyle
-                || (customColor & 0xFFFFFF) != selfColor
-                || !safeTag(customTag).equals(selfTag);
-
-        selfUuidNoDash = normUuid;
-        selfName = cleanName;
-        selfPremium = pro;
-        selfStyle = effectiveStyle;
-        selfColor = customColor & 0xFFFFFF;
-        selfTag = safeTag(customTag);
-        if (serverKey != null && !serverKey.isBlank()) {
-            currentServerKey = sanitizeServerKey(serverKey);
-        }
-
-        // Always keep local player immediately registered in cache
-        if (!normUuid.isEmpty() || !cleanName.isEmpty()) {
-            registerPeer(new PeerBadge(
-                    normUuid,
-                    cleanName,
-                    pro,
-                    effectiveStyle,
-                    selfColor,
-                    selfTag,
-                    System.currentTimeMillis() + PEER_TTL_MS
-            ));
-        }
-
-        boolean newOnlineSeen = false;
-        if (onlineUuids != null) {
-            Set<String> fresh = new HashSet<>();
-            for (UUID u : onlineUuids) {
-                String nu = normalizeUuid(u);
-                if (!nu.isEmpty()) {
-                    fresh.add(nu);
-                    if (!TRACKED_UUIDS.contains(nu)) newOnlineSeen = true;
-                }
-            }
-            TRACKED_UUIDS.clear();
-            TRACKED_UUIDS.addAll(fresh);
-        }
-        if (onlineNames != null) {
-            Set<String> freshN = new HashSet<>();
-            for (String n : onlineNames) {
-                String nn = normalizeName(n);
-                if (!nn.isEmpty()) {
-                    freshN.add(nn);
-                    if (!TRACKED_NAMES.contains(nn)) newOnlineSeen = true;
-                }
-            }
-            TRACKED_NAMES.clear();
-            TRACKED_NAMES.addAll(freshN);
-        }
-
-        if (changed) {
-            lastHeartbeatMs = 0L;
-            lastLanBeaconMs = 0L;
-        }
-        if (newOnlineSeen && TRACKED_NAMES.size() != lastPeerCountSnapshot) {
-            lastPeerCountSnapshot = TRACKED_NAMES.size();
-            // Trigger faster remote refresh when new players join the server
-            long now = System.currentTimeMillis();
-            if (now - lastRemotePollMs > 4_000L) {
-                lastRemotePollMs = now - REMOTE_POLL_INTERVAL_MS + 1_500L;
-            }
-        }
+        int count = onlineNames != null ? onlineNames.size() : (onlineUuids != null ? onlineUuids.size() : 0);
+        updateClientStateFast(playerUuid, playerName, serverKey, styleMode, customColor, customTag, count);
     }
 
-    /** Fast O(1), zero-allocation hot-path lookup used by NameTagMixin & TabListMixin. */
+    /**
+     * Zero-allocation O(1) hot-path lookup used every frame by NameTagMixin & TabListMixin.
+     * Avoids uuid.toString()/replace()/toLowerCase() entirely during combat rendering.
+     */
     public static PeerBadge getPeer(UUID uuid, String name) {
+        if (!hasRemotePeers) {
+            UUID selfU = selfRawUuid;
+            PeerBadge sb = selfBadge;
+            if (sb != null && uuid != null && uuid.equals(selfU)) {
+                return sb;
+            }
+            if (sb != null && name != null && !name.isEmpty() && name.equalsIgnoreCase(selfName)) {
+                return sb;
+            }
+            return null;
+        }
+
         long now = System.currentTimeMillis();
         if (uuid != null) {
-            PeerBadge b = BY_UUID.get(normalizeUuid(uuid));
+            PeerBadge b = BY_RAW_UUID.get(uuid);
             if (b != null) {
                 if (b.expiresAtMs >= now) return b;
+                BY_RAW_UUID.remove(uuid);
                 BY_UUID.remove(b.uuidNoDash);
+            }
+            if (!hasNameOnlyRemotePeers) {
+                return null;
             }
         }
         if (name != null && !name.isEmpty()) {
-            PeerBadge b = BY_NAME.get(normalizeName(name));
+            String key = normalizeName(name);
+            PeerBadge b = BY_NAME.get(key);
             if (b != null) {
                 if (b.expiresAtMs >= now) return b;
-                BY_NAME.remove(normalizeName(name));
+                BY_NAME.remove(key);
             }
         }
         return null;
@@ -338,7 +371,15 @@ public final class LowCorePresence {
     }
 
     private static void registerPeer(PeerBadge badge) {
+        registerPeer(badge, null, false);
+    }
+
+    private static void registerPeer(PeerBadge badge, UUID knownUuid, boolean isSelfEntry) {
         if (badge == null) return;
+        UUID parsedUuid = knownUuid != null ? knownUuid : parseUuidNoDash(badge.uuidNoDash);
+        if (parsedUuid != null) {
+            BY_RAW_UUID.put(parsedUuid, badge);
+        }
         if (!badge.uuidNoDash.isEmpty()) {
             BY_UUID.put(badge.uuidNoDash, badge);
         }
@@ -346,12 +387,47 @@ public final class LowCorePresence {
         if (!normName.isEmpty()) {
             BY_NAME.put(normName, badge);
         }
+        if (!isSelfEntry) {
+            boolean matchesSelf = (!badge.uuidNoDash.isEmpty() && badge.uuidNoDash.equals(selfUuidNoDash))
+                    || (!normName.isEmpty() && normName.equalsIgnoreCase(selfName));
+            if (!matchesSelf) {
+                hasRemotePeers = true;
+                if (parsedUuid == null) {
+                    hasNameOnlyRemotePeers = true;
+                }
+            }
+        }
     }
 
     private static void pruneExpired() {
         long now = System.currentTimeMillis();
+        BY_RAW_UUID.entrySet().removeIf(e -> e.getValue().expiresAtMs < now);
         BY_UUID.entrySet().removeIf(e -> e.getValue().expiresAtMs < now);
         BY_NAME.entrySet().removeIf(e -> e.getValue().expiresAtMs < now);
+
+        boolean anyRemote = false;
+        boolean anyNameOnly = false;
+        String su = selfUuidNoDash;
+        String sn = normalizeName(selfName);
+        for (PeerBadge b : BY_UUID.values()) {
+            if (!b.uuidNoDash.equals(su)) {
+                anyRemote = true;
+                if (parseUuidNoDash(b.uuidNoDash) == null) anyNameOnly = true;
+            }
+        }
+        if (!anyRemote || !anyNameOnly) {
+            for (PeerBadge b : BY_NAME.values()) {
+                String bn = normalizeName(b.username);
+                if (!bn.equals(sn) && (b.uuidNoDash.isEmpty() || !b.uuidNoDash.equals(su))) {
+                    anyRemote = true;
+                    if (b.uuidNoDash.isEmpty() || parseUuidNoDash(b.uuidNoDash) == null) {
+                        anyNameOnly = true;
+                    }
+                }
+            }
+        }
+        hasRemotePeers = anyRemote;
+        hasNameOnlyRemotePeers = anyNameOnly;
     }
 
     private static void backgroundTick() {
@@ -365,7 +441,9 @@ public final class LowCorePresence {
             long now = System.currentTimeMillis();
 
             // Keep self fresh in local cache
-            registerPeer(new PeerBadge(su, sn, selfPremium, selfStyle, selfColor, selfTag, now + PEER_TTL_MS));
+            PeerBadge sb = new PeerBadge(su, sn, selfPremium, selfStyle, selfColor, selfTag, now + PEER_TTL_MS);
+            selfBadge = sb;
+            registerPeer(sb, selfRawUuid, true);
 
             // 1. LAN / VPN UDP multicast + broadcast beacon
             if (now - lastLanBeaconMs >= LAN_BEACON_INTERVAL_MS) {
@@ -399,12 +477,20 @@ public final class LowCorePresence {
         try (DatagramSocket sock = new DatagramSocket()) {
             sock.setBroadcast(true);
             try {
-                InetAddress group = InetAddress.getByName(LAN_GROUP);
+                InetAddress group = cachedLanGroup;
+                if (group == null) {
+                    group = InetAddress.getByName(LAN_GROUP);
+                    cachedLanGroup = group;
+                }
                 sock.send(new DatagramPacket(data, data.length, group, LAN_PORT));
             } catch (Throwable ignored) {
             }
             try {
-                InetAddress bcast = InetAddress.getByName("255.255.255.255");
+                InetAddress bcast = cachedBroadcast;
+                if (bcast == null) {
+                    bcast = InetAddress.getByName("255.255.255.255");
+                    cachedBroadcast = bcast;
+                }
                 sock.send(new DatagramPacket(data, data.length, bcast, LAN_PORT));
             } catch (Throwable ignored) {
             }

@@ -36,11 +36,13 @@ public final class ClientState {
     public static volatile float currentFrameMs = 8.0f;
 
     private static final float[] FRAME_WINDOW = new float[120];
+    private static final float[] FRAME_SORT_BUF = new float[120];
     private static int frameWindowIdx;
     private static int frameWindowCount;
     private static long lastFrameNs;
     private static long lastGraphPushMs;
     private static long lastStatsCalcMs;
+    private static volatile long lastFightMs;
 
     public static final long SESSION_START_MS = System.currentTimeMillis();
     public static int combo;
@@ -105,18 +107,17 @@ public final class ClientState {
         if (nowMs - lastStatsCalcMs >= 250L && frameWindowCount >= 8) {
             lastStatsCalcMs = nowMs;
             int n = frameWindowCount;
-            float[] copy = new float[n];
             float sum = 0f;
             for (int i = 0; i < n; i++) {
                 float v = FRAME_WINDOW[i];
-                copy[i] = v;
+                FRAME_SORT_BUF[i] = v;
                 sum += v;
             }
-            Arrays.sort(copy);
+            Arrays.sort(FRAME_SORT_BUF, 0, n);
             avgFrameMs = sum / n;
             // 99th percentile frametime => 1% low FPS
             int idx99 = Math.max(0, Math.min(n - 1, (int) Math.floor(n * 0.99)));
-            float p99Ms = Math.max(0.5f, copy[idx99]);
+            float p99Ms = Math.max(0.5f, FRAME_SORT_BUF[idx99]);
             onePercentLowFps = Math.max(1, Math.round(1000.0f / p99Ms));
         }
 
@@ -163,6 +164,11 @@ public final class ClientState {
         return System.currentTimeMillis() < combatUntilMs;
     }
 
+    public static boolean isRecentlyFighting() {
+        long now = System.currentTimeMillis();
+        return now < combatUntilMs || (now - lastFightMs) < 6000L;
+    }
+
     public static float combatSecondsLeft() {
         long rem = combatUntilMs - System.currentTimeMillis();
         return rem > 0L ? rem / 1000.0f : 0.0f;
@@ -171,6 +177,7 @@ public final class ClientState {
     public static void onAttack(Entity target, PlayerEntity player) {
         if (target == null || player == null) return;
         long now = System.currentTimeMillis();
+        lastFightMs = now;
 
         var box = target.getBoundingBox();
         var eye = player.getEyePos();

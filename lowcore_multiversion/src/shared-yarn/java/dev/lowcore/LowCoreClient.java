@@ -63,7 +63,7 @@ public final class LowCoreClient implements ClientModInitializer {
                     GuiUtil.warmFontsStep(2);
                 }
             }
-            if (++presenceTickCounter >= 40) {
+            if (++presenceTickCounter >= 100) {
                 presenceTickCounter = 0;
                 syncPresence(client);
             }
@@ -98,27 +98,17 @@ public final class LowCoreClient implements ClientModInitializer {
             String customTag = tagMod != null ? tagMod.text("tag") : "LOWCORE";
             ServerInfo srv = client.getCurrentServerEntry();
             String serverKey = (srv != null && srv.address != null && !srv.address.isBlank()) ? srv.address : "singleplayer";
-            List<UUID> uuids = new ArrayList<>();
-            List<String> names = new ArrayList<>();
-            if (client.getNetworkHandler() != null) {
-                for (PlayerListEntry entry : client.getNetworkHandler().getPlayerList()) {
-                    if (entry == null) continue;
-                    Object prof = entry.getProfile();
-                    UUID u = LowCorePresence.profileUuid(prof);
-                    String n = LowCorePresence.profileName(prof);
-                    if (u != null) uuids.add(u);
-                    if (n != null && !n.isEmpty()) names.add(n);
-                }
-            }
-            LowCorePresence.updateClientState(
+            int onlineCount = client.getNetworkHandler() != null
+                    ? client.getNetworkHandler().getPlayerList().size()
+                    : 1;
+            LowCorePresence.updateClientStateFast(
                     client.player.getUuid(),
                     client.player.getName().getString(),
                     serverKey,
                     style,
                     color,
                     customTag,
-                    uuids,
-                    names
+                    onlineCount
             );
         } catch (Throwable ignored) {
         }

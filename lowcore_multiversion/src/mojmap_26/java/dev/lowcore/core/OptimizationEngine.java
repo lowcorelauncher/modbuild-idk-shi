@@ -95,6 +95,8 @@ public final class OptimizationEngine {
     private static long cItemsWindowMs;
     private static int cParticlesThisTick;
     private static int cLastLightmapSignature;
+    private static int cRaycastsThisTick;
+    private static final int MAX_RAYCASTS_PER_TICK = 4;
 
     public static volatile float dynamicScaleFactor = 1.0f;
     private static Double savedFovEffectScale;
@@ -201,15 +203,15 @@ public final class OptimizationEngine {
     public static int getMenuFpsLimit() { return cMenuFps; }
 
     private static boolean isPointBlockedByWall(ClientLevel level, double tx, double ty, double tz, double dist) {
-        if (level == null || dist < 4.5) return false;
+        if (level == null || dist < 6.0) return false;
         double startX = cCamX;
         double startY = cCamY;
         double startZ = cCamZ;
         double invDist = 1.0 / dist;
-        double stepX = (tx - startX) * invDist * 0.85;
-        double stepY = (ty - startY) * invDist * 0.85;
-        double stepZ = (tz - startZ) * invDist * 0.85;
-        int steps = Math.min(44, (int) ((dist - 1.5) / 0.85));
+        double stepX = (tx - startX) * invDist * 1.45;
+        double stepY = (ty - startY) * invDist * 1.45;
+        double stepZ = (tz - startZ) * invDist * 1.45;
+        int steps = Math.min(18, (int) ((dist - 2.0) / 1.45));
         double rx = startX + stepX;
         double ry = startY + stepY;
         double rz = startZ + stepZ;
@@ -236,7 +238,7 @@ public final class OptimizationEngine {
     }
 
     private static boolean isOccludedCached(int key, double tx, double ty1, double ty2, double tz, double distSq) {
-        if (!cWallOcclusion || !cHasPlayer || distSq < 36.0) return false;
+        if (!cWallOcclusion || !cHasPlayer || distSq < 49.0 || ClientState.isRecentlyFighting()) return false;
         ClientLevel level = cLevel;
         if (level == null) return false;
 
@@ -246,11 +248,17 @@ public final class OptimizationEngine {
             return OCC_RESULT[slot] == 2;
         }
 
+        // Strict per-tick raycast budget prevents single-frame stutter spikes
+        if (cRaycastsThisTick >= MAX_RAYCASTS_PER_TICK) {
+            return false;
+        }
+        cRaycastsThisTick++;
+
         double dist = Math.sqrt(distSq);
         boolean occluded = isPointBlockedByWall(level, tx, ty1, tz, dist)
                 && (ty2 == ty1 || isPointBlockedByWall(level, tx, ty2, tz, dist));
         OCC_KEYS[slot] = key;
-        OCC_EXPIRE[slot] = now + 110L;
+        OCC_EXPIRE[slot] = now + 180L + (slot & 127);
         OCC_RESULT[slot] = occluded ? (byte) 2 : (byte) 1;
         return occluded;
     }
@@ -417,6 +425,7 @@ public final class OptimizationEngine {
         }
         cAnimTickCounter++;
         cParticlesThisTick = 0;
+        cRaycastsThisTick = 0;
         ClientState.entitiesCulledThisFrame = 0;
         ClientState.blockEntitiesCulledThisFrame = 0;
         cLevel = client.level;
@@ -449,7 +458,7 @@ public final class OptimizationEngine {
             double cdx = cCamX - lastOccCamX;
             double cdy = cCamY - lastOccCamY;
             double cdz = cCamZ - lastOccCamZ;
-            if ((cdx * cdx + cdy * cdy + cdz * cdz) > 0.36) {
+            if ((cdx * cdx + cdy * cdy + cdz * cdz) > 256.0) {
                 lastOccCamX = cCamX;
                 lastOccCamY = cCamY;
                 lastOccCamZ = cCamZ;
@@ -586,19 +595,19 @@ public final class OptimizationEngine {
             savedFovEffectScale = null;
         }
 
+        // Non-blocking Smart Cache Trimmer (NEVER calls System.gc() on the game thread!)
         Module memOpt = ModuleManager.get("memory_optimizer");
-        if (memOpt != null && memOpt.enabled) {
+        if (memOpt != null && memOpt.enabled && !ClientState.isRecentlyFighting()) {
             long now = System.currentTimeMillis();
-            long cooldownMs = Math.max(10_000L, (long) memOpt.number("cooldownSec") * 1000L);
+            long cooldownMs = Math.max(20_000L, (long) memOpt.number("cooldownSec") * 1000L);
             if (now - lastGcAt >= cooldownMs) {
                 Runtime rt = Runtime.getRuntime();
                 long max = rt.maxMemory();
                 long used = rt.totalMemory() - rt.freeMemory();
                 double pct = max > 0 ? (used * 100.0) / max : 0.0;
-                double threshold = ClientState.isInCombat() ? Math.max(92.0, memOpt.number("threshold")) : memOpt.number("threshold");
-                if (pct >= threshold) {
+                if (pct >= memOpt.number("threshold")) {
                     lastGcAt = now;
-                    System.gc();
+                    Arrays.fill(OCC_EXPIRE, 0L);
                 }
             }
         }
@@ -640,17 +649,12 @@ public final class OptimizationEngine {
         if (chunkOpt != null) {
             chunkOpt.setEnabled(true);
             chunkOpt.setting("behindCamCull").setValue(true);
-            chunkOpt.setting("wallOcclusion").setValue(true);
+            chunkOpt.setting("wallOcclusion").setValue(false);
             chunkOpt.setting("lightmapCache").setValue(true);
             chunkOpt.setting("halfRateTextures").setValue(true);
             chunkOpt.setting("hideWeather").setValue(true);
             chunkOpt.setting("noShadows").setValue(true);
             chunkOpt.setting("lowBiomeBlend").setValue(true);
-        }
-        Module memOpt = ModuleManager.get("memory_optimizer");
-        if (memOpt != null) {
-            memOpt.setEnabled(true);
-            memOpt.setting("threshold").setValue(82.0);
         }
         Module multiCore = ModuleManager.get("multi_core");
         if (multiCore != null) {

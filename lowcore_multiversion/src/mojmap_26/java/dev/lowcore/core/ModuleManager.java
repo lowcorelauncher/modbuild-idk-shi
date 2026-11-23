@@ -17,6 +17,7 @@ public final class ModuleManager {
     private static final List<Module> MODULES = new ArrayList<>();
     private static final Map<String, Module> BY_ID = new HashMap<>();
     private static final Set<Integer> PRESSED = new HashSet<>();
+    private static final Set<Integer> NEXT_PRESSED = new HashSet<>();
     private static boolean initialized;
     private static boolean initialSynced;
     public static volatile boolean renderingHudEditor;
@@ -75,12 +76,12 @@ public final class ModuleManager {
         ClientState.tick(client);
         OptimizationEngine.tick(client);
 
-        Set<Integer> nextPressed = new HashSet<>();
+        NEXT_PRESSED.clear();
         boolean inGame = VersionScreenBridge.get(client) == null;
 
         for (Module m : MODULES) {
             if (m.key >= 0 && GuiUtil.isKeyDown(m.key)) {
-                nextPressed.add(m.key);
+                NEXT_PRESSED.add(m.key);
                 if (m.momentary) {
                     if (inGame && !m.enabled) m.setEnabled(true);
                 } else if (!PRESSED.contains(m.key) && inGame) {
@@ -110,7 +111,7 @@ public final class ModuleManager {
             long now = System.currentTimeMillis();
             for (ConfigManager.Macro macro : ConfigManager.macros) {
                 if (macro.key >= 0 && GuiUtil.isKeyDown(macro.key)) {
-                    nextPressed.add(macro.key);
+                    NEXT_PRESSED.add(macro.key);
                     if (!PRESSED.contains(macro.key) && macro.text != null && !macro.text.isBlank()) {
                         long cooldown = Math.max(80L, macro.delayMs);
                         if (now - macro.lastSent >= cooldown) {
@@ -123,7 +124,7 @@ public final class ModuleManager {
         }
 
         PRESSED.clear();
-        PRESSED.addAll(nextPressed);
+        PRESSED.addAll(NEXT_PRESSED);
     }
 
     public static void sendMacro(Minecraft client, String text) {

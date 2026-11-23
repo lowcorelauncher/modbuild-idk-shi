@@ -109,6 +109,8 @@ public final class OptimizationEngine {
     private static long cItemsWindowMs;
     private static int cParticlesThisTick;
     private static int cLastLightmapSignature;
+    private static int cRaycastsThisTick;
+    private static final int MAX_RAYCASTS_PER_TICK = 4;
 
     // Dynamic Adaptive Frame Pacer state
     public static volatile float dynamicScaleFactor = 1.0f;
@@ -226,15 +228,15 @@ public final class OptimizationEngine {
      * leaves, slabs, stairs, water, and fences NEVER falsely occlude.
      */
     private static boolean isPointBlockedByWall(ClientWorld world, double tx, double ty, double tz, double dist) {
-        if (world == null || dist < 4.5) return false;
+        if (world == null || dist < 6.0) return false;
         double startX = cCamX;
         double startY = cCamY;
         double startZ = cCamZ;
         double invDist = 1.0 / dist;
-        double stepX = (tx - startX) * invDist * 0.85;
-        double stepY = (ty - startY) * invDist * 0.85;
-        double stepZ = (tz - startZ) * invDist * 0.85;
-        int steps = Math.min(44, (int) ((dist - 1.5) / 0.85));
+        double stepX = (tx - startX) * invDist * 1.45;
+        double stepY = (ty - startY) * invDist * 1.45;
+        double stepZ = (tz - startZ) * invDist * 1.45;
+        int steps = Math.min(18, (int) ((dist - 2.0) / 1.45));
         double rx = startX + stepX;
         double ry = startY + stepY;
         double rz = startZ + stepZ;
@@ -261,7 +263,7 @@ public final class OptimizationEngine {
     }
 
     private static boolean isOccludedCached(int key, double tx, double ty1, double ty2, double tz, double distSq) {
-        if (!cWallOcclusion || !cHasPlayer || distSq < 36.0) return false; // Never wall-cull within 6 blocks
+        if (!cWallOcclusion || !cHasPlayer || distSq < 49.0 || ClientState.isRecentlyFighting()) return false;
         ClientWorld world = cWorld;
         if (world == null) return false;
 
@@ -271,11 +273,17 @@ public final class OptimizationEngine {
             return OCC_RESULT[slot] == 2;
         }
 
+        // Strict per-tick raycast budget prevents single-frame stutter spikes
+        if (cRaycastsThisTick >= MAX_RAYCASTS_PER_TICK) {
+            return false;
+        }
+        cRaycastsThisTick++;
+
         double dist = Math.sqrt(distSq);
         boolean occluded = isPointBlockedByWall(world, tx, ty1, tz, dist)
                 && (ty2 == ty1 || isPointBlockedByWall(world, tx, ty2, tz, dist));
         OCC_KEYS[slot] = key;
-        OCC_EXPIRE[slot] = now + 110L;
+        OCC_EXPIRE[slot] = now + 180L + (slot & 127);
         OCC_RESULT[slot] = occluded ? (byte) 2 : (byte) 1;
         return occluded;
     }
@@ -442,6 +450,7 @@ public final class OptimizationEngine {
         }
         cAnimTickCounter++;
         cParticlesThisTick = 0;
+        cRaycastsThisTick = 0;
         ClientState.entitiesCulledThisFrame = 0;
         ClientState.blockEntitiesCulledThisFrame = 0;
         cWorld = client.world;
@@ -462,7 +471,7 @@ public final class OptimizationEngine {
         }
         float scale = dynamicScaleFactor;
 
-        // Refresh camera vectors & invalidate wall-occlusion cache if camera moved > 0.6 blocks
+        // Refresh camera vectors; only wipe occlusion cache on large teleports (>16 blocks)
         if (client.player != null) {
             cHasPlayer = true;
             cCamX = client.player.getX();
@@ -476,7 +485,7 @@ public final class OptimizationEngine {
             double cdx = cCamX - lastOccCamX;
             double cdy = cCamY - lastOccCamY;
             double cdz = cCamZ - lastOccCamZ;
-            if ((cdx * cdx + cdy * cdy + cdz * cdz) > 0.36) {
+            if ((cdx * cdx + cdy * cdy + cdz * cdz) > 256.0) {
                 lastOccCamX = cCamX;
                 lastOccCamY = cCamY;
                 lastOccCamZ = cCamZ;
@@ -620,20 +629,19 @@ public final class OptimizationEngine {
             savedFovEffectScale = null;
         }
 
-        // Combat-safe Smart Memory Optimizer
+        // Non-blocking Smart Cache Trimmer (NEVER calls System.gc() on the game thread!)
         Module memOpt = ModuleManager.get("memory_optimizer");
-        if (memOpt != null && memOpt.enabled) {
+        if (memOpt != null && memOpt.enabled && !ClientState.isRecentlyFighting()) {
             long now = System.currentTimeMillis();
-            long cooldownMs = Math.max(10_000L, (long) memOpt.number("cooldownSec") * 1000L);
+            long cooldownMs = Math.max(20_000L, (long) memOpt.number("cooldownSec") * 1000L);
             if (now - lastGcAt >= cooldownMs) {
                 Runtime rt = Runtime.getRuntime();
                 long max = rt.maxMemory();
                 long used = rt.totalMemory() - rt.freeMemory();
                 double pct = max > 0 ? (used * 100.0) / max : 0.0;
-                double threshold = ClientState.isInCombat() ? Math.max(92.0, memOpt.number("threshold")) : memOpt.number("threshold");
-                if (pct >= threshold) {
+                if (pct >= memOpt.number("threshold")) {
                     lastGcAt = now;
-                    System.gc();
+                    Arrays.fill(OCC_EXPIRE, 0L);
                 }
             }
         }
@@ -675,17 +683,12 @@ public final class OptimizationEngine {
         if (chunkOpt != null) {
             chunkOpt.setEnabled(true);
             chunkOpt.setting("behindCamCull").setValue(true);
-            chunkOpt.setting("wallOcclusion").setValue(true);
+            chunkOpt.setting("wallOcclusion").setValue(false);
             chunkOpt.setting("lightmapCache").setValue(true);
             chunkOpt.setting("halfRateTextures").setValue(true);
             chunkOpt.setting("hideWeather").setValue(true);
             chunkOpt.setting("noShadows").setValue(true);
             chunkOpt.setting("lowBiomeBlend").setValue(true);
-        }
-        Module memOpt = ModuleManager.get("memory_optimizer");
-        if (memOpt != null) {
-            memOpt.setEnabled(true);
-            memOpt.setting("threshold").setValue(82.0);
         }
         Module multiCore = ModuleManager.get("multi_core");
         if (multiCore != null) {

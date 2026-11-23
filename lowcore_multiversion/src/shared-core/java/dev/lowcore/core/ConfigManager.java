@@ -266,6 +266,14 @@ public final class ConfigManager {
         }
     }
 
+    private static final java.util.concurrent.ExecutorService IO_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "LowCore-ConfigIO");
+                t.setDaemon(true);
+                t.setPriority(Thread.MIN_PRIORITY + 1);
+                return t;
+            });
+
     public static void save() {
         if (loading) return;
         dirty = true;
@@ -274,19 +282,24 @@ public final class ConfigManager {
 
     public static void flush() {
         if (!dirty) return;
-        if (System.currentTimeMillis() - lastDirtyAt < 250) return;
-        writeNow();
+        if (System.currentTimeMillis() - lastDirtyAt < 400) return;
+        dirty = false;
+        String json = buildConfigJson();
+        if (json != null) {
+            IO_EXECUTOR.execute(() -> writeJsonToDisk(json));
+        }
     }
 
     public static void flushImmediate() {
-        dirty = true;
-        writeNow();
+        dirty = false;
+        String json = buildConfigJson();
+        if (json != null) {
+            writeJsonToDisk(json);
+        }
     }
 
-    private static void writeNow() {
-        dirty = false;
+    private static String buildConfigJson() {
         try {
-            Files.createDirectories(CONFIG_DIR);
             JsonObject root = new JsonObject();
             root.addProperty("theme", themeId);
             root.addProperty("chroma", chroma);
@@ -355,8 +368,17 @@ public final class ConfigManager {
             }
             root.add("waypoints", wpArr);
 
+            return GSON.toJson(root);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static synchronized void writeJsonToDisk(String json) {
+        try {
+            Files.createDirectories(CONFIG_DIR);
             Path tmp = CONFIG_DIR.resolve("config.json.tmp");
-            Files.writeString(tmp, GSON.toJson(root), StandardCharsets.UTF_8);
+            Files.writeString(tmp, json, StandardCharsets.UTF_8);
             Files.move(tmp, CONFIG_FILE, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException ignored) {
             try {

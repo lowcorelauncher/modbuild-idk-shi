@@ -185,7 +185,7 @@ public final class Module {
         } else {
             if (disableAction != null) disableAction.run();
         }
-        if (!ConfigManager.isLoading()) ConfigManager.save();
+        if (!ConfigManager.isLoading() && !momentary) ConfigManager.save();
     }
 
     public void toggle() {
