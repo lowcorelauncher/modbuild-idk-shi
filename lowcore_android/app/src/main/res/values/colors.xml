@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lowcore_bg">#121316</color>
+    <color name="lowcore_card">#1A1B20</color>
+    <color name="lowcore_accent">#E85A52</color>
+</resources>

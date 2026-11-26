@@ -1,0 +1,3 @@
+-keep class dev.lowcore.android.core.Models** { *; }
+-keep class dev.lowcore.android.core.AndroidRuntimeEngine { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod

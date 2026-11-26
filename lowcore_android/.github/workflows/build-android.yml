@@ -1,0 +1,149 @@
+name: Build LowCore Client (Android APK)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-mod-jars:
+    name: Build Mod (.jar) MC ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ./lowcore_multiversion
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ["1.21.1", "1.21.4", "1.21.5", "1.21.8", "1.21.11", "26.1.2", "26.2", "26.3"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Skip if lowcore_multiversion is not in this repo
+        id: check
+        working-directory: .
+        run: |
+          if [ -d "lowcore_multiversion" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up JDK 25
+        if: steps.check.outputs.exists == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle 9.8.2
+        if: steps.check.outputs.exists == 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.8.2'
+
+      - name: Build LowCore for MC ${{ matrix.target }}
+        if: steps.check.outputs.exists == 'true'
+        run: gradle build --no-daemon -PmcTarget=${{ matrix.target }}
+
+      - name: Collect runnable jar
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          mkdir -p dist-jars
+          for jar in build/libs/*.jar; do
+            case "$jar" in
+              *-sources.jar|*-dev.jar) ;;
+              *) cp "$jar" dist-jars/ ;;
+            esac
+          done
+
+      - name: Upload built mod jar
+        if: steps.check.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-bundled-mod-${{ matrix.target }}
+          path: lowcore_multiversion/dist-jars/*.jar
+
+  build-android-apk:
+    name: Build LowCoreClient-Android.apk
+    needs: build-mod-jars
+    if: always()
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download newly built LowCore mod jars (if built)
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: android-bundled-mod-*
+          path: ci_built_jars
+          merge-multiple: true
+
+      - name: Bundle lowcore.jar builds into Android APK assets
+        run: |
+          if [ -f "lowcore_android/settings.gradle.kts" ]; then
+            ANDROID_DIR="lowcore_android"
+          else
+            ANDROID_DIR="."
+          fi
+          echo "ANDROID_DIR=$ANDROID_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_DIR/app/src/main/assets/bundled"
+
+          if [ -d "ci_built_jars" ] && ls ci_built_jars/*.jar >/dev/null 2>&1; then
+            cp -f ci_built_jars/*.jar "$ANDROID_DIR/app/src/main/assets/bundled/"
+          elif [ -d "launcher/bundled" ] && ls launcher/bundled/*.jar >/dev/null 2>&1; then
+            cp -f launcher/bundled/*.jar "$ANDROID_DIR/app/src/main/assets/bundled/"
+          elif [ -d "lowcorelauncher_LINUX/bundled" ] && ls lowcorelauncher_LINUX/bundled/*.jar >/dev/null 2>&1; then
+            cp -f lowcorelauncher_LINUX/bundled/*.jar "$ANDROID_DIR/app/src/main/assets/bundled/"
+          fi
+          ls -la "$ANDROID_DIR/app/src/main/assets/bundled/"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK, NDK & CMake
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0 ndk;26.3.11579264 cmake;3.22.1"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build LowCoreClient-Android.apk
+        working-directory: ${{ env.ANDROID_DIR }}
+        run: |
+          gradle assembleRelease --no-daemon
+          mkdir -p "$GITHUB_WORKSPACE/release_out_android"
+          APK_PATH="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          if [ -z "$APK_PATH" ]; then
+            echo "::error::Release APK not found!"
+            exit 1
+          fi
+          cp "$APK_PATH" "$GITHUB_WORKSPACE/release_out_android/LowCoreClient-Android.apk"
+          ls -lh "$GITHUB_WORKSPACE/release_out_android/LowCoreClient-Android.apk"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LowCoreClient-Android
+          path: release_out_android/LowCoreClient-Android.apk
+
+      - name: Attach LowCoreClient-Android.apk to GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release_out_android/LowCoreClient-Android.apk

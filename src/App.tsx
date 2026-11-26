@@ -6,6 +6,7 @@ import {
   FileCode2,
   FolderArchive,
   Search,
+  Smartphone,
 } from 'lucide-react';
 
 interface FixedFileMeta {
@@ -558,7 +559,7 @@ function formatBytes(bytes: number): string {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'mod' | 'files' | 'fixes' | 'install'>('mod');
+  const [activeTab, setActiveTab] = useState<'android' | 'mod' | 'files' | 'fixes' | 'install'>('android');
   const [selectedId, setSelectedId] = useState<string>(FIXED_FILES[0].id);
   const [fileContents, setFileContents] = useState<Record<string, string>>({});
   const [loadingId, setLoadingId] = useState<string | null>(null);
@@ -647,6 +648,17 @@ export default function App() {
           <nav className="flex items-center gap-6 text-sm font-medium">
             <button
               type="button"
+              onClick={() => setActiveTab('android')}
+              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer pb-0.5 border-b-2 ${
+                activeTab === 'android'
+                  ? 'text-white border-[#FF8822]'
+                  : 'text-[#9BA1AE] border-transparent hover:text-white'
+              }`}
+            >
+              Android APK
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('mod')}
               className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer pb-0.5 border-b-2 ${
                 activeTab === 'mod'
@@ -724,12 +736,76 @@ export default function App() {
               <FolderArchive className="w-4 h-4 text-[#9BA1AE]" />
               <span>Linux Kit (.zip)</span>
             </a>
+            <a
+              href="/downloads/lowcore-android-kit.zip"
+              download="lowcore-android-kit.zip"
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-[#FF8822]/60 bg-[#1E2026] hover:border-[#FF8822] text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Smartphone className="w-4 h-4 text-[#FF8822]" />
+              <span>Android APK Kit (.zip)</span>
+            </a>
           </div>
         </div>
       </header>
 
       {/* Main Content */}
       <main className="flex-1 max-w-[1360px] w-full mx-auto px-6 py-6">
+        {activeTab === 'android' && (
+          <div className="space-y-5">
+            <div className="border border-[#26282E] bg-[#16171A] rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h1 className="text-lg font-bold text-white">
+                  LowCore Client for Android (v1.3.2 — Native Kotlin + Compose + NDK APK)
+                </h1>
+                <p className="mt-1 text-sm text-[#9BA1AE] max-w-2xl">
+                  Full desktop LowCore launcher parity engineered for Android 8.0+ (ARM64 / ARMv7 / x86_64): isolated Fabric instances (1.21.1–26.3), Microsoft &amp; Offline login, Modrinth browser, Automatic Full Optimization, all 16 Free + Pro themes, Pro code activation, authentic LauncherGuard HMAC handshake, in-app APK updater, and customizable on-screen touch controls.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <a
+                  href="/downloads/lowcore-android-kit.zip"
+                  download="lowcore-android-kit.zip"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#FF8822] hover:bg-[#FF9940] text-[#111214] text-sm font-bold whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Download Android APK Kit (.zip)</span>
+                </a>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="border border-[#26282E] bg-[#16171A] rounded-xl p-5 space-y-2.5">
+                <h2 className="text-sm font-bold text-white">Full Desktop Feature Parity</h2>
+                <ul className="space-y-1.5 text-xs text-[#C7CCD6] list-disc list-inside">
+                  <li><strong className="text-white">Accounts &amp; Security:</strong> Microsoft Device-Code OAuth (XBL → XSTS → MC Profile) + Offline login, plus exact desktop HMAC-SHA256 <code className="text-[#FF8822]">LauncherGuard</code> handshake so official <code className="text-[#FF8822]">lowcore.jar</code> unlocks Free &amp; Pro perks cleanly.</li>
+                  <li><strong className="text-white">Optimization &amp; Modding:</strong> Automatic Full Optimization (mobile-GPU safe 31-mod stack), Modrinth Browser with recursive SHA-1 dependency downloads, isolated instances, and 1-Click Pro Modpack Kits.</li>
+                  <li><strong className="text-white">Themes, Pro &amp; Updates:</strong> All 16 Free + Pro themes, all 50 SHA-256 Pro license hashes, Hardware Auto-Tuner, live Minecraft Server Pinger, and in-app GitHub Releases <code className="text-[#FF8822]">.apk</code> updater.</li>
+                </ul>
+              </div>
+
+              <div className="border border-[#26282E] bg-[#16171A] rounded-xl p-5 space-y-2.5">
+                <h2 className="text-sm font-bold text-white">Native Game Surface &amp; Touch HUD</h2>
+                <ul className="space-y-1.5 text-xs text-[#C7CCD6] list-disc list-inside">
+                  <li><strong className="text-white">Isolated :game Process &amp; JNI Bridge:</strong> Native C/NDK bridge (<code className="text-[#FF8822]">liblowcore_jni.so</code>) loads <code className="text-[#FF8822]">libjvm.so</code>, binds <code className="text-[#FF8822]">ANativeWindow</code>, and streams live stdout/stderr directly into the Console.</li>
+                  <li><strong className="text-white">Renderer &amp; Resolution Scaling:</strong> Switch between <code className="text-[#FF8822]">MobileGLues</code>, <code className="text-[#FF8822]">GL4ES</code>, and <code className="text-[#FF8822]">Zink</code> plus 50–100% render resolution scale and G1GC/ZGC flags.</li>
+                  <li><strong className="text-white">Dedicated LowCore Touch Keys:</strong> Customizable opacity overlay with WASD, Jump, Sneak, Sprint, Attack/Use, Hotbar 1–9, F5, Chat, <strong className="text-white">RShift (LowCore Mod Menu)</strong>, and <strong className="text-white">RCtrl (HUD Editor)</strong>.</li>
+                </ul>
+              </div>
+
+              <div className="border border-[#26282E] bg-[#16171A] rounded-xl p-5 space-y-2.5">
+                <h2 className="text-sm font-bold text-white">Build APK (1-Click) &amp; First-Run Setup</h2>
+                <ol className="space-y-1.5 text-xs text-[#C7CCD6] list-decimal list-inside">
+                  <li>
+                    <strong className="text-white">Compile <code className="text-[#FF8822]">LowCoreClient-Android.apk</code>:</strong> Extract <code className="text-[#FF8822]">lowcore-android-kit.zip</code> into your GitHub repo (or push <code className="text-[#FF8822]">lowcore_android/</code> + <code className="text-[#FF8822]">.github/workflows/build-android.yml</code>), open <strong className="text-white">Actions</strong>, and run <strong className="text-white">Build LowCore Android APK</strong>. It automatically compiles all 8 bundled <code className="text-[#FF8822]">lowcore-mc*.jar</code> mods and builds the APK (and attaches it to <code className="text-[#FF8822]">v*</code> GitHub Releases).
+                  </li>
+                  <li>
+                    <strong className="text-white">Install Android JRE 21 (1-time):</strong> On your phone, open <strong className="text-white">Settings → Java Runtime Manager</strong> and import an ARM64 OpenJDK 21 <code className="text-[#FF8822]">.tar.xz</code> runtime (such as <code className="text-[#FF8822]">jre21-arm64.tar.xz</code> from <code className="text-[#FF8822]">PojavLauncherTeam/android-openjdk-build-multiarch</code>), then tap <strong className="text-white">LAUNCH</strong>.
+                  </li>
+                </ol>
+              </div>
+            </div>
+          </div>
+        )}
         {activeTab === 'mod' && (
           <div className="space-y-5">
             <div className="border border-[#26282E] bg-[#16171A] rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="updates" path="updates/" />
+    <files-path name="lowcore_files" path="lowcore/" />
+    <external-files-path name="lowcore_ext" path="." />
+</paths>
