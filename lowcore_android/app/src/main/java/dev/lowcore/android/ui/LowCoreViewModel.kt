@@ -508,13 +508,14 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
         if (_state.value.busy) return
         val cfg = _state.value.config
         val inst = _state.value.instances.firstOrNull { it.id == cfg.activeInstanceId } ?: return
-        val account = cfg.accounts.firstOrNull { it.id == cfg.activeAccountId }
-        if (account == null || account.name.isBlank()) {
-            _state.update {
-                it.copy(bannerMessage = "Please sign in with a Microsoft or Offline account before playing.")
+        val signedInAccount: Account = cfg.accounts.firstOrNull { it.id == cfg.activeAccountId }
+            ?.takeIf { it.name.isNotBlank() }
+            ?: run {
+                _state.update {
+                    it.copy(bannerMessage = "Please sign in with a Microsoft or Offline account before playing.")
+                }
+                return
             }
-            return
-        }
         val isPro = _state.value.isPro
 
         app.runBackgroundTask(
@@ -526,10 +527,10 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
             }
         ) { updateProgress ->
             // 1. Refresh Microsoft token if needed
-            var activeAccount = account
-            if (account.type == "ms" && account.refreshToken.isNotBlank()) {
+            var activeAccount: Account = signedInAccount
+            if (signedInAccount.type == "ms" && signedInAccount.refreshToken.isNotBlank()) {
                 updateProgress("Refreshing Microsoft session...", 5)
-                runCatching { AuthService.refreshMicrosoftToken(account.refreshToken) }
+                runCatching { AuthService.refreshMicrosoftToken(signedInAccount.refreshToken) }
                     .onSuccess { refreshed ->
                         activeAccount = refreshed
                         store.update { c ->
