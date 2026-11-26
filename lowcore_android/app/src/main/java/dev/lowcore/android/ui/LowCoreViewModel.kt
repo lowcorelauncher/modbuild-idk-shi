@@ -22,10 +22,13 @@ data class UiState(
     val config: AppConfig = AppConfig(),
     val instances: List<InstanceInfo> = emptyList(),
     val installedMods: List<InstalledMod> = emptyList(),
+    val mcVersions: List<McVersionEntry> = emptyList(),
+    val mcVersionsLoading: Boolean = false,
     val runtimes: List<RuntimeInfo> = emptyList(),
     val hardware: HardwareRecommendation? = null,
     val isPro: Boolean = false,
     val busy: Boolean = false,
+    val busyTitle: String = "",
     val busyMessage: String = "",
     val busyProgress: Int = 0,
     val consoleLogs: List<String> = listOf("[LowCore Android v${Version.APP_VERSION}] Ready."),
@@ -50,19 +53,39 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            app.taskState.collect { task ->
+                _state.update {
+                    it.copy(
+                        busy = task.active,
+                        busyTitle = task.title,
+                        busyMessage = task.message,
+                        busyProgress = task.progress
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            app.logs.collect { lines ->
+                _state.update { it.copy(consoleLogs = lines) }
+            }
+        }
         refreshAll()
+        loadAllMinecraftVersions()
         checkUpdatesQuietly()
     }
 
     fun log(line: String) {
-        _state.update { cur ->
-            val next = (cur.consoleLogs + line).takeLast(400)
-            cur.copy(consoleLogs = next)
-        }
+        app.appendLog(line)
     }
 
     fun clearBanner() {
         _state.update { it.copy(bannerMessage = "") }
+    }
+
+    fun cancelActiveTask() {
+        app.cancelBackgroundTask()
+        _state.update { it.copy(bannerMessage = "Background task cancelled.") }
     }
 
     fun dismissChangelog() {
@@ -83,10 +106,10 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
         if (cfg.activeInstanceId.isBlank() || instances.none { it.id == cfg.activeInstanceId }) {
             cfg = store.update { it.copy(activeInstanceId = defaultInst.id) }
         }
-        if (cfg.accounts.isEmpty()) {
-            val offline = AuthService.createOfflineAccount("Player")
-            cfg = store.update { it.copy(accounts = listOf(offline), activeAccountId = offline.id) }
-        } else if (cfg.activeAccountId.isBlank()) {
+        // Never auto-create a fake account: require user to sign in (Microsoft or Offline) before playing.
+        if (cfg.activeAccountId.isNotBlank() && cfg.accounts.none { it.id == cfg.activeAccountId }) {
+            cfg = store.update { it.copy(activeAccountId = cfg.accounts.firstOrNull()?.id.orEmpty()) }
+        } else if (cfg.activeAccountId.isBlank() && cfg.accounts.isNotEmpty()) {
             cfg = store.update { it.copy(activeAccountId = cfg.accounts.first().id) }
         }
         if (cfg.autoRam) {
@@ -115,15 +138,32 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun loadAllMinecraftVersions() {
+        if (_state.value.mcVersionsLoading) return
+        viewModelScope.launch {
+            _state.update { it.copy(mcVersionsLoading = true) }
+            val versions = runCatching {
+                MinecraftDownloader.fetchAllVersions(store.sharedMcDir)
+            }.getOrElse {
+                Version.BUNDLED_MC_VERSIONS.map {
+                    McVersionEntry(id = it, type = "release", hasBundledLowCore = true)
+                }
+            }
+            _state.update { it.copy(mcVersions = versions, mcVersionsLoading = false) }
+        }
+    }
+
     // ---- Accounts ----
     fun addOfflineAccount(username: String) {
-        val acc = AuthService.createOfflineAccount(username)
+        val clean = username.trim()
+        if (clean.isEmpty()) return
+        val acc = AuthService.createOfflineAccount(clean)
         val cfg = store.update { c ->
             val filtered = c.accounts.filterNot { it.name.equals(acc.name, ignoreCase = true) && it.type == "offline" }
             c.copy(accounts = filtered + acc, activeAccountId = acc.id)
         }
         log("[AUTH] Added offline account: ${acc.name} (${acc.id})")
-        _state.update { it.copy(config = cfg, bannerMessage = "Switched to offline account ${acc.name}") }
+        _state.update { it.copy(config = cfg, bannerMessage = "Signed in offline as ${acc.name}") }
     }
 
     fun selectAccount(accountId: String) {
@@ -225,35 +265,51 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun runFullOptimization(instance: InstanceInfo) {
-        if (_state.value.busy) return
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true, busyMessage = "Starting Full Optimization...", busyProgress = 0) }
-            runCatching {
-                FullOptimizer.applyFullOptimization(
-                    store = store,
-                    instanceDir = instanceMgr.getInstanceDir(instance.id),
-                    mcVersion = instance.mcVersion,
-                    loader = instance.loader,
-                    mobileSafe = _state.value.config.mobileSafeAutoOpt,
-                    onProgress = { msg, cur, tot ->
-                        val pct = if (tot > 0) (cur * 100 / tot) else 0
-                        _state.update { it.copy(busyMessage = msg, busyProgress = pct) }
-                    },
-                    onLog = { log(it) }
-                )
-            }.onSuccess { sum ->
-                instanceMgr.saveInstanceMeta(instance.copy(autoOptimized = true))
+        app.runBackgroundTask(
+            title = "Optimizing ${instance.name}",
+            initialMessage = "Starting Full FPS Optimization...",
+            onCompleteBanner = { msg ->
                 refreshAll()
-                _state.update {
-                    it.copy(
-                        busy = false,
-                        bannerMessage = "Full Optimization: +${sum.newlyAdded.size} mods, ${sum.alreadyPresent.size} kept, ${sum.tunedConfigs.size} configs tuned."
-                    )
-                }
-            }.onFailure { err ->
-                log("[OPT] Error: ${err.message}")
-                _state.update { it.copy(busy = false, bannerMessage = "Optimization failed: ${err.message}") }
+                _state.update { it.copy(bannerMessage = msg) }
             }
+        ) { updateProgress ->
+            val sum = FullOptimizer.applyFullOptimization(
+                store = store,
+                instanceDir = instanceMgr.getInstanceDir(instance.id),
+                mcVersion = instance.mcVersion,
+                loader = instance.loader,
+                mobileSafe = _state.value.config.mobileSafeAutoOpt,
+                onProgress = { msg, cur, tot ->
+                    val pct = if (tot > 0) (cur * 100 / tot) else 0
+                    updateProgress(msg, pct)
+                },
+                onLog = { log(it) }
+            )
+            instanceMgr.saveInstanceMeta(instance.copy(autoOptimized = true))
+            "Full Optimization: +${sum.newlyAdded.size} mods, ${sum.alreadyPresent.size} kept, ${sum.tunedConfigs.size} configs tuned."
+        }
+    }
+
+    fun preDownloadInstanceInBackground(instance: InstanceInfo) {
+        app.runBackgroundTask(
+            title = "Downloading MC ${instance.mcVersion}",
+            initialMessage = "Preparing ${instance.name} in background...",
+            onCompleteBanner = { msg ->
+                refreshAll()
+                _state.update { it.copy(bannerMessage = msg) }
+            }
+        ) { updateProgress ->
+            val plan = MinecraftDownloader.prepareAndDownload(
+                sharedMcDir = store.sharedMcDir,
+                mcVersion = instance.mcVersion,
+                loader = instance.loader,
+                onProgress = { msg, cur, tot ->
+                    val pct = if (tot > 0) (cur * 100 / tot) else 0
+                    updateProgress(msg, pct)
+                },
+                onLog = { log(it) }
+            )
+            "Minecraft ${plan.versionId} downloaded and ready to play!"
         }
     }
 
@@ -285,38 +341,32 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
 
     fun installModrinthContent(hit: ModrinthHit) {
         val inst = _state.value.instances.firstOrNull { it.id == _state.value.config.activeInstanceId } ?: return
-        if (_state.value.busy) return
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true, busyMessage = "Installing ${hit.title}...", busyProgress = 30) }
-            val subDir = when (hit.projectType) {
-                "resourcepack" -> "resourcepacks"
-                "shader" -> "shaderpacks"
-                else -> "mods"
-            }
-            val targetDir = File(instanceMgr.getInstanceDir(inst.id), subDir)
-            runCatching {
-                ModrinthService.downloadWithDependencies(
-                    projectId = hit.projectId,
-                    mcVersion = inst.mcVersion,
-                    loader = inst.loader,
-                    targetDir = targetDir,
-                    onProgress = { msg ->
-                        log("[MODRINTH] $msg")
-                        _state.update { it.copy(busyMessage = msg) }
-                    }
-                )
-            }.onSuccess { files ->
+        val subDir = when (hit.projectType) {
+            "resourcepack" -> "resourcepacks"
+            "shader" -> "shaderpacks"
+            else -> "mods"
+        }
+        val targetDir = File(instanceMgr.getInstanceDir(inst.id), subDir)
+        app.runBackgroundTask(
+            title = "Installing ${hit.title}",
+            initialMessage = "Downloading ${hit.title}...",
+            onCompleteBanner = { msg ->
                 refreshAll()
-                _state.update {
-                    it.copy(
-                        busy = false,
-                        bannerMessage = "Installed ${hit.title} (${files.size} file(s)) into $subDir/"
-                    )
-                }
-            }.onFailure { err ->
-                log("[MODRINTH] Failed ${hit.title}: ${err.message}")
-                _state.update { it.copy(busy = false, bannerMessage = "Install failed: ${err.message}") }
+                _state.update { it.copy(bannerMessage = msg) }
             }
+        ) { updateProgress ->
+            updateProgress("Downloading ${hit.title}...", 35)
+            val files = ModrinthService.downloadWithDependencies(
+                projectId = hit.projectId,
+                mcVersion = inst.mcVersion,
+                loader = inst.loader,
+                targetDir = targetDir,
+                onProgress = { msg ->
+                    log("[MODRINTH] $msg")
+                    updateProgress(msg, 75)
+                }
+            )
+            "Installed ${hit.title} (${files.size} file(s)) into $subDir/"
         }
     }
 
@@ -362,29 +412,24 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun installProKit(kitId: String) {
-        if (!_state.value.isPro || _state.value.busy) return
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true, busyMessage = "Installing Pro Kit...", busyProgress = 0) }
-            runCatching {
-                instanceMgr.installProKit(
-                    kitId = kitId,
-                    onProgress = { msg, cur, tot ->
-                        _state.update { it.copy(busyMessage = msg, busyProgress = if (tot > 0) cur * 100 / tot else 0) }
-                    },
-                    onLog = { log(it) }
-                )
-            }.onSuccess { (inst, count) ->
-                store.update { it.copy(activeInstanceId = inst.id) }
+        if (!_state.value.isPro) return
+        app.runBackgroundTask(
+            title = "Installing Pro Kit",
+            initialMessage = "Creating Pro Modpack Kit...",
+            onCompleteBanner = { msg ->
                 refreshAll()
-                _state.update {
-                    it.copy(
-                        busy = false,
-                        bannerMessage = "Installed '${inst.name}' with $count mods!"
-                    )
-                }
-            }.onFailure { err ->
-                _state.update { it.copy(busy = false, bannerMessage = "Pro Kit error: ${err.message}") }
+                _state.update { it.copy(bannerMessage = msg) }
             }
+        ) { updateProgress ->
+            val (inst, count) = instanceMgr.installProKit(
+                kitId = kitId,
+                onProgress = { msg, cur, tot ->
+                    updateProgress(msg, if (tot > 0) cur * 100 / tot else 0)
+                },
+                onLog = { log(it) }
+            )
+            store.update { it.copy(activeInstanceId = inst.id) }
+            "Installed '${inst.name}' with $count mods!"
         }
     }
 
@@ -395,28 +440,22 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun importJavaRuntime(uri: Uri) {
-        if (_state.value.busy) return
-        viewModelScope.launch {
-            val fileName = resolveDisplayName(uri)
-            _state.update { it.copy(busy = true, busyMessage = "Importing $fileName...", busyProgress = 40) }
-            runCatching {
-                AndroidRuntimeEngine.importRuntimeArchive(app, store, uri, fileName) { msg ->
-                    _state.update { it.copy(busyMessage = msg) }
-                }
-            }.onSuccess { rt ->
-                store.update { it.copy(activeRuntimeId = rt.id) }
+        val fileName = resolveDisplayName(uri)
+        app.runBackgroundTask(
+            title = "Importing Java Runtime",
+            initialMessage = "Extracting $fileName...",
+            onCompleteBanner = { msg ->
                 refreshAll()
-                log("[RUNTIME] Imported Android OpenJDK ${rt.majorVersion}: ${rt.libJvmPath}")
-                _state.update {
-                    it.copy(
-                        busy = false,
-                        bannerMessage = "Imported ${rt.name} successfully!"
-                    )
-                }
-            }.onFailure { err ->
-                log("[RUNTIME] Import failed: ${err.message}")
-                _state.update { it.copy(busy = false, bannerMessage = "Runtime import failed: ${err.message}") }
+                _state.update { it.copy(bannerMessage = msg) }
             }
+        ) { updateProgress ->
+            updateProgress("Extracting $fileName...", 40)
+            val rt = AndroidRuntimeEngine.importRuntimeArchive(app, store, uri, fileName) { msg ->
+                updateProgress(msg, 75)
+            }
+            store.update { it.copy(activeRuntimeId = rt.id) }
+            log("[RUNTIME] Imported Android OpenJDK ${rt.majorVersion}: ${rt.libJvmPath}")
+            "Imported ${rt.name} successfully!"
         }
     }
 
@@ -450,149 +489,149 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
 
     fun installApkUpdate() {
         val info = _state.value.updateInfo ?: return
-        if (_state.value.busy) return
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true, busyMessage = "Downloading LowCore v${info.latest} APK...", busyProgress = 0) }
-            runCatching {
-                Updater.downloadAndInstallApk(app, info) { pct ->
-                    _state.update { it.copy(busyProgress = pct, busyMessage = "Downloading APK... $pct%") }
-                }
-            }.onSuccess {
-                _state.update { it.copy(busy = false, bannerMessage = "APK downloaded! Confirm install in Android prompt.") }
-            }.onFailure { err ->
-                _state.update { it.copy(busy = false, bannerMessage = "Update failed: ${err.message}") }
+        app.runBackgroundTask(
+            title = "LowCore Update v${info.latest}",
+            initialMessage = "Downloading LowCore v${info.latest} APK...",
+            onCompleteBanner = { msg ->
+                _state.update { it.copy(bannerMessage = msg) }
             }
+        ) { updateProgress ->
+            Updater.downloadAndInstallApk(app, info) { pct ->
+                updateProgress("Downloading APK... $pct%", pct)
+            }
+            "APK downloaded! Confirm install in Android prompt."
         }
     }
 
-    // ---- Launch Minecraft Java on Android ----
+    // ---- Launch Minecraft Java on Android (Background-Safe Download + Launch) ----
     fun launchActiveInstance() {
         if (_state.value.busy) return
         val cfg = _state.value.config
         val inst = _state.value.instances.firstOrNull { it.id == cfg.activeInstanceId } ?: return
-        val account = cfg.accounts.firstOrNull { it.id == cfg.activeAccountId } ?: return
+        val account = cfg.accounts.firstOrNull { it.id == cfg.activeAccountId }
+        if (account == null || account.name.isBlank()) {
+            _state.update {
+                it.copy(bannerMessage = "Please sign in with a Microsoft or Offline account before playing.")
+            }
+            return
+        }
         val isPro = _state.value.isPro
 
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true, busyMessage = "Preparing ${inst.name}...", busyProgress = 5) }
-            try {
-                // 1. Refresh Microsoft token if needed
-                var activeAccount = account
-                if (account.type == "ms" && account.refreshToken.isNotBlank()) {
-                    _state.update { it.copy(busyMessage = "Refreshing Microsoft session...") }
-                    runCatching { AuthService.refreshMicrosoftToken(account.refreshToken) }
-                        .onSuccess { refreshed ->
-                            activeAccount = refreshed
-                            store.update { c ->
-                                c.copy(accounts = c.accounts.map { if (it.id == refreshed.id) refreshed else it })
-                            }
-                        }
-                }
-
-                // 2. Inject bundled LowCore mod & auto-optimize if first launch
-                val instDir = instanceMgr.getInstanceDir(inst.id)
-                instanceMgr.injectBundledLowCoreMod(inst) { log(it) }
-                if (!inst.autoOptimized && inst.loader.equals("Fabric", ignoreCase = true)) {
-                    log("[LAUNCH] Running automatic first-launch Full Optimization for ${inst.name}...")
-                    runCatching {
-                        FullOptimizer.applyFullOptimization(
-                            store = store,
-                            instanceDir = instDir,
-                            mcVersion = inst.mcVersion,
-                            loader = inst.loader,
-                            mobileSafe = cfg.mobileSafeAutoOpt,
-                            onProgress = { msg, cur, tot ->
-                                _state.update { it.copy(busyMessage = msg, busyProgress = if (tot > 0) cur * 30 / tot else 10) }
-                            },
-                            onLog = { log(it) }
-                        )
-                        instanceMgr.saveInstanceMeta(inst.copy(autoOptimized = true))
-                    }
-                }
-
-                // 3. Download/verify Minecraft + Fabric + Libraries + Assets
-                val plan = MinecraftDownloader.prepareAndDownload(
-                    sharedMcDir = store.sharedMcDir,
-                    mcVersion = inst.mcVersion,
-                    loader = inst.loader,
-                    onProgress = { msg, cur, tot ->
-                        val pct = 30 + (if (tot > 0) cur * 65 / tot else 0)
-                        _state.update { it.copy(busyMessage = msg, busyProgress = pct.coerceIn(0, 98)) }
-                    },
-                    onLog = { log(it) }
-                )
-
-                // 4. Verify Android JRE 21 runtime
-                val runtimes = AndroidRuntimeEngine.listInstalledRuntimes(store)
-                val runtime = runtimes.firstOrNull { it.id == cfg.activeRuntimeId && it.valid }
-                    ?: runtimes.firstOrNull { it.valid }
-
-                if (runtime == null) {
-                    log("[RUNTIME] Minecraft ${plan.versionId} files are ready! Import an Android ARM64 JRE 21 (.tar.xz) in Settings -> Java Runtime to boot the JVM.")
-                    _state.update {
-                        it.copy(
-                            busy = false,
-                            bannerMessage = "Game files ready! Import Android JRE 21 (.tar.xz) in Settings -> Java Runtime to start playing."
-                        )
-                    }
-                    return@launch
-                }
-
-                // 5. Build LauncherGuard HMAC handshake + JVM & Game Args
-                val handshake = AndroidRuntimeEngine.buildLaunchHandshake(isPro, activeAccount.name)
-                val jvmArgs = OptimizationEngine.buildJvmArgs(
-                    context = app,
-                    ramMb = cfg.ramMb,
-                    multicoreEnabled = cfg.multicoreEnabled,
-                    cpuCores = cfg.cpuCores,
-                    gcMode = cfg.gcMode,
-                    javaMajor = runtime.majorVersion
-                ).toMutableList()
-                jvmArgs.addAll(handshake.jvmProps)
-                jvmArgs.addAll(plan.extraJvmArgs)
-                jvmArgs.add("-Djava.class.path=${plan.classpath.joinToString(":") { it.absolutePath }}")
-
-                val dm = app.resources.displayMetrics
-                val scale = cfg.resolutionScale.coerceIn(50, 100) / 100f
-                val gameW = maxOf(640, (maxOf(dm.widthPixels, dm.heightPixels) * scale).toInt())
-                val gameH = maxOf(360, (minOf(dm.widthPixels, dm.heightPixels) * scale).toInt())
-
-                val gameArgs = AndroidRuntimeEngine.buildGameArgs(
-                    plan = plan,
-                    account = activeAccount,
-                    instanceDir = instDir,
-                    width = gameW,
-                    height = gameH,
-                    isPremium = isPro,
-                    quickPlayServer = if (cfg.quickPlayEnabled) cfg.quickPlayServer else ""
-                )
-
-                instanceMgr.saveInstanceMeta(inst.copy(lastPlayedAt = System.currentTimeMillis()))
-                log("[CLIENT] Launching ${plan.versionId} (${if (isPro) "PRO" else "FREE"}) via ${runtime.name}...")
-
-                val launchIntent = Intent(app, GameActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    putExtra(GameActivity.EXTRA_LIB_JVM, runtime.libJvmPath)
-                    putExtra(GameActivity.EXTRA_RUNTIME_DIR, runtime.rootDir)
-                    putExtra(GameActivity.EXTRA_MAIN_CLASS, plan.mainClass)
-                    putExtra(GameActivity.EXTRA_INSTANCE_DIR, instDir.absolutePath)
-                    putExtra(GameActivity.EXTRA_JVM_ARGS, jvmArgs.toTypedArray())
-                    putExtra(GameActivity.EXTRA_GAME_ARGS, gameArgs.toTypedArray())
-                    putExtra(GameActivity.EXTRA_ENV_KEYS, handshake.env.keys.toTypedArray())
-                    putExtra(GameActivity.EXTRA_ENV_VALS, handshake.env.values.toTypedArray())
-                    putExtra(GameActivity.EXTRA_RENDERER, cfg.renderer)
-                    putExtra(GameActivity.EXTRA_TOUCH_OPACITY, cfg.touchOpacity)
-                    putExtra(GameActivity.EXTRA_SHOW_TOUCH, cfg.showTouchControls)
-                }
-
-                withContext(Dispatchers.Main) {
-                    _state.update { it.copy(busy = false, busyProgress = 100) }
-                    app.startActivity(launchIntent)
-                }
-            } catch (e: Exception) {
-                log("[LAUNCH ERROR] ${e.message}")
-                _state.update { it.copy(busy = false, bannerMessage = "Launch failed: ${e.message}") }
+        app.runBackgroundTask(
+            title = "LowCore — MC ${inst.mcVersion}",
+            initialMessage = "Preparing ${inst.name}...",
+            onCompleteBanner = { msg ->
+                refreshAll()
+                _state.update { it.copy(bannerMessage = msg) }
             }
+        ) { updateProgress ->
+            // 1. Refresh Microsoft token if needed
+            var activeAccount = account
+            if (account.type == "ms" && account.refreshToken.isNotBlank()) {
+                updateProgress("Refreshing Microsoft session...", 5)
+                runCatching { AuthService.refreshMicrosoftToken(account.refreshToken) }
+                    .onSuccess { refreshed ->
+                        activeAccount = refreshed
+                        store.update { c ->
+                            c.copy(accounts = c.accounts.map { if (it.id == refreshed.id) refreshed else it })
+                        }
+                    }
+            }
+
+            // 2. Inject bundled LowCore mod & auto-optimize if first launch
+            val instDir = instanceMgr.getInstanceDir(inst.id)
+            instanceMgr.injectBundledLowCoreMod(inst) { log(it) }
+            if (!inst.autoOptimized && inst.loader.equals("Fabric", ignoreCase = true)) {
+                log("[LAUNCH] Running automatic first-launch Full Optimization for ${inst.name}...")
+                runCatching {
+                    FullOptimizer.applyFullOptimization(
+                        store = store,
+                        instanceDir = instDir,
+                        mcVersion = inst.mcVersion,
+                        loader = inst.loader,
+                        mobileSafe = cfg.mobileSafeAutoOpt,
+                        onProgress = { msg, cur, tot ->
+                            updateProgress(msg, if (tot > 0) cur * 30 / tot else 10)
+                        },
+                        onLog = { log(it) }
+                    )
+                    instanceMgr.saveInstanceMeta(inst.copy(autoOptimized = true))
+                }
+            }
+
+            // 3. Download/verify Minecraft + Fabric + Libraries + Assets (safe in background!)
+            val plan = MinecraftDownloader.prepareAndDownload(
+                sharedMcDir = store.sharedMcDir,
+                mcVersion = inst.mcVersion,
+                loader = inst.loader,
+                onProgress = { msg, cur, tot ->
+                    val pct = 30 + (if (tot > 0) cur * 65 / tot else 0)
+                    updateProgress(msg, pct.coerceIn(0, 98))
+                },
+                onLog = { log(it) }
+            )
+
+            // 4. Verify Android JRE 21 runtime
+            val runtimes = AndroidRuntimeEngine.listInstalledRuntimes(store)
+            val runtime = runtimes.firstOrNull { it.id == cfg.activeRuntimeId && it.valid }
+                ?: runtimes.firstOrNull { it.valid }
+
+            if (runtime == null) {
+                log("[RUNTIME] Minecraft ${plan.versionId} files are ready! Import an Android ARM64 JRE 21 (.tar.xz) in Settings -> Java Runtime to boot the JVM.")
+                return@runBackgroundTask "Game files ready! Import Android JRE 21 (.tar.xz) in Settings -> Java Runtime to start playing."
+            }
+
+            // 5. Build LauncherGuard HMAC handshake + JVM & Game Args
+            val handshake = AndroidRuntimeEngine.buildLaunchHandshake(isPro, activeAccount.name)
+            val jvmArgs = OptimizationEngine.buildJvmArgs(
+                context = app,
+                ramMb = cfg.ramMb,
+                multicoreEnabled = cfg.multicoreEnabled,
+                cpuCores = cfg.cpuCores,
+                gcMode = cfg.gcMode,
+                javaMajor = runtime.majorVersion
+            ).toMutableList()
+            jvmArgs.addAll(handshake.jvmProps)
+            jvmArgs.addAll(plan.extraJvmArgs)
+            jvmArgs.add("-Djava.class.path=${plan.classpath.joinToString(":") { it.absolutePath }}")
+
+            val dm = app.resources.displayMetrics
+            val scale = cfg.resolutionScale.coerceIn(50, 100) / 100f
+            val gameW = maxOf(640, (maxOf(dm.widthPixels, dm.heightPixels) * scale).toInt())
+            val gameH = maxOf(360, (minOf(dm.widthPixels, dm.heightPixels) * scale).toInt())
+
+            val gameArgs = AndroidRuntimeEngine.buildGameArgs(
+                plan = plan,
+                account = activeAccount,
+                instanceDir = instDir,
+                width = gameW,
+                height = gameH,
+                isPremium = isPro,
+                quickPlayServer = if (cfg.quickPlayEnabled) cfg.quickPlayServer else ""
+            )
+
+            instanceMgr.saveInstanceMeta(inst.copy(lastPlayedAt = System.currentTimeMillis()))
+            log("[CLIENT] Launching ${plan.versionId} (${if (isPro) "PRO" else "FREE"}) via ${runtime.name}...")
+
+            val launchIntent = Intent(app, GameActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(GameActivity.EXTRA_LIB_JVM, runtime.libJvmPath)
+                putExtra(GameActivity.EXTRA_RUNTIME_DIR, runtime.rootDir)
+                putExtra(GameActivity.EXTRA_MAIN_CLASS, plan.mainClass)
+                putExtra(GameActivity.EXTRA_INSTANCE_DIR, instDir.absolutePath)
+                putExtra(GameActivity.EXTRA_JVM_ARGS, jvmArgs.toTypedArray())
+                putExtra(GameActivity.EXTRA_GAME_ARGS, gameArgs.toTypedArray())
+                putExtra(GameActivity.EXTRA_ENV_KEYS, handshake.env.keys.toTypedArray())
+                putExtra(GameActivity.EXTRA_ENV_VALS, handshake.env.values.toTypedArray())
+                putExtra(GameActivity.EXTRA_RENDERER, cfg.renderer)
+                putExtra(GameActivity.EXTRA_TOUCH_OPACITY, cfg.touchOpacity)
+                putExtra(GameActivity.EXTRA_SHOW_TOUCH, cfg.showTouchControls)
+            }
+
+            withContext(Dispatchers.Main) {
+                app.startActivity(launchIntent)
+            }
+            null
         }
     }
 }

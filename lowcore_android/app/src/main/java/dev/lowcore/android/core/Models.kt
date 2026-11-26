@@ -133,3 +133,11 @@ data class FullOptSummary(
     val skippedConflicts: List<String>,
     val tunedConfigs: List<String>
 )
+
+data class McVersionEntry(
+    val id: String,
+    val type: String, // "release" | "snapshot" | "old_beta" | "old_alpha"
+    val releaseTime: String = "",
+    val hasBundledLowCore: Boolean = false
+)
+

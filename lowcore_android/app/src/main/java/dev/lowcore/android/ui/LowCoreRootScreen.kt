@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,13 +26,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import dev.lowcore.android.R
 import dev.lowcore.android.core.*
 
 private enum class NavTab(val label: String, val icon: ImageVector) {
@@ -143,7 +147,7 @@ fun LowCoreRootScreen(
                     }
                 }
 
-                // Busy progress bar
+                // Background-capable busy progress bar with Cancel button
                 if (state.busy) {
                     Column(
                         modifier = Modifier
@@ -153,17 +157,36 @@ fun LowCoreRootScreen(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                state.busyMessage,
-                                color = palette.text,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                if (state.busyTitle.isNotBlank()) {
+                                    Text(
+                                        "${state.busyTitle} (safe to minimize)",
+                                        color = palette.accent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    state.busyMessage,
+                                    color = palette.text,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
                             Text("${state.busyProgress}%", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            IconButton(
+                                onClick = { vm.cancelActiveTask() },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Cancel", tint = palette.textSub, modifier = Modifier.size(16.dp))
+                            }
                         }
                         Spacer(Modifier.height(6.dp))
                         LinearProgressIndicator(
@@ -205,6 +228,7 @@ fun LowCoreRootScreen(
                             state = state,
                             vm = vm,
                             onCreateInstance = { showCreateInst = true },
+                            onOpenAccounts = { showAccountSheet = true },
                             onOpenSettings = { activeTab = NavTab.SETTINGS }
                         )
                         NavTab.INSTANCES -> InstancesTab(
@@ -239,6 +263,9 @@ fun LowCoreRootScreen(
         if (showCreateInst) {
             CreateInstanceDialog(
                 palette = palette,
+                allVersions = state.mcVersions,
+                versionsLoading = state.mcVersionsLoading,
+                onRefreshVersions = { vm.loadAllMinecraftVersions() },
                 onDismiss = { showCreateInst = false },
                 onCreate = { name, ver, loader ->
                     vm.createInstance(name, ver, loader)
@@ -313,10 +340,10 @@ fun LowCoreRootScreen(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Text("• All 8 Fabric MC targets (1.21.1 – 26.3) with bundled lowcore.jar.", color = palette.textSub, fontSize = 12.sp)
+                        Text("• All Minecraft Java versions (Releases, Snapshots, Legacy) plus bundled lowcore.jar for 1.21.1 – 26.3.", color = palette.textSub, fontSize = 12.sp)
+                        Text("• True background downloading with live notification progress so you can switch apps safely.", color = palette.textSub, fontSize = 12.sp)
                         Text("• Microsoft Java OAuth + Offline accounts, Modrinth Browser, and Mobile-Safe Full Optimization.", color = palette.textSub, fontSize = 12.sp)
                         Text("• Fullscreen touch controls with dedicated RShift (Mod Menu) & RCtrl (HUD Editor) buttons.", color = palette.textSub, fontSize = 12.sp)
-                        Text("• All 16 Free & Pro themes, Hardware Auto-Tuner, Pro Modpack Kits, and Direct Server Quick-Launch.", color = palette.textSub, fontSize = 12.sp)
                     }
                 },
                 confirmButton = {
@@ -350,11 +377,19 @@ private fun TopHeaderBar(
     ) {
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .background(palette.accent, RoundedCornerShape(9.dp)),
+                .size(36.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(palette.pillBg)
+                .border(1.dp, palette.border, RoundedCornerShape(9.dp))
+                .padding(4.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text("LC", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+            Image(
+                painter = painterResource(id = R.drawable.lowcore_logo),
+                contentDescription = "LowCore Logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
         }
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -381,25 +416,46 @@ private fun TopHeaderBar(
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
-                .background(palette.pillBg)
-                .border(1.dp, palette.border, RoundedCornerShape(20.dp))
+                .background(if (activeAcc == null) palette.accent.copy(alpha = 0.18f) else palette.pillBg)
+                .border(
+                    1.dp,
+                    if (activeAcc == null) palette.accent else palette.border,
+                    RoundedCornerShape(20.dp)
+                )
                 .clickable(onClick = onOpenAccounts)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AsyncImage(
-                model = "https://mc-heads.net/avatar/${activeAcc?.name ?: "Steve"}/32",
-                contentDescription = "Avatar",
-                modifier = Modifier.size(20.dp).clip(CircleShape)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                activeAcc?.name ?: "Account",
-                color = palette.text,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
-            )
+            if (activeAcc != null) {
+                AsyncImage(
+                    model = "https://mc-heads.net/avatar/${activeAcc.name}/32",
+                    contentDescription = "Avatar",
+                    modifier = Modifier.size(20.dp).clip(CircleShape)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    activeAcc.name,
+                    color = palette.text,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+            } else {
+                Icon(
+                    Icons.Default.PersonAdd,
+                    contentDescription = "Sign In",
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    "Sign In",
+                    color = palette.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
@@ -410,9 +466,11 @@ private fun PlayTab(
     state: UiState,
     vm: LowCoreViewModel,
     onCreateInstance: () -> Unit,
+    onOpenAccounts: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val activeInst = state.instances.firstOrNull { it.id == state.config.activeInstanceId }
+    val activeAcc = state.config.accounts.firstOrNull { it.id == state.config.activeAccountId }
     val activeRuntime = state.runtimes.firstOrNull { it.valid }
 
     Column(
@@ -422,6 +480,33 @@ private fun PlayTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Account required callout if no account exists yet
+        if (activeAcc == null) {
+            CardSurface(palette, highlighted = true) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AccountCircle, contentDescription = null, tint = palette.accent)
+                    Spacer(Modifier.width(8.dp))
+                    Text("ACCOUNT REQUIRED", color = palette.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Add a Microsoft Java account or create an Offline username before launching Minecraft.",
+                    color = palette.textSub,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onOpenAccounts,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Default.PersonAdd, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Sign In / Create Account", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+        }
+
         // Hero Launch Card
         CardSurface(palette) {
             Text("ACTIVE INSTANCE", color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -456,28 +541,55 @@ private fun PlayTab(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                Button(
-                    onClick = { vm.launchActiveInstance() },
-                    enabled = !state.busy,
-                    modifier = Modifier.fillMaxWidth().height(54.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
-                    Spacer(Modifier.width(8.dp))
-                    Text("PLAY MINECRAFT", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                if (activeAcc == null) {
+                    Button(
+                        onClick = onOpenAccounts,
+                        modifier = Modifier.fillMaxWidth().height(54.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.pillBg)
+                    ) {
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = palette.accent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("SIGN IN TO PLAY", color = palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                    }
+                } else {
+                    Button(
+                        onClick = { vm.launchActiveInstance() },
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth().height(54.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
+                        Spacer(Modifier.width(8.dp))
+                        Text("PLAY MINECRAFT", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                    }
                 }
 
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = { vm.runFullOptimization(activeInst) },
-                    enabled = !state.busy,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.Bolt, contentDescription = null, tint = palette.accent)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Run Full FPS Optimization (${activeInst.mcVersion})", color = palette.text)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { vm.preDownloadInstanceInBackground(activeInst) },
+                        enabled = !state.busy,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Download", color = palette.text, fontSize = 12.sp, maxLines = 1)
+                    }
+                    if (activeInst.loader.equals("Fabric", ignoreCase = true)) {
+                        OutlinedButton(
+                            onClick = { vm.runFullOptimization(activeInst) },
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Optimize FPS", color = palette.text, fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
                 }
             }
         }
@@ -532,6 +644,10 @@ private fun InstancesTab(
     vm: LowCoreViewModel,
     onCreateInstance: () -> Unit
 ) {
+    // Collapsible dropdown state per instance — collapsed by default so the instances list stays clean!
+    var expandedModsInstanceId by remember { mutableStateOf<String?>(null) }
+    var modFilterQuery by remember { mutableStateOf("") }
+
     Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -554,9 +670,16 @@ private fun InstancesTab(
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(state.instances, key = { it.id }) { inst ->
                 val isSelected = inst.id == state.config.activeInstanceId
+                val modsExpanded = isSelected && expandedModsInstanceId == inst.id
+
                 CardSurface(palette, highlighted = isSelected) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { vm.selectInstance(inst.id) },
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            vm.selectInstance(inst.id)
+                            if (expandedModsInstanceId != inst.id) {
+                                modFilterQuery = ""
+                            }
+                        },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -567,8 +690,19 @@ private fun InstancesTab(
                                 fontSize = 12.sp
                             )
                         }
-                        IconButton(onClick = { vm.runFullOptimization(inst) }) {
-                            Icon(Icons.Default.Bolt, contentDescription = "Optimize", tint = palette.accent)
+                        IconButton(
+                            onClick = { vm.preDownloadInstanceInBackground(inst) },
+                            enabled = !state.busy
+                        ) {
+                            Icon(Icons.Default.CloudDownload, contentDescription = "Download", tint = palette.textSub)
+                        }
+                        if (inst.loader.equals("Fabric", ignoreCase = true)) {
+                            IconButton(
+                                onClick = { vm.runFullOptimization(inst) },
+                                enabled = !state.busy
+                            ) {
+                                Icon(Icons.Default.Bolt, contentDescription = "Optimize", tint = palette.accent)
+                            }
                         }
                         if (state.instances.size > 1) {
                             IconButton(onClick = { vm.deleteInstance(inst.id) }) {
@@ -578,44 +712,118 @@ private fun InstancesTab(
                     }
 
                     if (isSelected) {
-                        Spacer(Modifier.height(10.dp))
-                        HorizontalDivider(color = palette.border)
                         Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Installed Mods (${state.installedMods.size})",
-                            color = palette.accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        if (state.installedMods.isEmpty()) {
-                            Text("No mods installed yet. Use Content Browser or Full Optimization.", color = palette.textSub, fontSize = 12.sp)
-                        } else {
-                            state.installedMods.forEach { mod ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            mod.displayName,
-                                            color = if (mod.enabled) palette.text else palette.textSub,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                        Text(
-                                            "${mod.version.ifBlank { mod.modId }} • ${mod.sizeBytes / 1024} KB",
-                                            color = palette.textSub,
-                                            fontSize = 11.sp
-                                        )
-                                    }
-                                    Switch(
-                                        checked = mod.enabled,
-                                        onCheckedChange = { vm.toggleMod(mod.fileName) }
+                        val enabledCount = state.installedMods.count { it.enabled }
+
+                        // Collapsible Dropdown Header for Installed Mods
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.pillBg)
+                                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    expandedModsInstanceId = if (modsExpanded) null else inst.id
+                                    modFilterQuery = ""
+                                }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Default.Extension,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "Installed Mods (${state.installedMods.size})",
+                                    color = palette.text,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (state.installedMods.isNotEmpty()) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "$enabledCount active",
+                                        color = palette.textSub,
+                                        fontSize = 11.sp
                                     )
-                                    if (!mod.isLowCoreBundled) {
-                                        IconButton(onClick = { vm.deleteMod(mod.fileName) }) {
-                                            Icon(Icons.Default.Close, contentDescription = "Remove", tint = palette.textSub, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            Icon(
+                                if (modsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (modsExpanded) "Collapse Mods" else "Expand Mods",
+                                tint = palette.textSub,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        if (modsExpanded) {
+                            Spacer(Modifier.height(8.dp))
+                            if (state.installedMods.isEmpty()) {
+                                Text(
+                                    "No mods installed yet. Use Content Browser or Full Optimization.",
+                                    color = palette.textSub,
+                                    fontSize = 12.sp
+                                )
+                            } else {
+                                if (state.installedMods.size > 5) {
+                                    OutlinedTextField(
+                                        value = modFilterQuery,
+                                        onValueChange = { modFilterQuery = it },
+                                        placeholder = { Text("Filter ${state.installedMods.size} mods...", fontSize = 12.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                                    )
+                                }
+                                val filteredMods = remember(state.installedMods, modFilterQuery) {
+                                    val q = modFilterQuery.trim().lowercase()
+                                    if (q.isEmpty()) state.installedMods
+                                    else state.installedMods.filter {
+                                        it.displayName.lowercase().contains(q) || it.modId.lowercase().contains(q)
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    filteredMods.forEach { mod ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    mod.displayName,
+                                                    color = if (mod.enabled) palette.text else palette.textSub,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    "${mod.version.ifBlank { mod.modId }} • ${mod.sizeBytes / 1024} KB",
+                                                    color = palette.textSub,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Switch(
+                                                checked = mod.enabled,
+                                                onCheckedChange = { vm.toggleMod(mod.fileName) }
+                                            )
+                                            if (!mod.isLowCoreBundled) {
+                                                IconButton(onClick = { vm.deleteMod(mod.fileName) }) {
+                                                    Icon(Icons.Default.Close, contentDescription = "Remove", tint = palette.textSub, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -895,7 +1103,7 @@ private fun SettingsTab(
             Text("JAVA RUNTIME MANAGER (ANDROID JRE 21)", color = palette.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             Text(
-                "Import an Android ARM64 OpenJDK 21 archive (.tar.xz or .zip) to run Fabric 1.21.1 – 26.3 natively.",
+                "Import an Android ARM64 OpenJDK 21 archive (.tar.xz or .zip) to run Minecraft Java Edition natively.",
                 color = palette.textSub,
                 fontSize = 12.sp
             )
@@ -1042,36 +1250,153 @@ private fun CardSurface(
 @Composable
 private fun CreateInstanceDialog(
     palette: LowCoreThemePalette,
+    allVersions: List<McVersionEntry>,
+    versionsLoading: Boolean,
+    onRefreshVersions: () -> Unit,
     onDismiss: () -> Unit,
     onCreate: (String, String, String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var selectedVer by remember { mutableStateOf("1.21.4") }
     var selectedLoader by remember { mutableStateOf("Fabric") }
+    var search by remember { mutableStateOf("") }
+    var filterTab by remember { mutableStateOf("release") } // "release" | "lowcore" | "snapshot" | "old"
+
+    LaunchedEffect(Unit) {
+        if (allVersions.isEmpty()) onRefreshVersions()
+    }
+
+    val filteredVersions = remember(allVersions, search, filterTab) {
+        val q = search.trim().lowercase()
+        allVersions.filter { entry ->
+            val tabOk = when (filterTab) {
+                "lowcore" -> entry.hasBundledLowCore
+                "snapshot" -> entry.type == "snapshot"
+                "old" -> entry.type == "old_beta" || entry.type == "old_alpha"
+                else -> entry.type == "release"
+            }
+            tabOk && (q.isEmpty() || entry.id.lowercase().contains(q))
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.cardBg,
-        title = { Text("Create Instance", color = palette.text, fontWeight = FontWeight.Bold) },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Create Instance", color = palette.text, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onRefreshVersions, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh versions", tint = palette.textSub, modifier = Modifier.size(18.dp))
+                }
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Instance Name") },
                     placeholder = { Text("LowCore $selectedVer") },
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Text("Minecraft Version (Bundled LowCore Mod)", color = palette.textSub, fontSize = 12.sp)
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Version.BUNDLED_MC_VERSIONS.forEach { ver ->
+
+                Text("Minecraft Version (Selected: $selectedVer)", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Search any MC version (e.g. 1.20.4, 1.8.9)...", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "release" to "All Releases",
+                        "lowcore" to "LowCore Mod",
+                        "snapshot" to "Snapshots",
+                        "old" to "Beta/Alpha"
+                    ).forEach { (key, lbl) ->
                         FilterChip(
-                            selected = selectedVer == ver,
-                            onClick = { selectedVer = ver },
-                            label = { Text(ver, fontSize = 12.sp) }
+                            selected = filterTab == key,
+                            onClick = { filterTab = key },
+                            label = { Text(lbl, fontSize = 11.sp) }
                         )
                     }
                 }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(175.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.inputBg)
+                        .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                ) {
+                    if (versionsLoading && allVersions.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = palette.accent, modifier = Modifier.size(24.dp))
+                        }
+                    } else if (filteredVersions.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("No matching versions", color = palette.textSub, fontSize = 12.sp)
+                        }
+                    } else {
+                        LazyColumn(modifier = Modifier.fillMaxSize().padding(4.dp)) {
+                            items(filteredVersions, key = { it.id }) { entry ->
+                                val isSel = entry.id == selectedVer
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isSel) palette.accent.copy(alpha = 0.22f) else Color.Transparent)
+                                        .clickable {
+                                            selectedVer = entry.id
+                                            if (entry.type == "old_beta" || entry.type == "old_alpha") {
+                                                selectedLoader = "Vanilla"
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        entry.id,
+                                        color = if (isSel) palette.accent else palette.text,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                        fontSize = 13.sp
+                                    )
+                                    if (entry.hasBundledLowCore) {
+                                        Text(
+                                            "LowCore Mod",
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .background(palette.accent, RoundedCornerShape(4.dp))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            entry.type.replace('_', ' '),
+                                            color = palette.textSub,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Text("Mod Loader", color = palette.textSub, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Version.SUPPORTED_LOADERS.forEach { ld ->
@@ -1114,21 +1439,27 @@ private fun AccountManagerDialog(
         title = { Text("Accounts", color = palette.text, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                state.config.accounts.forEach { acc ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (acc.id == state.config.activeAccountId) palette.pillBg else Color.Transparent)
-                            .clickable { vm.selectAccount(acc.id) }
-                            .padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(acc.name, color = palette.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            Text(if (acc.type == "ms") "Microsoft Java" else "Offline", color = palette.textSub, fontSize = 11.sp)
-                        }
-                        if (state.config.accounts.size > 1) {
+                if (state.config.accounts.isEmpty()) {
+                    Text(
+                        "No account added yet. Sign in with Microsoft (Java) or enter an Offline username below to unlock Play.",
+                        color = palette.textSub,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    state.config.accounts.forEach { acc ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (acc.id == state.config.activeAccountId) palette.pillBg else Color.Transparent)
+                                .clickable { vm.selectAccount(acc.id) }
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(acc.name, color = palette.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(if (acc.type == "ms") "Microsoft Java" else "Offline", color = palette.textSub, fontSize = 11.sp)
+                            }
                             IconButton(onClick = { vm.removeAccount(acc.id) }, modifier = Modifier.size(26.dp)) {
                                 Icon(Icons.Default.Close, contentDescription = "Remove", tint = palette.textSub, modifier = Modifier.size(16.dp))
                             }

@@ -4,12 +4,19 @@ import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 data class ResolvedLaunchPlan(
     val versionId: String,
@@ -47,6 +54,62 @@ object MinecraftDownloader {
             if (!res.isSuccessful) throw IllegalStateException("HTTP ${res.code} fetching $url")
             return gson.fromJson(res.body?.string().orEmpty(), JsonArray::class.java)
         }
+    }
+
+    /**
+     * Fetches the complete Mojang version manifest (all releases, snapshots, old betas & alphas)
+     * with a local cache fallback so offline mode also shows all versions.
+     */
+    suspend fun fetchAllVersions(sharedMcDir: File): List<McVersionEntry> = withContext(Dispatchers.IO) {
+        val cacheFile = File(sharedMcDir, "version_manifest_v2.json")
+        val manifest: JsonObject? = runCatching {
+            val remote = getJson(MOJANG_MANIFEST)
+            runCatching { cacheFile.writeText(gson.toJson(remote), Charsets.UTF_8) }
+            remote
+        }.getOrElse {
+            if (cacheFile.isFile) {
+                runCatching { gson.fromJson(cacheFile.readText(Charsets.UTF_8), JsonObject::class.java) }.getOrNull()
+            } else {
+                null
+            }
+        }
+
+        val bundledSet = Version.BUNDLED_MC_VERSIONS.toSet()
+        val results = mutableListOf<McVersionEntry>()
+        val seen = mutableSetOf<String>()
+
+        manifest?.getAsJsonArray("versions")?.forEach { el ->
+            val obj = el.asJsonObject
+            val id = obj.get("id")?.asString ?: return@forEach
+            val type = obj.get("type")?.asString ?: "release"
+            val relTime = obj.get("releaseTime")?.asString ?: ""
+            if (seen.add(id)) {
+                results.add(
+                    McVersionEntry(
+                        id = id,
+                        type = type,
+                        releaseTime = relTime,
+                        hasBundledLowCore = id in bundledSet
+                    )
+                )
+            }
+        }
+
+        // Ensure bundled LowCore targets are always present even if offline without cache
+        Version.BUNDLED_MC_VERSIONS.reversed().forEach { v ->
+            if (seen.add(v)) {
+                results.add(
+                    0,
+                    McVersionEntry(
+                        id = v,
+                        type = "release",
+                        releaseTime = "",
+                        hasBundledLowCore = true
+                    )
+                )
+            }
+        }
+        results
     }
 
     private fun sha1Hex(file: File): String {
@@ -110,6 +173,7 @@ object MinecraftDownloader {
         val libsDir = File(sharedMcDir, "libraries").apply { mkdirs() }
         val assetsDir = File(sharedMcDir, "assets").apply { mkdirs() }
 
+        ensureActive()
         onProgress("Fetching Mojang version manifest...", 2, 100)
         val verDir = File(versionsDir, mcVersion).apply { mkdirs() }
         val verJsonFile = File(verDir, "$mcVersion.json")
@@ -126,6 +190,7 @@ object MinecraftDownloader {
         }
 
         // Download client JAR
+        ensureActive()
         onProgress("Verifying Minecraft $mcVersion client.jar...", 10, 100)
         val clientDl = vanillaJson.getAsJsonObject("downloads").getAsJsonObject("client")
         val clientJar = File(verDir, "$mcVersion.jar")
@@ -144,10 +209,12 @@ object MinecraftDownloader {
         val classpath = linkedMapOf<String, File>()
 
         if (loader.equals("Fabric", ignoreCase = true)) {
+            ensureActive()
             onProgress("Resolving Fabric Loader for MC $mcVersion...", 15, 100)
-            val loaders = getJsonArray("$FABRIC_META/versions/loader/$mcVersion")
+            val loaders = runCatching { getJsonArray("$FABRIC_META/versions/loader/$mcVersion") }
+                .getOrElse { JsonArray() }
             if (loaders.size() == 0) {
-                throw IllegalStateException("No Fabric loader available for Minecraft $mcVersion.")
+                throw IllegalStateException("Fabric is not available for Minecraft $mcVersion. Switch this instance to Vanilla loader instead.")
             }
             val latestLoader = loaders[0].asJsonObject.getAsJsonObject("loader").get("version").asString
             versionId = "fabric-loader-$latestLoader-$mcVersion"
@@ -166,6 +233,7 @@ object MinecraftDownloader {
             }
             val fabricLibs = fabricJson.getAsJsonArray("libraries") ?: JsonArray()
             fabricLibs.forEachIndexed { idx, el ->
+                ensureActive()
                 val lib = el.asJsonObject
                 val name = lib.get("name")?.asString ?: return@forEachIndexed
                 val baseUrl = (lib.get("url")?.asString ?: "https://maven.fabricmc.net/").trimEnd('/')
@@ -184,6 +252,7 @@ object MinecraftDownloader {
         // Download Vanilla Maven libraries
         val vanillaLibs = vanillaJson.getAsJsonArray("libraries") ?: JsonArray()
         vanillaLibs.forEachIndexed { idx, el ->
+            ensureActive()
             val lib = el.asJsonObject
             if (!isLibraryAllowedOnLinuxArm(lib)) return@forEachIndexed
             val artifact = lib.getAsJsonObject("downloads")?.getAsJsonObject("artifact") ?: return@forEachIndexed
@@ -196,41 +265,59 @@ object MinecraftDownloader {
             }
             val dst = File(libsDir, path)
             val pct = 30 + (idx * 30 / maxOf(1, vanillaLibs.size()))
-            if (idx % 6 == 0) onProgress("Downloading libraries (${idx + 1}/${vanillaLibs.size()})...", pct, 100)
+            if (idx % 4 == 0 || idx == vanillaLibs.size() - 1) {
+                onProgress("Downloading libraries (${idx + 1}/${vanillaLibs.size()})...", pct, 100)
+            }
             downloadIfNeeded(url, dst, sha1)
             val key = (lib.get("name")?.asString ?: path).split(":").take(2).joinToString(":")
             classpath.putIfAbsent(key, dst)
         }
         classpath["minecraft:client"] = clientJar
 
-        // Download Asset Index + Objects
+        // Download Asset Index + Objects (parallelized for faster background downloads)
+        ensureActive()
         val assetIndexObj = vanillaJson.getAsJsonObject("assetIndex")
-        val assetId = assetIndexObj.get("id").asString
+        val assetId = assetIndexObj?.get("id")?.asString ?: "legacy"
         val indexesDir = File(assetsDir, "indexes").apply { mkdirs() }
         val objectsDir = File(assetsDir, "objects").apply { mkdirs() }
-        val indexFile = File(indexesDir, "$assetId.json")
-        downloadIfNeeded(
-            url = assetIndexObj.get("url").asString,
-            dst = indexFile,
-            expectedSha1 = assetIndexObj.get("sha1")?.asString ?: ""
-        )
-        val indexJson = gson.fromJson(indexFile.readText(Charsets.UTF_8), JsonObject::class.java)
-        val objects = indexJson.getAsJsonObject("objects")?.entrySet()?.toList().orEmpty()
-        var downloadedAssets = 0
-        objects.forEachIndexed { idx, (_, value) ->
-            val hash = value.asJsonObject.get("hash").asString
-            val prefix = hash.substring(0, 2)
-            val dst = File(objectsDir, "$prefix/$hash")
-            if (!dst.isFile || dst.length() == 0L) {
-                downloadIfNeeded("$RESOURCES_BASE/$prefix/$hash", dst, hash)
-                downloadedAssets++
+        if (assetIndexObj != null) {
+            val indexFile = File(indexesDir, "$assetId.json")
+            downloadIfNeeded(
+                url = assetIndexObj.get("url").asString,
+                dst = indexFile,
+                expectedSha1 = assetIndexObj.get("sha1")?.asString ?: ""
+            )
+            val indexJson = gson.fromJson(indexFile.readText(Charsets.UTF_8), JsonObject::class.java)
+            val objects = indexJson.getAsJsonObject("objects")?.entrySet()?.toList().orEmpty()
+            val doneCount = AtomicInteger(0)
+            val newlyDl = AtomicInteger(0)
+            val total = maxOf(1, objects.size)
+            val sem = Semaphore(6)
+
+            coroutineScope {
+                objects.map { (_, value) ->
+                    async(Dispatchers.IO) {
+                        ensureActive()
+                        val hash = value.asJsonObject.get("hash").asString
+                        val prefix = hash.substring(0, 2)
+                        val dst = File(objectsDir, "$prefix/$hash")
+                        if (!dst.isFile || dst.length() == 0L) {
+                            sem.withPermit {
+                                ensureActive()
+                                downloadIfNeeded("$RESOURCES_BASE/$prefix/$hash", dst, hash)
+                                newlyDl.incrementAndGet()
+                            }
+                        }
+                        val done = doneCount.incrementAndGet()
+                        if (done % 25 == 0 || done == objects.size) {
+                            val pct = 62 + (done * 36 / total)
+                            onProgress("Downloading game assets ($done/${objects.size})...", pct, 100)
+                        }
+                    }
+                }.awaitAll()
             }
-            if (idx % 40 == 0 || idx == objects.lastIndex) {
-                val pct = 62 + (idx * 36 / maxOf(1, objects.size))
-                onProgress("Verifying game assets (${idx + 1}/${objects.size})...", pct, 100)
-            }
+            onLog("[DL] Assets verified (${objects.size} total, ${newlyDl.get()} newly downloaded).")
         }
-        onLog("[DL] Assets verified (${objects.size} total, $downloadedAssets newly downloaded).")
         onProgress("Minecraft $versionId ready!", 100, 100)
 
         ResolvedLaunchPlan(
