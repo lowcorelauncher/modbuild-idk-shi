@@ -1,7 +1,7 @@
 package dev.lowcore.android.core
 
 object Version {
-    const val APP_VERSION = "1.3.2"
+    const val APP_VERSION = "1.3.3"
     const val APP_NAME = "LowCore Client"
     const val UPDATE_MANIFEST_URL =
         "https://api.github.com/repos/lowcorelauncher/LowCore-Launcher-WEBSITE-/releases/latest"

@@ -57,6 +57,8 @@ fun LowCoreRootScreen(
     var showCreateInst by remember { mutableStateOf(false) }
     var showAccountSheet by remember { mutableStateOf(false) }
     var showConsoleDialog by remember { mutableStateOf(false) }
+    var pendingOptimizeInst by remember { mutableStateOf<InstanceInfo?>(null) }
+    var pendingRiskyModInstall by remember { mutableStateOf<Pair<ModrinthHit, String>?>(null) }
 
     val palette = remember(state.config.themeName, state.isPro) {
         ThemeManager.resolve(state.config.themeName, state.isPro)
@@ -229,18 +231,30 @@ fun LowCoreRootScreen(
                             vm = vm,
                             onCreateInstance = { showCreateInst = true },
                             onOpenAccounts = { showAccountSheet = true },
-                            onOpenSettings = { activeTab = NavTab.SETTINGS }
+                            onOpenSettings = { activeTab = NavTab.SETTINGS },
+                            onRequestOptimize = { pendingOptimizeInst = it }
                         )
                         NavTab.INSTANCES -> InstancesTab(
                             palette = palette,
                             state = state,
                             vm = vm,
-                            onCreateInstance = { showCreateInst = true }
+                            onCreateInstance = { showCreateInst = true },
+                            onRequestOptimize = { pendingOptimizeInst = it }
                         )
                         NavTab.CONTENT -> ContentBrowserTab(
                             palette = palette,
                             state = state,
-                            vm = vm
+                            vm = vm,
+                            onRequestInstall = { hit ->
+                                val warn = if (hit.projectType == "mod") {
+                                    FullOptimizer.getServerRiskWarning(hit.slug, hit.title)
+                                } else null
+                                if (warn != null) {
+                                    pendingRiskyModInstall = hit to warn
+                                } else {
+                                    vm.installModrinthContent(hit)
+                                }
+                            }
                         )
                         NavTab.PREMIUM -> PremiumTab(
                             palette = palette,
@@ -281,6 +295,120 @@ fun LowCoreRootScreen(
                 vm = vm,
                 onDismiss = { showAccountSheet = false },
                 onOpenUrl = { openUrl(ctx, it) }
+            )
+        }
+
+        pendingOptimizeInst?.let { targetInst ->
+            val riskMods = remember(targetInst.loader, state.config.mobileSafeAutoOpt) {
+                FullOptimizer.getCatalogRiskMods(targetInst.loader, state.config.mobileSafeAutoOpt)
+            }
+            AlertDialog(
+                onDismissRequest = { pendingOptimizeInst = null },
+                containerColor = palette.cardBg,
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFF59E0B))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Server Ban Risk Warning", color = palette.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+                },
+                text = {
+                    Column(
+                        modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Some optimization mods alter client ticks, networking, physics, or vanilla bug fixes and may trigger anticheats or be bannable on multiplayer servers (Hypixel, DonutSMP, PvP servers):",
+                            color = palette.textSub,
+                            fontSize = 12.sp
+                        )
+                        riskMods.forEach { rm ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(palette.inputBg, RoundedCornerShape(8.dp))
+                                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                                    .padding(8.dp)
+                            ) {
+                                Text(rm.name, color = Color(0xFFF59E0B), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text(rm.reason, color = palette.textSub, fontSize = 11.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = {
+                                pendingOptimizeInst = null
+                                vm.runFullOptimization(targetInst, includeRiskyMods = false)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Safe Multiplayer Only (Recommended)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                pendingOptimizeInst = null
+                                vm.runFullOptimization(targetInst, includeRiskyMods = true)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Install All Mods (Accept Server Risk)", color = palette.text, fontSize = 12.sp)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { pendingOptimizeInst = null }) {
+                        Text("Cancel", color = palette.textSub)
+                    }
+                }
+            )
+        }
+
+        pendingRiskyModInstall?.let { (hit, riskReason) ->
+            AlertDialog(
+                onDismissRequest = { pendingRiskyModInstall = null },
+                containerColor = palette.cardBg,
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFF59E0B))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Server Ban Risk", color = palette.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "'${hit.title}' may trigger anticheats or be bannable on some multiplayer servers.",
+                            color = palette.text,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(riskReason, color = palette.textSub, fontSize = 12.sp)
+                        Text(
+                            "Always check your server's allowed mods list before joining with this mod enabled.",
+                            color = palette.textSub,
+                            fontSize = 11.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            pendingRiskyModInstall = null
+                            vm.installModrinthContent(hit)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B))
+                    ) {
+                        Text("Install Anyway", color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingRiskyModInstall = null }) {
+                        Text("Cancel", color = palette.textSub)
+                    }
+                }
             )
         }
 
@@ -327,23 +455,37 @@ fun LowCoreRootScreen(
                 containerColor = palette.cardBg,
                 title = {
                     Text(
-                        "LowCore Android v${Version.APP_VERSION}",
+                        "LowCore v${Version.APP_VERSION} — Changelog",
                         color = palette.text,
                         fontWeight = FontWeight.Bold
                     )
                 },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            "Full LowCore Client experience on Android:",
+                            "NEW IN v${Version.APP_VERSION}",
                             color = palette.accent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
                         )
-                        Text("• All Minecraft Java versions (Releases, Snapshots, Legacy) plus bundled lowcore.jar for 1.21.1 – 26.3.", color = palette.textSub, fontSize = 12.sp)
-                        Text("• True background downloading with live notification progress so you can switch apps safely.", color = palette.textSub, fontSize = 12.sp)
-                        Text("• Microsoft Java OAuth + Offline accounts, Modrinth Browser, and Mobile-Safe Full Optimization.", color = palette.textSub, fontSize = 12.sp)
-                        Text("• Fullscreen touch controls with dedicated RShift (Mod Menu) & RCtrl (HUD Editor) buttons.", color = palette.textSub, fontSize = 12.sp)
+                        Text(
+                            "• Server Ban Risk Warnings & Safe Multiplayer Mode: Added confirmation warnings before installing anticheat/server-sensitive optimization mods (Debugify, BadOptimizations, Krypton, ModernFix, Lithium/Radium, Fastload) or restricted Modrinth mods. Auto-optimization now defaults to Safe Multiplayer Mode.",
+                            color = palette.textSub,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "• Existing-Instance Risky Mod Cleanup: Right after closing this changelog, LowCore scans your existing instances for previously auto-installed server-sensitive mods and lets you remove them in one tap.",
+                            color = palette.textSub,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "• Android Polish & Upgrades: Official LowCore app icon, full Mojang Minecraft version list, true background downloading with live notification progress, account-gated Play, and collapsible instance mod dropdowns.",
+                            color = palette.textSub,
+                            fontSize = 12.sp
+                        )
                     }
                 },
                 confirmButton = {
@@ -351,7 +493,111 @@ fun LowCoreRootScreen(
                         onClick = { vm.dismissChangelog() },
                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
                     ) {
-                        Text("Got it — Start Using LowCore", color = Color.White)
+                        Text("Got it — Start Using LowCore", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
+        if (state.showLegacyRiskyCleanupModal) {
+            val hits = state.detectedRiskyMods
+            AlertDialog(
+                onDismissRequest = { vm.dismissLegacyRiskyCleanup() },
+                containerColor = palette.cardBg,
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFF59E0B))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Multiplayer Safety Check",
+                            color = palette.text,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                    }
+                },
+                text = {
+                    Column(
+                        modifier = Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Previous LowCore updates automatically installed optimization mods (Debugify, BadOptimizations, Krypton, ModernFix, Lithium/Radium, Fastload) that may trigger anticheats or cause bans on some multiplayer servers (Hypixel, DonutSMP, strict PvP servers).",
+                            color = palette.textSub,
+                            fontSize = 12.sp
+                        )
+                        if (hits.isNotEmpty()) {
+                            Text(
+                                "Found ${hits.size} flagged mod(s) across your existing instances:",
+                                color = palette.text,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            hits.forEach { hit ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(palette.inputBg, RoundedCornerShape(8.dp))
+                                        .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                                        .padding(8.dp)
+                                ) {
+                                    Text(
+                                        "[${hit.instanceName}] ${hit.modName}",
+                                        color = Color(0xFFF59E0B),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                    Text(hit.fileName, color = palette.text, fontSize = 11.sp)
+                                    Text(hit.reason, color = palette.textSub, fontSize = 11.sp)
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Button(
+                                onClick = { vm.removeAllDetectedRiskyMods() },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    "Remove All ${hits.size} Flagged Mod(s) (Recommended)",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { vm.dismissLegacyRiskyCleanup() },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Keep Them (Accept Server Risk)", color = palette.text, fontSize = 12.sp)
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(palette.inputBg, RoundedCornerShape(8.dp))
+                                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                                    .padding(10.dp)
+                            ) {
+                                Text(
+                                    "Scan complete: None of these flagged mods are currently installed in your instances — you're already safe for multiplayer!",
+                                    color = Color(0xFF22C55E),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (hits.isEmpty()) {
+                        Button(
+                            onClick = { vm.dismissLegacyRiskyCleanup() },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                        ) {
+                            Text("Got it", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             )
@@ -467,7 +713,8 @@ private fun PlayTab(
     vm: LowCoreViewModel,
     onCreateInstance: () -> Unit,
     onOpenAccounts: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onRequestOptimize: (InstanceInfo) -> Unit
 ) {
     val activeInst = state.instances.firstOrNull { it.id == state.config.activeInstanceId }
     val activeAcc = state.config.accounts.firstOrNull { it.id == state.config.activeAccountId }
@@ -580,7 +827,7 @@ private fun PlayTab(
                     }
                     if (activeInst.loader.equals("Fabric", ignoreCase = true)) {
                         OutlinedButton(
-                            onClick = { vm.runFullOptimization(activeInst) },
+                            onClick = { onRequestOptimize(activeInst) },
                             enabled = !state.busy,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
@@ -642,7 +889,8 @@ private fun InstancesTab(
     palette: LowCoreThemePalette,
     state: UiState,
     vm: LowCoreViewModel,
-    onCreateInstance: () -> Unit
+    onCreateInstance: () -> Unit,
+    onRequestOptimize: (InstanceInfo) -> Unit
 ) {
     // Collapsible dropdown state per instance — collapsed by default so the instances list stays clean!
     var expandedModsInstanceId by remember { mutableStateOf<String?>(null) }
@@ -698,7 +946,7 @@ private fun InstancesTab(
                         }
                         if (inst.loader.equals("Fabric", ignoreCase = true)) {
                             IconButton(
-                                onClick = { vm.runFullOptimization(inst) },
+                                onClick = { onRequestOptimize(inst) },
                                 enabled = !state.busy
                             ) {
                                 Icon(Icons.Default.Bolt, contentDescription = "Optimize", tint = palette.accent)
@@ -840,7 +1088,8 @@ private fun InstancesTab(
 private fun ContentBrowserTab(
     palette: LowCoreThemePalette,
     state: UiState,
-    vm: LowCoreViewModel
+    vm: LowCoreViewModel,
+    onRequestInstall: (ModrinthHit) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var projectType by remember { mutableStateOf("mod") }
@@ -889,6 +1138,9 @@ private fun ContentBrowserTab(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(state.modrinthResults, key = { it.projectId }) { hit ->
+                    val riskHint = remember(hit.slug, hit.title, hit.projectType) {
+                        if (hit.projectType == "mod") FullOptimizer.getServerRiskWarning(hit.slug, hit.title) else null
+                    }
                     CardSurface(palette) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             AsyncImage(
@@ -901,7 +1153,29 @@ private fun ContentBrowserTab(
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(hit.title, color = palette.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        hit.title,
+                                        color = palette.text,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (riskHint != null) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "SERVER RISK",
+                                            color = Color.Black,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier
+                                                .background(Color(0xFFF59E0B), RoundedCornerShape(4.dp))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
                                 Text("by ${hit.author} • ${hit.downloads / 1000}K DLs", color = palette.textSub, fontSize = 11.sp)
                                 Text(
                                     hit.description,
@@ -915,7 +1189,7 @@ private fun ContentBrowserTab(
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                onClick = { vm.installModrinthContent(hit) },
+                                onClick = { onRequestInstall(hit) },
                                 enabled = !state.busy,
                                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                                 shape = RoundedCornerShape(8.dp),

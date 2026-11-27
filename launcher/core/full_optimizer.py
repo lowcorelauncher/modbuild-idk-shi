@@ -129,6 +129,8 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "alt_slugs": [],
         "conflicts_with": ["radium"],
         "category": "Tick & Physics Engine",
+        "server_risk": True,
+        "risk_reason": "Modifies physics & collision math (primarily helps singleplayer; some strict PvP anticheats flag physics-altering mods).",
     },
     {
         "slug": "radium",
@@ -138,6 +140,8 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "alt_slugs": [],
         "conflicts_with": ["lithium"],
         "category": "Tick & Physics Engine",
+        "server_risk": True,
+        "risk_reason": "Modifies physics & collision math (primarily helps singleplayer; some strict servers flag physics-altering mods).",
     },
     {
         "slug": "c2me-fabric",
@@ -205,6 +209,8 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["modernfix"],
         "alt_slugs": [],
         "category": "Memory & Startup",
+        "server_risk": True,
+        "risk_reason": "Injects deep core game & entity mixins; occasionally flagged by strict server modlists or anticheats.",
     },
     {
         "slug": "memoryleakfix",
@@ -221,6 +227,8 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["fastload"],
         "alt_slugs": [],
         "category": "World Load Speed",
+        "server_risk": True,
+        "risk_reason": "Alters chunk & world join timing; can cause early-join position/packet desync flags on strict servers.",
     },
     {
         "slug": "fastquit",
@@ -238,6 +246,8 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["badoptimizations", "bad_optimizations"],
         "alt_slugs": [],
         "category": "Micro-Optimizations",
+        "server_risk": True,
+        "risk_reason": "Modifies client tick & update loops; some competitive servers disallow or flag tick-altering mods.",
     },
     {
         "slug": "krypton",
@@ -246,6 +256,8 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["krypton"],
         "alt_slugs": [],
         "category": "Network Stack",
+        "server_risk": True,
+        "risk_reason": "Replaces Netty networking & packet flushing; can trigger strict packet-timing anticheats (Grim, Polar, Watchdog).",
     },
     {
         "slug": "clumps",
@@ -278,6 +290,8 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["debugify"],
         "alt_slugs": [],
         "category": "Vanilla Bug & Lag Fixes",
+        "server_risk": True,
+        "risk_reason": "Patches vanilla movement, input, and hit-delay bugs — frequently flagged by anticheats or disallowed on multiplayer servers.",
     },
     {
         "slug": "language-reload",
@@ -294,6 +308,8 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["rrls", "remove-reloading-screen"],
         "alt_slugs": ["remove-reloading-screen"],
         "category": "Async Resource Reload",
+        "server_risk": True,
+        "risk_reason": "Lets you move/interact while server resource packs reload; restricted on some multiplayer servers.",
     },
     {
         "slug": "modmenu",
@@ -318,8 +334,59 @@ COMMON_DEPENDENCY_MOD_IDS: Dict[str, List[str]] = {
 }
 
 
+# Extra well-known Modrinth mods that commonly trigger bans or are disallowed on multiplayer servers
+EXTRA_SERVER_RISK_MODS: Dict[str, str] = {
+    "freecam": "Lets you detach your camera and look through walls — banned on almost all multiplayer/PvP servers.",
+    "tweakeroo": "Includes automated placement, freecam, and client movement tweaks — banned on many competitive servers.",
+    "litematica": "Easy-place / printer features can trigger anticheats or break server rules on many servers.",
+    "xaerosminimap": "Entity/cave radar on minimaps is disallowed on many PvP & competitive servers (use Fair-Play edition if allowed).",
+    "xaerosworldmap": "World map / radar features are restricted on some competitive servers.",
+    "journeymap": "Entity & cave radar features are disallowed on many multiplayer servers.",
+    "inventoryprofilesnext": "Automated inventory sorting/refilling sends fast click packets that can trigger anticheat bans.",
+    "itemscroller": "Fast crafting/scrolling packet macros can trigger anticheat bans on strict servers.",
+    "chesttracker": "Stores container contents across worlds; disallowed on some competitive servers.",
+    "baritone": "Automated pathfinding/bot mod — strictly banned on virtually all multiplayer servers.",
+}
+
+
 def norm_token(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def get_catalog_risk_mods(loader: str = "Fabric") -> List[dict]:
+    """Return list of catalog optimization mods flagged as potentially risky on multiplayer servers."""
+    target_loader = (loader or "Fabric").strip().lower()
+    if target_loader == "vanilla":
+        target_loader = "fabric"
+    return [
+        {
+            "slug": m["slug"],
+            "name": m["name"],
+            "reason": m.get("risk_reason", "May trigger anticheats or be disallowed on some multiplayer servers."),
+        }
+        for m in FULL_OPTIMIZATION_CATALOG
+        if m.get("server_risk") and target_loader in m.get("loaders", [])
+    ]
+
+
+def get_server_risk_warning(slug: str = "", title: str = "") -> Optional[str]:
+    """Return a ban-risk warning reason if the given mod slug/title is known to be risky on multiplayer servers."""
+    tokens = {norm_token(slug), norm_token(title)}
+    tokens.discard("")
+    if not tokens:
+        return None
+    for spec in FULL_OPTIMIZATION_CATALOG:
+        if not spec.get("server_risk"):
+            continue
+        spec_tokens = {norm_token(spec.get("slug", "")), norm_token(spec.get("name", ""))}
+        for mid in spec.get("mod_ids") or []:
+            spec_tokens.add(norm_token(mid))
+        if tokens & spec_tokens:
+            return spec.get("risk_reason") or "May trigger anticheats or be disallowed on some multiplayer servers."
+    for key, reason in EXTRA_SERVER_RISK_MODS.items():
+        if any(key in t for t in tokens):
+            return reason
+    return None
 
 
 def _filename_base_token(filename: str) -> str:
@@ -574,13 +641,17 @@ def apply_full_optimization(
     loader: str = "Fabric",
     inst_mgr=None,
     upgrade_vanilla_to_fabric: bool = True,
+    include_risky_mods: bool = False,
     progress_cb: Optional[Callable[[str, int, int], None]] = None,
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> dict:
     """
-    Install EVERY compatible optimization mod + its Modrinth required dependencies
+    Install compatible optimization mods + their Modrinth required dependencies
     for (mc_version, loader) into <instance_dir>/mods/ without ever duplicating
     FPS/performance mods the user already has.
+    When include_risky_mods is False (default Safe Multiplayer Mode), skips mods
+    that modify ticks, networking, physics, or vanilla bug fixes (Debugify,
+    BadOptimizations, Krypton, ModernFix, Lithium/Radium, RRLS, Fastload).
     """
     import requests
 
@@ -682,6 +753,15 @@ def apply_full_optimization(
 
     legacy_skip_slugs = {"immediatelyfast", "rrls", "moreculling", "enhanced-block-entities", "c2me-fabric"}
     catalog = [m for m in FULL_OPTIMIZATION_CATALOG if loader_key in m.get("loaders", [])]
+    skipped_risky: List[str] = []
+    if not include_risky_mods:
+        skipped_risky = [m["name"] for m in catalog if m.get("server_risk")]
+        catalog = [m for m in catalog if not m.get("server_risk")]
+        if skipped_risky:
+            emit_log(
+                "[OPT] Safe Multiplayer Mode active — skipped anticheat/server-sensitive mods: "
+                + ", ".join(skipped_risky)
+            )
     if legacy_gpu:
         emit_log(
             f"[GPU] Legacy GPU detected ({legacy_gpu}) — skipping OpenGL 4.4+/heavy-thread mods "
@@ -938,6 +1018,8 @@ def apply_full_optimization(
         "dependencies_added": dependencies_added,
         "skipped_unavailable": skipped_unavailable,
         "skipped_conflicts": skipped_conflicts,
+        "skipped_risky": skipped_risky,
+        "include_risky_mods": include_risky_mods,
         "tuned_configs": tuned_configs,
         "loader": norm_loader,
         "mc_version": mc_version,
@@ -995,4 +1077,147 @@ def sanitize_legacy_gpu_mods(instance_dir: str, log_cb: Optional[Callable[[str],
     except Exception:
         pass
     return disabled
+
+
+def scan_instances_for_risky_mods(instances: List[dict]) -> List[dict]:
+    """
+    Scan all provided instances' mods/ folders for enabled .jar files matching any
+    server/anticheat-sensitive optimization mod (Debugify, BadOptimizations, Krypton,
+    ModernFix, Lithium/Radium, Remove Reloading Screen, Fastload).
+    Returns list of dicts: {instance_name, instance_dir, mod_name, slug, file_name, reason}.
+    """
+    risk_specs = [m for m in FULL_OPTIMIZATION_CATALOG if m.get("server_risk")]
+    # Precompute normalized tokens for each risky spec
+    spec_token_pairs = []
+    for spec in risk_specs:
+        toks = {norm_token(spec.get("slug", "")), norm_token(spec.get("name", ""))}
+        for mid in spec.get("mod_ids") or []:
+            toks.add(norm_token(mid))
+        for alt in spec.get("alt_slugs") or []:
+            toks.add(norm_token(alt))
+        toks.discard("")
+        spec_token_pairs.append((spec, toks))
+
+    found: List[dict] = []
+    seen_paths: Set[str] = set()
+
+    for inst in instances or []:
+        if not isinstance(inst, dict):
+            continue
+        inst_dir = str(inst.get("path") or "").strip()
+        inst_name = str(inst.get("name") or os.path.basename(inst_dir) or "Instance").strip()
+        if not inst_dir or not os.path.isdir(inst_dir):
+            continue
+        mods_dir = os.path.join(inst_dir, "mods")
+        if not os.path.isdir(mods_dir):
+            continue
+        try:
+            entries = sorted(os.listdir(mods_dir))
+        except OSError:
+            continue
+
+        for fname in entries:
+            if not fname.lower().endswith(".jar"):
+                continue
+            full_path = os.path.join(mods_dir, fname)
+            if not os.path.isfile(full_path):
+                continue
+
+            jar_tokens: Set[str] = set()
+            bt = _filename_base_token(fname)
+            if bt:
+                jar_tokens.add(bt)
+            try:
+                with zipfile.ZipFile(full_path, "r") as zf:
+                    names = set(zf.namelist())
+                    if "fabric.mod.json" in names:
+                        meta = json.loads(zf.read("fabric.mod.json").decode("utf-8", errors="ignore"))
+                        for mid in [meta.get("id", ""), meta.get("name", "")] + list(meta.get("provides") or []):
+                            if isinstance(mid, str) and mid.strip():
+                                jar_tokens.add(norm_token(mid))
+                    elif "quilt.mod.json" in names:
+                        ql = (json.loads(zf.read("quilt.mod.json").decode("utf-8", errors="ignore")) or {}).get("quilt_loader", {})
+                        if ql.get("id"):
+                            jar_tokens.add(norm_token(str(ql["id"])))
+                        mname = (ql.get("metadata") or {}).get("name", "")
+                        if mname:
+                            jar_tokens.add(norm_token(str(mname)))
+                    else:
+                        for tp in ("META-INF/mods.toml", "META-INF/neoforge.mods.toml"):
+                            if tp in names:
+                                raw = zf.read(tp).decode("utf-8", errors="ignore")
+                                for m in re.finditer(r'modId\s*=\s*["\']([^"\']+)["\']', raw):
+                                    jar_tokens.add(norm_token(m.group(1)))
+                                break
+            except Exception:
+                pass
+
+            jar_tokens.discard("")
+            for spec, stoks in spec_token_pairs:
+                if jar_tokens & stoks:
+                    key = os.path.normcase(os.path.abspath(full_path))
+                    if key not in seen_paths:
+                        seen_paths.add(key)
+                        found.append({
+                            "instance_name": inst_name,
+                            "instance_dir": inst_dir,
+                            "mod_name": spec["name"],
+                            "slug": spec["slug"],
+                            "file_name": fname,
+                            "reason": spec.get("risk_reason") or "May trigger anticheats or be disallowed on some multiplayer servers.",
+                        })
+                    break
+
+    return found
+
+
+def remove_risky_mods_from_instances(hits: List[dict]) -> int:
+    """
+    Delete all flagged risky mod .jar files returned by scan_instances_for_risky_mods
+    and clean matching entries from .lowcore_content_manifest.json if present.
+    Returns number of jar files removed.
+    """
+    removed = 0
+    touched_dirs: Dict[str, Set[str]] = {}
+    for h in hits or []:
+        inst_dir = str(h.get("instance_dir") or "")
+        fname = str(h.get("file_name") or "")
+        if not inst_dir or not fname:
+            continue
+        jar_path = os.path.join(inst_dir, "mods", fname)
+        if os.path.isfile(jar_path):
+            try:
+                os.remove(jar_path)
+                removed += 1
+                touched_dirs.setdefault(inst_dir, set()).add(fname.lower())
+            except OSError:
+                pass
+
+    # Clean up manifest entries for deleted jars so Content Browser reflects removal
+    for inst_dir, removed_names in touched_dirs.items():
+        m_path = os.path.join(inst_dir, ".lowcore_content_manifest.json")
+        if not os.path.isfile(m_path):
+            continue
+        try:
+            with open(m_path, "r", encoding="utf-8") as f:
+                data = json.load(f) or {}
+            mods_bucket = data.get("mods")
+            if isinstance(mods_bucket, dict):
+                to_del = []
+                for pid, meta in mods_bucket.items():
+                    if not isinstance(meta, dict):
+                        continue
+                    files = [os.path.basename(str(x)).lower() for x in (meta.get("files") or [])]
+                    if files and all(fn in removed_names for fn in files):
+                        to_del.append(pid)
+                for pid in to_del:
+                    mods_bucket.pop(pid, None)
+                if to_del:
+                    with open(m_path, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=2)
+        except Exception:
+            pass
+
+    return removed
+
 

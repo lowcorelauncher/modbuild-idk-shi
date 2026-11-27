@@ -21,7 +21,6 @@ from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QIcon
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from core.config import ConfigManager
-from ui.main_window import MainWindow
 
 _CRASH_LOG_FH = None
 
@@ -148,7 +147,13 @@ def main():
         app.setWindowIcon(QIcon(target_icon))
 
     config = ConfigManager()
-    window = MainWindow(config)
+    use_classic = "--classic" in sys.argv
+    if use_classic:
+        from ui.main_window import MainWindow
+        window = MainWindow(config)
+    else:
+        from ui.lowcore_shell import LowCoreShellWindow
+        window = LowCoreShellWindow(config)
     state["window"] = window
 
     if window.windowIcon().isNull() and os.path.exists(target_icon):

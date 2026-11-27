@@ -1,15 +1,48 @@
 @import "tailwindcss";
 
+:root {
+  --lc-bg: #090C10;
+  --lc-card: #121721;
+  --lc-card-glass: rgba(18, 23, 33, 0.82);
+  --lc-border: #1F2937;
+  --lc-text: #F8FAFC;
+  --lc-sub: #94A3B8;
+  --lc-accent: #10B981;
+  --lc-accent-2: #06B6D4;
+  --lc-input: #0D1117;
+}
+
 @layer base {
   body {
     font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-    background-color: #111214;
-    color: #F1F3F5;
+    background-color: var(--lc-bg);
+    color: var(--lc-text);
   }
 
   code,
   pre,
   .font-mono {
     font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
   }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle native desktop scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #1F2937;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
 }

@@ -40,7 +40,9 @@ data class UiState(
     val serverPing: ServerPingResult? = null,
     val updateInfo: UpdateInfo? = null,
     val bannerMessage: String = "",
-    val showChangelogModal: Boolean = false
+    val showChangelogModal: Boolean = false,
+    val showLegacyRiskyCleanupModal: Boolean = false,
+    val detectedRiskyMods: List<DetectedRiskyMod> = emptyList()
 )
 
 class LowCoreViewModel(application: Application) : AndroidViewModel(application) {
@@ -89,8 +91,61 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissChangelog() {
-        store.update { it.copy(changelogShownVersion = Version.APP_VERSION) }
-        _state.update { it.copy(showChangelogModal = false, config = store.load()) }
+        val currentCfg = store.load()
+        val needsCleanup = currentCfg.riskyModCleanupShownVersion != Version.APP_VERSION
+        val updatedCfg = store.update { it.copy(changelogShownVersion = Version.APP_VERSION) }
+        _state.update { it.copy(showChangelogModal = false, config = updatedCfg) }
+        if (needsCleanup) {
+            triggerLegacyRiskyModsScan()
+        }
+    }
+
+    fun triggerLegacyRiskyModsScan() {
+        viewModelScope.launch {
+            val hits = withContext(Dispatchers.IO) {
+                runCatching {
+                    FullOptimizer.scanInstancesForRiskyMods(instanceMgr, instanceMgr.listInstances())
+                }.getOrDefault(emptyList())
+            }
+            val cfg = store.update { it.copy(riskyModCleanupShownVersion = Version.APP_VERSION) }
+            _state.update {
+                it.copy(
+                    config = cfg,
+                    detectedRiskyMods = hits,
+                    showLegacyRiskyCleanupModal = true
+                )
+            }
+        }
+    }
+
+    fun dismissLegacyRiskyCleanup() {
+        val cfg = store.update { it.copy(riskyModCleanupShownVersion = Version.APP_VERSION) }
+        _state.update {
+            it.copy(
+                config = cfg,
+                showLegacyRiskyCleanupModal = false
+            )
+        }
+    }
+
+    fun removeAllDetectedRiskyMods() {
+        val hits = _state.value.detectedRiskyMods
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) {
+                FullOptimizer.removeDetectedRiskyMods(instanceMgr, hits)
+            }
+            val cfg = store.update { it.copy(riskyModCleanupShownVersion = Version.APP_VERSION) }
+            log("[OPT] Removed $removed previously auto-installed server-risky mod(s).")
+            _state.update {
+                it.copy(
+                    config = cfg,
+                    showLegacyRiskyCleanupModal = false,
+                    detectedRiskyMods = emptyList(),
+                    installedMods = instanceMgr.listInstalledMods(cfg.activeInstanceId),
+                    bannerMessage = "Removed $removed server-risky mod(s). You are now in Safe Multiplayer Mode!"
+                )
+            }
+        }
     }
 
     fun openChangelog() {
@@ -124,6 +179,7 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
         val mods = instanceMgr.listInstalledMods(cfg.activeInstanceId)
         val isPro = licenseMgr.isUnlocked(cfg)
         val showCl = cfg.changelogShownVersion != Version.APP_VERSION
+        val needsCleanup = !showCl && cfg.riskyModCleanupShownVersion != Version.APP_VERSION
 
         _state.update {
             it.copy(
@@ -135,6 +191,9 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
                 isPro = isPro,
                 showChangelogModal = showCl
             )
+        }
+        if (needsCleanup) {
+            triggerLegacyRiskyModsScan()
         }
     }
 
@@ -264,9 +323,10 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
         _state.update { it.copy(installedMods = instanceMgr.listInstalledMods(id)) }
     }
 
-    fun runFullOptimization(instance: InstanceInfo) {
+    fun runFullOptimization(instance: InstanceInfo, includeRiskyMods: Boolean = false) {
+        val modeLabel = if (includeRiskyMods) "All Mods" else "Safe Multiplayer"
         app.runBackgroundTask(
-            title = "Optimizing ${instance.name}",
+            title = "Optimizing ${instance.name} ($modeLabel)",
             initialMessage = "Starting Full FPS Optimization...",
             onCompleteBanner = { msg ->
                 refreshAll()
@@ -279,6 +339,7 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
                 mcVersion = instance.mcVersion,
                 loader = instance.loader,
                 mobileSafe = _state.value.config.mobileSafeAutoOpt,
+                includeRiskyMods = includeRiskyMods,
                 onProgress = { msg, cur, tot ->
                     val pct = if (tot > 0) (cur * 100 / tot) else 0
                     updateProgress(msg, pct)
@@ -286,7 +347,7 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
                 onLog = { log(it) }
             )
             instanceMgr.saveInstanceMeta(instance.copy(autoOptimized = true))
-            "Full Optimization: +${sum.newlyAdded.size} mods, ${sum.alreadyPresent.size} kept, ${sum.tunedConfigs.size} configs tuned."
+            "Full Optimization ($modeLabel): +${sum.newlyAdded.size} mods, ${sum.alreadyPresent.size} kept, ${sum.tunedConfigs.size} configs tuned."
         }
     }
 
@@ -551,6 +612,7 @@ class LowCoreViewModel(application: Application) : AndroidViewModel(application)
                         mcVersion = inst.mcVersion,
                         loader = inst.loader,
                         mobileSafe = cfg.mobileSafeAutoOpt,
+                        includeRiskyMods = false,
                         onProgress = { msg, cur, tot ->
                             updateProgress(msg, if (tot > 0) cur * 30 / tot else 10)
                         },

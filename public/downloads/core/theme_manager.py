@@ -1,5 +1,23 @@
 class ThemeManager:
     THEMES = {
+        "LowCore Obsidian": {
+            "bg": "#090C10",
+            "card_bg": "#121721",
+            "border": "#1F2937",
+            "text": "#F8FAFC",
+            "text_sub": "#94A3B8",
+            "accent": "#10B981",
+            "accent_secondary": "#06B6D4",
+            "accent_hover": "#059669",
+            "pill_bg": "#161D29",
+            "pill_hover": "#1E293B",
+            "input_bg": "#0D1117",
+            "dropdown_popup_bg": "#121721",
+            "item_hover": "#1B2433",
+            "status_text": "#CBD5E1",
+            "accent_text": "#04130D",
+            "is_light": False
+        },
         "Dark Mode": {
             "bg": "#121316",
             "card_bg": "#1A1B20",
@@ -826,3 +844,7 @@ class ThemeManager:
                 border-radius: 4px;
             }}
         """
+
+
+THEMES = ThemeManager.THEMES
+

@@ -44,24 +44,17 @@ from core.i18n import I18n, LANGUAGE_META
 
 
 TOS_VERSION = "1.2"
-WHATS_NEW_KEY = "update_changelog_shown_v1_3_2"
+WHATS_NEW_KEY = "update_changelog_shown_v1_3_3"
+RISKY_MOD_CLEANUP_KEY = "risky_mod_cleanup_shown_v1_3_3"
 SUPPORTED_MC_VERSIONS = ("1.21.1", "1.21.4", "1.21.5", "1.21.8", "1.21.11", "26.1.2", "26.2", "26.3")
 
 IN_APP_CHANGELOG_SECTIONS = (
     (
-        "NEW IN v1.3.2",
+        "NEW IN v1.3.3",
         (
-            "Frosted-Glass In-Game Mod Menu (lowcore.jar): Fullscreen airy frosted-glass ClickGUI across all 8 Fabric MC versions (1.21.1–26.3) with live mini-preview module cards, one-click sub-option pills, floating bottom dock, slide-over Settings drawer, and redesigned Cosmetics & Themes views.",
-            "Upgraded In-Game HUD & Target HUD: New Frosted Glass default theme, translucent rounded HUD pills, new Clock widget (24h / Seconds), tabular Coordinates, two-line Potion Effects, and redesigned Target HUD with glowing accent bar, floating COMBO badge, distance pill, and auto-hide when out of combat.",
-            "Fixed 0xc000001d Illegal Instruction Crash on Pre-Haswell CPUs: Replaced C fmod()/FMA3 math in UI animations and rebuilt with universal x86-64 compatibility so older Intel Core (2nd/3rd Gen) & AMD CPUs never crash during Full Optimization.",
-        ),
-    ),
-    (
-        "RECENT IMPROVEMENTS & STABILITY",
-        (
-            "Discord Rich Presence Skin Face & Privacy Controls (Settings -> General): Shows your live Minecraft head next to the LowCore icon with individual toggles for Skin, Username, MC Version, Activity, and Playtime.",
-            "Fixed Windows Event ID 1005 & Java Download Freezes: Removed aggressive EmptyWorkingSet memory eviction, throttled OpenJDK download progress callbacks, and added legacy Intel HD 2000–4600 GPU & low-RAM protection.",
-            "Windows & Linux Stability: Fixed 64-bit Windows process handles, Discord RPC pipe teardown, automatic crash logging (~/.lowcorelauncher/launcher_crash.log), and in-app Updates-tab changelog.",
+            "Server Ban Risk Warnings & Safe Multiplayer Mode: Added clear warning confirmations before installing anticheat/server-sensitive optimization mods (Debugify, BadOptimizations, Krypton, ModernFix, Lithium/Radium, Remove Reloading Screen, Fastload) or restricted Modrinth mods. First-launch auto-optimization and Pro Kits now default to Safe Multiplayer Mode.",
+            "Existing-Instance Risky Mod Cleanup: Right after closing this v1.3.3 changelog, LowCore scans all of your existing instances for previously auto-installed server-sensitive mods and lets you remove them in one click so you stay safe on multiplayer servers.",
+            "LowCore Android v1.3.3 Updates: Native Android APK now ships with the official LowCore app icon, full Mojang Minecraft version selector, true background downloads with live notification progress, account-gated Play, collapsible instance mod lists, and the same server-risk warnings & 1-click cleanup tool.",
         ),
     ),
 )
@@ -3404,6 +3397,7 @@ class LaunchWorker(QRunnable):
                             loader=self.loader,
                             inst_mgr=self.inst_mgr,
                             upgrade_vanilla_to_fabric=True,
+                            include_risky_mods=False,
                             progress_cb=lambda msg, cur, tot: self.signals.progress.emit(msg, cur, max(1, tot)),
                             log_cb=lambda line: self.signals.log.emit(line),
                         )
@@ -4231,12 +4225,13 @@ class FullOptimizeSignals(QObject):
 class FullOptimizeWorker(QRunnable):
     """Installs EVERY missing compatible optimization mod + required dependencies across one or more instances."""
 
-    def __init__(self, root_dir: str, inst_mgr, instances: list, upgrade_vanilla: bool = True):
+    def __init__(self, root_dir: str, inst_mgr, instances: list, upgrade_vanilla: bool = True, include_risky_mods: bool = False):
         super().__init__()
         self.root_dir = root_dir
         self.inst_mgr = inst_mgr
         self.instances = list(instances or [])
         self.upgrade_vanilla = upgrade_vanilla
+        self.include_risky_mods = include_risky_mods
         self.signals = FullOptimizeSignals()
 
     def run(self):
@@ -4260,6 +4255,7 @@ class FullOptimizeWorker(QRunnable):
                     loader=loader,
                     inst_mgr=self.inst_mgr,
                     upgrade_vanilla_to_fabric=self.upgrade_vanilla,
+                    include_risky_mods=self.include_risky_mods,
                     progress_cb=lambda msg, cur, tot, iname=inst_name, ii=i_idx: self.signals.progress.emit(
                         f"[{iname}] {msg}" if total_insts > 1 else msg,
                         int(((ii * tot + cur) / max(1, total_insts * max(1, tot))) * 100),
@@ -4528,10 +4524,185 @@ class LowCoreLoadingBar(QWidget):
         p.end()
 
 
+class ServerRiskWarningDialog(FramelessDialog):
+    """Multiplayer / Anticheat safety confirmation dialog before installing server-sensitive mods."""
+
+    def __init__(
+        self,
+        theme_name: str = "Dark Mode",
+        title: str = "Multiplayer Server Safety Warning",
+        intro_text: str = "",
+        risk_items: list = None,
+        single_mod_mode: bool = False,
+        parent=None,
+    ):
+        super().__init__(theme_name=theme_name, title=title, parent=parent)
+        self.set_dialog_size(580, 440 if not single_mod_mode else 310, min_w=480, min_h=280)
+        self.choice = "cancel"
+        t = ThemeManager.get_theme_data(theme_name)
+
+        lay = self.body_layout
+        lay.setContentsMargins(24, 16, 24, 20)
+        lay.setSpacing(12)
+
+        hdr = QLabel("WARNING: Some mods may be bannable on multiplayer servers")
+        hdr.setWordWrap(True)
+        hdr.setStyleSheet("font-size: 15px; font-weight: 800; color: #F59E0B; background: transparent; border: none;")
+        lay.addWidget(hdr)
+
+        desc = QLabel(
+            intro_text
+            or "Certain optimization mods alter client ticks, networking, physics, or vanilla bug behavior and may trigger anticheats (Hypixel Watchdog, Grim, Polar, etc.) or break strict server rules."
+        )
+        desc.setWordWrap(True)
+        desc.setStyleSheet(f"font-size: 12px; color: {t['text_sub']}; background: transparent; border: none;")
+        lay.addWidget(desc)
+
+        if risk_items:
+            lines = []
+            for item in risk_items:
+                if isinstance(item, dict):
+                    lines.append(f"• {item.get('name', 'Mod')}: {item.get('reason', '')}")
+                else:
+                    lines.append(f"• {item}")
+            box = QPlainTextEdit("\n".join(lines))
+            box.setReadOnly(True)
+            box.setStyleSheet(
+                f"background-color: {t['input_bg']}; color: {t['text']}; border: 1px solid {t['border']};"
+                "border-radius: 10px; padding: 10px; font-size: 12px;"
+            )
+            lay.addWidget(box, stretch=1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        btn_cancel = AnimatedButton("Cancel")
+        btn_cancel.setFixedHeight(38)
+        btn_cancel.clicked.connect(self._choose_cancel)
+        btn_row.addWidget(btn_cancel)
+        btn_row.addStretch()
+
+        if single_mod_mode:
+            btn_proceed = AnimatedButton("Install Anyway (Accept Risk)")
+            btn_proceed.setObjectName("PlayButton")
+            btn_proceed.setFixedHeight(38)
+            btn_proceed.clicked.connect(self._choose_all)
+            btn_row.addWidget(btn_proceed)
+        else:
+            btn_all = AnimatedButton("Install All (Accept Risk)")
+            btn_all.setFixedHeight(38)
+            btn_all.clicked.connect(self._choose_all)
+            btn_row.addWidget(btn_all)
+
+            btn_safe = AnimatedButton("Safe Multiplayer Only (Recommended)")
+            btn_safe.setObjectName("PlayButton")
+            btn_safe.setFixedHeight(38)
+            btn_safe.clicked.connect(self._choose_safe)
+            btn_row.addWidget(btn_safe)
+
+        lay.addLayout(btn_row)
+
+    def _choose_safe(self):
+        self.choice = "safe"
+        self.accept()
+
+    def _choose_all(self):
+        self.choice = "all"
+        self.accept()
+
+    def _choose_cancel(self):
+        self.choice = "cancel"
+        self.reject()
+
+
+class LegacyRiskyModsCleanupDialog(FramelessDialog):
+    """Post-changelog warning & 1-click removal dialog for server-risky mods auto-installed by previous LowCore updates."""
+
+    def __init__(self, hits: list, theme_name: str = "Dark Mode", parent=None):
+        super().__init__(
+            theme_name=theme_name,
+            title="Multiplayer Safety Check — Previously Auto-Installed Mods",
+            parent=parent,
+        )
+        self.hits = list(hits or [])
+        self.set_dialog_size(600, 440 if self.hits else 290, min_w=500, min_h=260)
+        t = ThemeManager.get_theme_data(theme_name)
+
+        lay = self.body_layout
+        lay.setContentsMargins(24, 16, 24, 20)
+        lay.setSpacing(12)
+
+        hdr = QLabel("WARNING: Previous LowCore updates auto-installed mods that may be bannable on some servers")
+        hdr.setWordWrap(True)
+        hdr.setStyleSheet("font-size: 14px; font-weight: 800; color: #F59E0B; background: transparent; border: none;")
+        lay.addWidget(hdr)
+
+        desc = QLabel(
+            "Earlier LowCore versions automatically installed optimization mods such as Debugify, BadOptimizations, "
+            "Krypton, ModernFix, Lithium/Radium, Remove Reloading Screen, and Fastload. Some multiplayer servers "
+            "(Hypixel, DonutSMP, strict PvP anticheats) may flag or ban for mods that alter ticks, networking, physics, "
+            "or vanilla bug fixes."
+        )
+        desc.setWordWrap(True)
+        desc.setStyleSheet(f"font-size: 12px; color: {t['text_sub']}; background: transparent; border: none;")
+        lay.addWidget(desc)
+
+        if self.hits:
+            found_lbl = QLabel(f"Found {len(self.hits)} flagged mod(s) across your existing instances:")
+            found_lbl.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {t['text']}; background: transparent; border: none;")
+            lay.addWidget(found_lbl)
+
+            lines = [
+                f"• [{h.get('instance_name', 'Instance')}] {h.get('mod_name', 'Mod')} ({h.get('filename', '')}) — {h.get('reason', '')}"
+                for h in self.hits
+            ]
+            box = QPlainTextEdit("\n".join(lines))
+            box.setReadOnly(True)
+            box.setStyleSheet(
+                f"background-color: {t['input_bg']}; color: {t['text']}; border: 1px solid {t['border']};"
+                "border-radius: 10px; padding: 10px; font-size: 12px;"
+            )
+            lay.addWidget(box, stretch=1)
+
+            btn_row = QHBoxLayout()
+            btn_row.setSpacing(10)
+
+            btn_keep = AnimatedButton("Keep Them (Accept Risk)")
+            btn_keep.setFixedHeight(40)
+            btn_keep.clicked.connect(self.reject)
+            btn_row.addWidget(btn_keep)
+
+            btn_row.addStretch()
+
+            btn_remove = AnimatedButton(f"Remove All {len(self.hits)} Flagged Mod(s) (Recommended)")
+            btn_remove.setObjectName("PlayButton")
+            btn_remove.setFixedHeight(40)
+            btn_remove.clicked.connect(self.accept)
+            btn_row.addWidget(btn_remove)
+
+            lay.addLayout(btn_row)
+        else:
+            ok_lbl = QLabel(
+                "Scan complete: None of these flagged mods are currently installed in your instances — you're already safe for multiplayer!"
+            )
+            ok_lbl.setWordWrap(True)
+            ok_lbl.setStyleSheet(
+                f"background-color: {t['input_bg']}; color: #22C55E; border: 1px solid {t['border']};"
+                "border-radius: 10px; padding: 12px; font-size: 12px; font-weight: 700;"
+            )
+            lay.addWidget(ok_lbl)
+
+            btn_ok = AnimatedButton("Got it")
+            btn_ok.setObjectName("PlayButton")
+            btn_ok.setFixedHeight(40)
+            btn_ok.clicked.connect(self.reject)
+            lay.addWidget(btn_ok)
+
+
 class FullOptimizeProgressDialog(FramelessDialog):
     """Frameless progress + summary dialog for the Fully Optimized mod suite installer."""
 
-    def __init__(self, root_dir: str, inst_mgr, instances: list, theme_name: str = "Dark Mode", upgrade_vanilla: bool = True, parent=None):
+    def __init__(self, root_dir: str, inst_mgr, instances: list, theme_name: str = "Dark Mode", upgrade_vanilla: bool = True, include_risky_mods: bool = False, parent=None):
         super().__init__(theme_name=theme_name, title="Fully Optimized — FPS Mod Suite", parent=parent)
         self.set_dialog_size(600, 460, min_w=520, min_h=400)
         self._busy = True
@@ -4546,7 +4717,8 @@ class FullOptimizeProgressDialog(FramelessDialog):
         if len(instances) > 3:
             names_lbl += f" (+{len(instances) - 3} more)"
 
-        self.lbl_title = QLabel(f"Optimizing: {names_lbl}")
+        mode_tag = "All Mods" if include_risky_mods else "Safe Multiplayer Mode"
+        self.lbl_title = QLabel(f"Optimizing: {names_lbl} ({mode_tag})")
         self.lbl_title.setStyleSheet(f"font-size: 16px; font-weight: 800; color: {t['text']}; background: transparent; border: none;")
         lay.addWidget(self.lbl_title)
 
@@ -4579,7 +4751,13 @@ class FullOptimizeProgressDialog(FramelessDialog):
         btn_row.addWidget(self.btn_done)
         lay.addLayout(btn_row)
 
-        worker = FullOptimizeWorker(root_dir, inst_mgr, instances, upgrade_vanilla=upgrade_vanilla)
+        worker = FullOptimizeWorker(
+            root_dir,
+            inst_mgr,
+            instances,
+            upgrade_vanilla=upgrade_vanilla,
+            include_risky_mods=include_risky_mods,
+        )
         self._active_worker = worker
         worker.signals.progress.connect(self._on_progress)
         worker.signals.log.connect(self._on_log)
@@ -8256,6 +8434,8 @@ class MainWindow(QMainWindow):
         if not bool(self.config.get(WHATS_NEW_KEY, False)):
             self.config.set(WHATS_NEW_KEY, True)
             self.open_whats_new_dialog()
+        elif not bool(self.config.get(RISKY_MOD_CLEANUP_KEY, False)):
+            self._run_legacy_risky_mods_cleanup()
 
     def open_tos_dialog(self, require_acceptance: bool = False) -> bool:
         already = bool(self.config.get("tos_accepted", False)) and (self.config.get("tos_version", "") == TOS_VERSION)
@@ -8283,7 +8463,39 @@ class MainWindow(QMainWindow):
         )
         dlg.exec()
         dlg.deleteLater()
+        if not bool(self.config.get(RISKY_MOD_CLEANUP_KEY, False)):
+            self._run_legacy_risky_mods_cleanup()
         QTimer.singleShot(80, lambda: _trim_process_memory(True))
+
+    def _run_legacy_risky_mods_cleanup(self):
+        self.config.set(RISKY_MOD_CLEANUP_KEY, True)
+        try:
+            from core.full_optimizer import scan_instances_for_risky_mods, remove_risky_mods_from_instances
+            instances = self.inst_mgr.list_instances()
+            hits = scan_instances_for_risky_mods(instances)
+        except Exception:
+            hits = []
+            remove_risky_mods_from_instances = None
+
+        dlg = LegacyRiskyModsCleanupDialog(
+            hits=hits,
+            theme_name=self.current_theme,
+            parent=self,
+        )
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        dlg.deleteLater()
+
+        if accepted and hits and remove_risky_mods_from_instances is not None:
+            removed = remove_risky_mods_from_instances(hits)
+            try:
+                self.refresh_instances()
+            except Exception:
+                pass
+            self.show_alert(
+                "Flagged Mods Removed",
+                f"Removed {removed} server-sensitive mod(s) from your instances.\n\n"
+                "LowCore is now in Safe Multiplayer Mode.",
+            )
 
     def _refresh_tos_status_labels(self):
         accepted = bool(self.config.get("tos_accepted", False)) and (self.config.get("tos_version", "") == TOS_VERSION)
@@ -11113,12 +11325,12 @@ class MainWindow(QMainWindow):
                 "mods": [
                     ("fabric-api", "Fabric API"),
                     ("sodium", "Sodium"),
-                    ("lithium", "Lithium"),
                     ("ferrite-core", "FerriteCore"),
                     ("entityculling", "Entity Culling"),
                     ("moreculling", "More Culling"),
                     ("immediatelyfast", "ImmediatelyFast"),
-                    ("badoptimizations", "BadOptimizations"),
+                    ("memoryleakfix", "Memory Leak Fix"),
+                    ("particle-core", "Particle Core"),
                 ],
                 "mod_cfg": {
                     "theme": "cyber_emerald",
@@ -12707,18 +12919,42 @@ class MainWindow(QMainWindow):
         self.update_instance_info()
 
     def _run_full_optimization(self, instances: list, upgrade_vanilla: bool = True):
+        from core.full_optimizer import get_catalog_risk_mods
         valid = [
             inst for inst in (instances or [])
             if isinstance(inst, dict) and inst.get("path") and str(inst.get("loader", "")).strip().lower() != "horizon"
         ]
         if not valid:
             return
+
+        loader_hint = str(valid[0].get("loader", "Fabric") or "Fabric")
+        risk_mods = get_catalog_risk_mods(loader_hint)
+        warn_dlg = ServerRiskWarningDialog(
+            theme_name=self.current_theme,
+            title="Optimization Mod Safety Check",
+            intro_text=(
+                "Some optimization mods modify client ticks, networking, physics, or vanilla bug behavior and "
+                "may trigger anticheats or be bannable on multiplayer servers. Choose Safe Multiplayer Mode "
+                "(recommended for Hypixel, DonutSMP, PvP servers) to skip them, or accept the risk to install all mods:"
+            ),
+            risk_items=risk_mods,
+            single_mod_mode=False,
+            parent=self,
+        )
+        warn_dlg.exec()
+        user_choice = warn_dlg.choice
+        warn_dlg.deleteLater()
+        if user_choice == "cancel":
+            return
+        include_risky = (user_choice == "all")
+
         dlg = FullOptimizeProgressDialog(
             root_dir=self.config.get("game_dir"),
             inst_mgr=self.inst_mgr,
             instances=valid,
             theme_name=self.current_theme,
             upgrade_vanilla=upgrade_vanilla,
+            include_risky_mods=include_risky,
             parent=self,
         )
         dlg.exec()
@@ -13180,6 +13416,31 @@ class MainWindow(QMainWindow):
                 is_error=True,
             )
             return
+
+        # Warn user if this mod is known to trigger anticheats or be bannable on some multiplayer servers
+        if p_type == "mod":
+            try:
+                from core.full_optimizer import get_server_risk_warning
+                risk_reason = get_server_risk_warning(mod_slug, mod_title)
+            except Exception:
+                risk_reason = None
+            if risk_reason:
+                warn_dlg = ServerRiskWarningDialog(
+                    theme_name=self.current_theme,
+                    title=f"Server Ban Risk — {mod_title}",
+                    intro_text=(
+                        f"'{mod_title}' may trigger anticheats or be disallowed on some multiplayer servers. "
+                        "Always check your server's allowed mods list before joining with it installed."
+                    ),
+                    risk_items=[{"name": mod_title, "reason": risk_reason}],
+                    single_mod_mode=True,
+                    parent=self,
+                )
+                warn_dlg.exec()
+                proceed = (warn_dlg.choice == "all")
+                warn_dlg.deleteLater()
+                if not proceed:
+                    return
 
         final_dest = os.path.join(target_dir, sub_folder)
         self.btn_install_mod.setEnabled(False)

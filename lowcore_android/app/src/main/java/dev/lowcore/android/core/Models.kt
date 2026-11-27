@@ -43,6 +43,7 @@ data class AppConfig(
     val activeRuntimeId: String = "",
     val dismissedUpdateVersion: String = "",
     val changelogShownVersion: String = "",
+    val riskyModCleanupShownVersion: String? = "",
     val licenseHash: String = "",
     val licenseRedeemedAt: Long = 0L,
     val consumedLicenseHashes: List<String> = emptyList(),

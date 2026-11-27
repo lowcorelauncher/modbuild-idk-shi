@@ -1,6 +1,6 @@
 # LowCore Client — Android (APK)
 
-Native Kotlin + Jetpack Compose + NDK Android port of **LowCore Client v1.3.2** with full desktop launcher feature parity.
+Native Kotlin + Jetpack Compose + NDK Android port of **LowCore Client v1.3.3** with full desktop launcher feature parity.
 
 ## Included Features
 - **Accounts:** Microsoft Java Edition OAuth (Device Code -> Xbox Live -> XSTS -> Minecraft Profile + token refresh) and Offline accounts with skin head avatars.
@@ -18,7 +18,7 @@ Native Kotlin + Jetpack Compose + NDK Android port of **LowCore Client v1.3.2** 
 ### Option 1 — GitHub Actions (Recommended, Zero Local Setup)
 1. Push `lowcore_android/` and `.github/workflows/build-android.yml` to your GitHub repo.
 2. Go to **Actions -> Build LowCore Client (Android APK) -> Run workflow**.
-3. Download **`LowCoreClient-Android.apk`** from the workflow Artifacts (or push tag `v1.3.2` to attach it directly to your GitHub Release).
+3. Download **`LowCoreClient-Android.apk`** from the workflow Artifacts (or push tag `v1.3.3` to attach it directly to your GitHub Release).
 
 ### Option 2 — Local Build (Android Studio / CLI)
 Requires JDK 17, Android SDK 35, NDK `26.3.11579264`, CMake `3.22.1`, and Gradle 8.9:

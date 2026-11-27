@@ -163,17 +163,17 @@ class InstanceManager(private val context: Context, private val store: ConfigSto
             "crystal" -> Triple(
                 "Pro Crystal PvP (1.21.4)",
                 "1.21.4",
-                listOf("fabric-api", "sodium", "lithium", "ferrite-core", "entityculling", "modmenu")
+                listOf("fabric-api", "sodium", "ferrite-core", "entityculling", "memoryleakfix", "modmenu")
             )
             "fps" -> Triple(
                 "Pro Max FPS Low-End (1.21.1)",
                 "1.21.1",
-                listOf("fabric-api", "sodium", "lithium", "ferrite-core", "entityculling", "badoptimizations", "krypton")
+                listOf("fabric-api", "sodium", "ferrite-core", "entityculling", "memoryleakfix", "particle-core", "dynamic-fps")
             )
             else -> Triple(
                 "Pro SMP Vanilla+ (1.21.11)",
                 "1.21.11",
-                listOf("fabric-api", "sodium", "lithium", "ferrite-core", "entityculling", "modmenu", "zoomify")
+                listOf("fabric-api", "sodium", "ferrite-core", "entityculling", "memoryleakfix", "modmenu", "zoomify")
             )
         }
         val inst = createInstance(name = name, mcVersion = mcVer, loader = "Fabric")

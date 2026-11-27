@@ -121,7 +121,8 @@ jobs:
           if [ -f "public/downloads/main.py" ]; then cp -f public/downloads/main.py "$LAUNCHER_DIR/main.py"; fi
           if [ -d "public/downloads/ui" ]; then cp -f public/downloads/ui/*.py "$LAUNCHER_DIR/ui/"; fi
           if [ -d "public/downloads/core" ]; then cp -f public/downloads/core/*.py "$LAUNCHER_DIR/core/"; fi
-          if [ -f "public/downloads/assets/rshift.png" ]; then cp -f public/downloads/assets/rshift.png "$LAUNCHER_DIR/assets/rshift.png"; fi
+          if [ -d "public/downloads/assets" ]; then cp -rf public/downloads/assets/. "$LAUNCHER_DIR/assets/"; fi
+          if [ -d "launcher/assets" ] && [ "$LAUNCHER_DIR" != "launcher" ]; then cp -rf launcher/assets/. "$LAUNCHER_DIR/assets/"; fi
           if [ -f "public/downloads/linux/install.sh" ]; then cp -f public/downloads/linux/install.sh "$LAUNCHER_DIR/install.sh"; fi
           find "$LAUNCHER_DIR" -name "__pycache__" -type d -exec rm -rf {} + || true
           echo "=== Verified Linux build sources ($LAUNCHER_DIR) ==="
@@ -318,8 +319,11 @@ jobs:
           if (Test-Path "public/downloads/main.py") { Copy-Item -Force "public/downloads/main.py" "$dir/main.py" }
           if (Test-Path "public/downloads/ui") { Copy-Item -Force "public/downloads/ui/*.py" "$dir/ui/" }
           if (Test-Path "public/downloads/core") { Copy-Item -Force "public/downloads/core/*.py" "$dir/core/" }
-          if (Test-Path "public/downloads/assets/rshift.png") {
-            Copy-Item -Force "public/downloads/assets/rshift.png" "$dir/assets/rshift.png"
+          if (Test-Path "public/downloads/assets") {
+            Copy-Item -Recurse -Force "public/downloads/assets/*" "$dir/assets/"
+          }
+          if ((Test-Path "launcher/assets") -and ($dir -ne "launcher") -and ($dir -ne "./launcher") -and ($dir -ne ".\launcher")) {
+            Copy-Item -Recurse -Force "launcher/assets/*" "$dir/assets/"
           }
           Get-ChildItem -Path $dir -Directory -Filter "__pycache__" -Recurse | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 

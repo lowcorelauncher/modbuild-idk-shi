@@ -1,5 +1,5 @@
 # Bump APP_VERSION on every release.
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.3.3"
 
 # Where the launcher looks for updates. Use ONE of:
 #   - a JSON file you host (GitHub raw file, your website...):  https://raw.githubusercontent.com/<you>/<repo>/main/version.json

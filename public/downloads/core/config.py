@@ -30,7 +30,8 @@ class ConfigManager:
         return {
             "game_dir": os.path.join(user_home, ".lowcoreclient"),
             "allocated_ram_mb": 4096,
-            "theme_name": "Dark Mode",
+            "theme_name": "LowCore Obsidian",
+            "on_launch_behavior": "minimize_to_tray",
             "active_account": "",
             "accounts": {}
         }
