@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Bell, Maximize2, Minimize2, Minus, Settings, X } from 'lucide-react';
 import {
   ARTWORK_POOL,
@@ -29,8 +29,26 @@ type PrimaryView = 'home' | 'instances' | 'detail' | 'modhub' | 'stats';
 export default function App() {
   const [view, setView] = useState<PrimaryView>('home');
   const [instances, setInstances] = useState<LauncherInstance[]>(INITIAL_INSTANCES);
-  const [selectedId, setSelectedId] = useState<string>(INITIAL_INSTANCES[0].id);
-  const [modHubTargetId, setModHubTargetId] = useState<string>(INITIAL_INSTANCES[0].id);
+  const [selectedId, setSelectedId] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem('lowcore_selected_instance_id');
+      if (saved && INITIAL_INSTANCES.some((i) => i.id === saved)) {
+        return saved;
+      }
+    } catch {
+      // ignore storage access issues
+    }
+    return INITIAL_INSTANCES[0].id;
+  });
+  const [modHubTargetId, setModHubTargetId] = useState<string>(selectedId);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('lowcore_selected_instance_id', selectedId);
+    } catch {
+      // ignore storage access issues
+    }
+  }, [selectedId]);
 
   const [accounts, setAccounts] = useState<AccountProfile[]>(INITIAL_ACCOUNTS);
   const [activeAccountId, setActiveAccountId] = useState<string>(INITIAL_ACCOUNTS[0].id);
@@ -138,6 +156,26 @@ export default function App() {
       )
     );
     pushToast(`Updated instance version to Minecraft ${newVersion}.`);
+  };
+
+  const handleChangeArtwork = (instId: string, dataUrl: string | null) => {
+    setInstances((prev) =>
+      prev.map((i) => {
+        if (i.id !== instId) return i;
+        if (dataUrl) {
+          return { ...i, customArtwork: dataUrl, artwork: dataUrl };
+        }
+        const fallback =
+          INITIAL_INSTANCES.find((orig) => orig.id === instId)?.artwork ??
+          ARTWORK_POOL[0];
+        return { ...i, customArtwork: undefined, artwork: fallback };
+      })
+    );
+    pushToast(
+      dataUrl
+        ? 'Custom instance image saved!'
+        : 'Reset instance image to default Minecraft artwork.'
+    );
   };
 
   const handleCreateInstance = (name: string, version: string, loader: ModLoader) => {
@@ -304,12 +342,12 @@ export default function App() {
     const acc: AccountProfile = {
       id: `off_${Date.now()}`,
       username,
-      type: 'Offline',
+      type: 'Cracked',
       avatar: DEFAULT_AVATAR,
     };
     setAccounts((prev) => [...prev, acc]);
     setActiveAccountId(acc.id);
-    pushToast(`Switched active account to ${username} (Offline).`);
+    pushToast(`Switched active account to ${username} (Cracked).`);
   };
 
   const navItems: { id: PrimaryView; label: string }[] = [
@@ -447,7 +485,7 @@ export default function App() {
               type="button"
               onClick={() => setShowNotifs((v) => !v)}
               aria-label="Notifications"
-              title="Notifications"
+              title="Notifications & Changelog"
               className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[#94A3B8] hover:text-white hover:bg-[#121721] transition-colors cursor-pointer"
             >
               <Bell className="w-4 h-4" />
@@ -551,6 +589,10 @@ export default function App() {
                 setModHubTargetId(id);
               }}
               onChangeVersion={handleChangeVersion}
+              onChangeArtwork={handleChangeArtwork}
+              onOpenFolder={(inst, folderLabel) =>
+                pushToast(`Opened ${folderLabel} folder for ${inst.name}.`)
+              }
               onLaunch={handleLaunch}
               onConfigure={(inst) => {
                 setSelectedId(inst.id);

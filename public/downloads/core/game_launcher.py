@@ -12,7 +12,7 @@ import subprocess
 import threading
 import minecraft_launcher_lib
 
-NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
 
 
 def _library_version_fallback() -> str:

@@ -36,6 +36,7 @@ class InstanceManager:
                         instances.append(data)
                 except Exception:
                     continue
+        instances.sort(key=lambda d: (str(d.get("name", "")).lower(), os.path.basename(str(d.get("path", ""))).lower()))
         return instances
 
     def create_instance(self, name: str, version: str, loader: str = "Vanilla", icon: str = "grass") -> dict:
@@ -129,6 +130,7 @@ class InstanceManager:
         sanitized = "".join(c for c in clean_name if c.isalnum() or c in (" ", "-", "_")).strip().replace(" ", "_")
         target_path = os.path.join(self.instances_dir, sanitized) if sanitized else inst_path
 
+        old_inst_path = inst_path
         if (
             sanitized
             and os.path.normcase(os.path.abspath(target_path)) != os.path.normcase(os.path.abspath(inst_path))
@@ -137,6 +139,16 @@ class InstanceManager:
             try:
                 os.rename(inst_path, target_path)
                 inst_path = target_path
+                old_img = str(meta.get("custom_image") or "").strip()
+                if old_img:
+                    try:
+                        norm_old = os.path.normcase(os.path.abspath(old_inst_path))
+                        norm_img = os.path.normcase(os.path.abspath(old_img))
+                        if norm_img.startswith(norm_old + os.sep):
+                            rel_img = os.path.relpath(os.path.abspath(old_img), os.path.abspath(old_inst_path))
+                            meta["custom_image"] = os.path.join(inst_path, rel_img)
+                    except Exception:
+                        pass
             except OSError:
                 pass
 

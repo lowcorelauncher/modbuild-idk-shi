@@ -4,10 +4,20 @@ import json
 import threading
 from typing import Any, Dict
 
-try:  # optional: pip install keyring  (tokens then live in Windows Credential Manager / Keychain)
-    import keyring
-except Exception:
-    keyring = None
+_KEYRING_MOD = None
+_KEYRING_TRIED = False
+
+
+def _get_keyring():
+    global _KEYRING_MOD, _KEYRING_TRIED
+    if not _KEYRING_TRIED:
+        _KEYRING_TRIED = True
+        try:
+            import keyring as _kr
+            _KEYRING_MOD = _kr
+        except Exception:
+            _KEYRING_MOD = None
+    return _KEYRING_MOD
 
 
 class ConfigManager:
@@ -30,8 +40,9 @@ class ConfigManager:
         return {
             "game_dir": os.path.join(user_home, ".lowcoreclient"),
             "allocated_ram_mb": 4096,
-            "theme_name": "LowCore Obsidian",
+            "theme_name": "Dark Mode",
             "on_launch_behavior": "minimize_to_tray",
+            "close_button_behavior": "tray",
             "active_account": "",
             "accounts": {}
         }
@@ -42,16 +53,22 @@ class ConfigManager:
         key = f"{acc_id}:{field}"
         if self._kr_cache.get(key) == value:
             return True
+        kr = _get_keyring()
+        if kr is None:
+            return False
         try:
-            keyring.set_password(self.KEYRING_SERVICE, key, value)
+            kr.set_password(self.KEYRING_SERVICE, key, value)
             self._kr_cache[key] = value
             return True
         except Exception:
             return False  # e.g. value too large for the OS vault: keep it in the file instead
 
     def _kr_fetch(self, acc_id: str, field: str):
+        kr = _get_keyring()
+        if kr is None:
+            return None
         try:
-            value = keyring.get_password(self.KEYRING_SERVICE, f"{acc_id}:{field}")
+            value = kr.get_password(self.KEYRING_SERVICE, f"{acc_id}:{field}")
             if value:
                 self._kr_cache[f"{acc_id}:{field}"] = value
             return value
@@ -59,18 +76,29 @@ class ConfigManager:
             return None
 
     def _kr_forget(self, acc_id: str):
+        kr = _get_keyring()
+        if kr is None:
+            return
         for field in self.SECRET_FIELDS:
             try:
-                keyring.delete_password(self.KEYRING_SERVICE, f"{acc_id}:{field}")
+                kr.delete_password(self.KEYRING_SERVICE, f"{acc_id}:{field}")
             except Exception:
                 pass
             self._kr_cache.pop(f"{acc_id}:{field}", None)
 
     def _hydrate_secrets(self, data: Dict[str, Any]):
-        if keyring is None:
+        accounts = data.get("accounts") or {}
+        needs_vault = any(
+            acc.get("type") == "ms" and any(not acc.get(f) for f in self.SECRET_FIELDS)
+            for acc in accounts.values()
+            if isinstance(acc, dict)
+        )
+        if not needs_vault:
             return
-        for acc_id, acc in (data.get("accounts") or {}).items():
-            if acc.get("type") != "ms":
+        if _get_keyring() is None:
+            return
+        for acc_id, acc in accounts.items():
+            if not isinstance(acc, dict) or acc.get("type") != "ms":
                 continue
             for field in self.SECRET_FIELDS:
                 if not acc.get(field):
@@ -92,6 +120,10 @@ class ConfigManager:
             for k, v in defaults.items():
                 if k not in loaded:
                     loaded[k] = v
+            if loaded.get("theme_name") == "LowCore Obsidian":
+                loaded["theme_name"] = "Dark Mode"
+            if loaded.get("theme") == "LowCore Obsidian":
+                loaded["theme"] = "Dark Mode"
             self._hydrate_secrets(loaded)
             return loaded
         except Exception:
@@ -122,16 +154,18 @@ class ConfigManager:
             try:
                 payload = copy.deepcopy(data)
                 accounts = payload.get("accounts") or {}
+                has_ms = any(isinstance(a, dict) and a.get("type") == "ms" for a in accounts.values())
+                removed_accs = self._known_accounts - set(accounts.keys())
 
-                if keyring is not None:
+                if (has_ms or removed_accs) and _get_keyring() is not None:
                     for acc_id, acc in accounts.items():
-                        if acc.get("type") != "ms":
+                        if not isinstance(acc, dict) or acc.get("type") != "ms":
                             continue
                         for field in self.SECRET_FIELDS:
                             value = acc.get(field)
                             if value and self._kr_store(acc_id, field, value):
                                 acc[field] = ""  # secret lives in the OS vault, not in the JSON file
-                    for removed in self._known_accounts - set(accounts.keys()):
+                    for removed in removed_accs:
                         self._kr_forget(removed)
                     self._known_accounts = set(accounts.keys())
 

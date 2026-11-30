@@ -7,7 +7,7 @@ import sys
 from typing import Dict, List
 
 
-_NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
 
 
 class OptimizationEngine:
@@ -40,7 +40,10 @@ class OptimizationEngine:
 
                 st = _MEMSTAT()
                 st.dwLength = ctypes.sizeof(_MEMSTAT)
-                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                k32 = ctypes.WinDLL("kernel32", use_last_error=False)
+                k32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_MEMSTAT)]
+                k32.GlobalMemoryStatusEx.restype = ctypes.c_int
+                if k32.GlobalMemoryStatusEx(ctypes.byref(st)):
                     return int(st.ullTotalPhys // (1024 * 1024)), int(st.ullAvailPhys // (1024 * 1024))
             except Exception:
                 pass
@@ -352,15 +355,34 @@ class OptimizationEngine:
                     if any(m in dl for m in modern_markers):
                         return ""
                 legacy_markers = (
+                    "hd graphics 5500",
+                    "hd graphics 5200",
+                    "hd graphics 5000",
+                    "hd graphics 4600",
+                    "hd graphics 4400",
+                    "hd graphics 4200",
                     "hd graphics 4000",
                     "hd graphics 3000",
                     "hd graphics 2500",
                     "hd graphics 2000",
-                    "hd graphics 4400",
-                    "hd graphics 4600",
                     "graphics media accelerator",
                     "gma ",
                     "microsoft basic display",
+                    "standard vga",
+                    "virtualbox",
+                    "vmware svga",
+                    "radeon hd 2",
+                    "radeon hd 3",
+                    "radeon hd 4",
+                    "radeon hd 5",
+                    "radeon hd 6",
+                    "geforce 8",
+                    "geforce 9",
+                    "geforce gt 2",
+                    "geforce gt 3",
+                    "geforce gt 4",
+                    "geforce gt 5",
+                    "geforce gt 610",
                 )
                 for d in descs:
                     dl = d.lower()
@@ -389,16 +411,20 @@ class OptimizationEngine:
         jit_threads = max(2, min(8, active_cores)) if multicore_enabled else 2
         forkjoin_parallelism = max(1, active_cores - 1) if multicore_enabled else 1
 
-        ram_mb = max(1024, int(ram_mb or 2048))
+        ram_mb = max(768, int(ram_mb or 2048))
         total_mb, avail_mb = OptimizationEngine._memory_info()
         if total_mb:
-            # Never hand the game more than 75% of the machine's RAM.
-            ram_mb = max(1024, min(ram_mb, int(total_mb * 0.75)))
+            # Leave safe OS headroom so 4-8 GB older PCs never OOM or thrash the pagefile
+            headroom_cap = max(1024, int(total_mb - 1536)) if total_mb <= 8192 else int(total_mb * 0.75)
+            ram_mb = max(768, min(ram_mb, int(total_mb * 0.75), headroom_cap))
+        # Guard 32-bit OS/JVM heap ceiling (32-bit HotSpot crashes if -Xmx exceeds ~1400M)
+        if sys.maxsize <= 2**32 and os.environ.get("PROCESSOR_ARCHITEW6432", "") == "":
+            ram_mb = min(ram_mb, 1280)
 
-        # Use a modest initial heap (-Xms) so 4–8 GB laptops don't fail VirtualAlloc on startup
+        # Use a modest initial heap (-Xms) so 4-8 GB laptops don't fail VirtualAlloc on startup
         init_ram_mb = min(ram_mb, 1024 if ram_mb >= 4096 else 512)
-        if avail_mb and avail_mb < init_ram_mb + 256:
-            init_ram_mb = max(256, min(init_ram_mb, max(256, int(avail_mb * 0.5))))
+        if avail_mb and avail_mb < init_ram_mb + 384:
+            init_ram_mb = max(256, min(init_ram_mb, max(256, int(avail_mb * 0.45))))
 
         java_major = OptimizationEngine.detect_java_major(java_bin) if java_bin else 0
         norm_gc = str(gc_mode or "auto").strip().lower()
@@ -417,10 +443,12 @@ class OptimizationEngine:
             f"-Xms{init_ram_mb}M",
             f"-Xmx{ram_mb}M",
             "-XX:+UnlockExperimentalVMOptions",
-            f"-XX:ActiveProcessorCount={active_cores}",
             f"-XX:CICompilerCount={jit_threads}",
             "-XX:+PerfDisableSharedMem",
         ]
+        # ActiveProcessorCount was only added in Java 8u191+ / Java 10+; guard for older Java 8 runtimes
+        if java_major == 0 or java_major >= 11:
+            args.append(f"-XX:ActiveProcessorCount={active_cores}")
 
         if use_zgc:
             # Generational ZGC: sub-millisecond GC pauses (eliminates 1% low PvP stutters on Java 21+)
@@ -716,7 +744,8 @@ class OptimizationEngine:
                                 mask |= (1 << idx)
                         if mask:
                             k32.SetProcessAffinityMask(handle, ctypes.c_size_t(mask))
-                        prio = ABOVE_NORMAL_PRIORITY_CLASS if multicore_enabled else NORMAL_PRIORITY_CLASS
+                        # Only elevate priority on 4+ core CPUs so 1-2 core older PCs never starve audio/input/OS
+                        prio = ABOVE_NORMAL_PRIORITY_CLASS if (multicore_enabled and total_cores >= 4) else NORMAL_PRIORITY_CLASS
                         k32.SetPriorityClass(handle, prio)
                     finally:
                         k32.CloseHandle(handle)

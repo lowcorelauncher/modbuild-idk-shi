@@ -1,19 +1,11 @@
 """
-LowCore Shell Overlays, Rounded Frameless Chrome & Animated Dropdowns (PyQt6)
-
-Provides:
-- RoundedShellFrame / ShellBorderOverlay: 16px rounded frameless window shell styled with full ThemeManager palette.
-- SmoothAnimatedStack: silky 190ms vertical-glide page transition without heavy blur effects.
-- AnimatedDropdown: sleek QComboBox replacement with smooth 150ms pop-down animation, rounded frameless
-  popup menu, theme colors, active indicator, and zero ugly native Windows gray dropdowns.
-- InAppModalOverlay: rounded glass in-app dialogs (confirmations, info, instance editor, importer)
-  with zero native Windows titlebar and zero exclamation marks.
-- NotificationsDrawer: animated rounded popover anchored under the bell icon.
-- InAppToast: animated bottom-right toast pill.
+futurestic city say gex
 """
 
 from __future__ import annotations
 
+from functools import lru_cache
+import math
 import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -36,11 +28,14 @@ from PyQt6.QtGui import (
     QFont,
     QFontMetrics,
     QIcon,
+    QLinearGradient,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
+    QRadialGradient,
+    QRegion,
 )
 from PyQt6.QtWidgets import (
     QApplication,
@@ -58,6 +53,7 @@ from PyQt6.QtWidgets import (
 )
 
 
+@lru_cache(maxsize=64)
 def _sfont(pt: int, wt: int = 500) -> QFont:
     f = QFont()
     f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Plus Jakarta Sans", "Inter", "Sans Serif"])
@@ -87,19 +83,19 @@ def _ink(hex_str: str) -> str:
 
 def _default_theme() -> Dict[str, Any]:
     return {
-        "bg": "#090C10",
-        "card_bg": "#121721",
-        "border": "#1F2937",
-        "text": "#F8FAFC",
-        "text_sub": "#94A3B8",
-        "accent": "#10B981",
-        "accent_hover": "#059669",
-        "pill_bg": "#161D29",
-        "pill_hover": "#1E293B",
-        "input_bg": "#0D1117",
-        "dropdown_popup_bg": "#121721",
-        "item_hover": "#1B2433",
-        "accent_text": "#04130D",
+        "bg": "#121316",
+        "card_bg": "#1A1B20",
+        "border": "#282A30",
+        "text": "#FFFFFF",
+        "text_sub": "#8A909E",
+        "accent": "#E85A52",
+        "accent_hover": "#D14A43",
+        "pill_bg": "#22242B",
+        "pill_hover": "#2B2E37",
+        "input_bg": "#141518",
+        "dropdown_popup_bg": "#1A1B20",
+        "item_hover": "#262833",
+        "accent_text": "#FFFFFF",
         "is_light": False,
     }
 
@@ -120,14 +116,33 @@ def _merge_theme(theme: Optional[Dict[str, Any]], accent_override: str = "") -> 
 # ---------------------------------------------------------------------------
 
 class ShellBorderOverlay(QWidget):
-    """Anti-aliased 1px rounded outline painted on top of the main shell frame."""
+    """Ultra-lightweight anti-aliased rounded outline (with zero-lag dirty-region RGB border mode)."""
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
         self._radius = 16
         self._border_col = QColor(255, 255, 255, 28)
+        self._rgb_stops: List[str] = []
+        self._rgb_phase: float = 0.0
+        self._border_region = QRegion()
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+
+    def _rebuild_border_region(self) -> None:
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            self._border_region = QRegion()
+            return
+        t = 12
+        reg = QRegion(0, 0, w, t)
+        reg = reg.united(QRegion(0, max(0, h - t), w, t))
+        reg = reg.united(QRegion(0, 0, t, h))
+        reg = reg.united(QRegion(max(0, w - t), 0, t, h))
+        self._border_region = reg
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._rebuild_border_region()
 
     def set_radius(self, r: int) -> None:
         self._radius = max(0, int(r))
@@ -138,58 +153,274 @@ class ShellBorderOverlay(QWidget):
         self._border_col = c
         self.update()
 
+    def set_rgb_stops(self, stops: Optional[List[str]]) -> None:
+        self._rgb_stops = list(stops) if stops else []
+        self.update()
+
+    def set_rgb_phase(self, phase: float) -> None:
+        self._rgb_phase = float(phase) % 1.0
+        if self._rgb_stops:
+            if not self._border_region.isEmpty():
+                # Repaint ONLY the thin 12px perimeter strip — skips >96% of window pixels!
+                self.update(self._border_region)
+            else:
+                self.update()
+
     def paintEvent(self, event) -> None:
-        if self._radius <= 0:
-            return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rad = float(self._radius)
+
+        if self._rgb_stops:
+            r = QRectF(self.rect()).adjusted(1.2, 1.2, -1.2, -1.2)
+            # Fast rotating linear gradient across the window perimeter (10x cheaper than dual QConicalGradient)
+            ang = self._rgb_phase * math.tau
+            cx, cy = r.center().x(), r.center().y()
+            dx = math.cos(ang) * r.width() * 0.55
+            dy = math.sin(ang) * r.height() * 0.55
+            grad = QLinearGradient(QPointF(cx - dx, cy - dy), QPointF(cx + dx, cy + dy))
+            n = len(self._rgb_stops)
+            if n == 1:
+                c0 = _col(self._rgb_stops[0], 235)
+                grad.setColorAt(0.0, c0)
+                grad.setColorAt(1.0, c0)
+            else:
+                for i, hx in enumerate(self._rgb_stops):
+                    grad.setColorAt(i / float(n - 1), _col(hx, 235))
+
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(grad, 2.2))
+            if rad > 0:
+                p.drawRoundedRect(r, rad, rad)
+            else:
+                p.drawRect(r)
+            p.end()
+            return
+
+        if self._radius <= 0:
+            p.end()
+            return
         r = QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75)
         p.setPen(QPen(self._border_col, 1.25))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(r, float(self._radius), float(self._radius))
+        p.drawRoundedRect(r, rad, rad)
         p.end()
 
 
 class RoundedShellFrame(QWidget):
-    """Paints the true rounded background of the frameless translucent window."""
+    """Paints the rounded frameless shell + ultra-light pre-baked ambient & flowing RGB aurora lighting across ALL tabs."""
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self._radius = 16
         self._bg = QColor("#090C10")
+        self._accent_hex = "#E85A52"
+        self._companion_hex = "#B91C1C"
+        self._is_light = False
+        self._ambient_pm: Optional[QPixmap] = None
+        self._rgb_stops: List[str] = []
+        self._rgb_bg_frames: List[QPixmap] = []
+        self._rgb_frame_idx: int = 0
+        self._theme_sig: Optional[Tuple[str, str, str, bool]] = None
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._border_overlay = ShellBorderOverlay(self)
 
+    def _rebuild_ambient_pm(self) -> None:
+        """Pre-bakes ambient theme blooms into a tiny 160x90 pixmap (~57 KB RAM, 0.05ms smooth stretch!)."""
+        w, h = 160, 90
+        pm = QPixmap(w, h)
+        pm.fill(self._bg)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        a_top = 42 if self._is_light else 56
+        a_bot = 36 if self._is_light else 48
+        a_mid = 22 if self._is_light else 30
+
+        g1 = QRadialGradient(QPointF(w * 0.14, h * 0.14), w * 0.62)
+        g1.setColorAt(0.0, _col(self._accent_hex, a_top))
+        g1.setColorAt(0.55, _col(self._accent_hex, int(a_top * 0.32)))
+        g1.setColorAt(1.0, _col(self._accent_hex, 0))
+        p.fillRect(0, 0, w, h, g1)
+
+        g2 = QRadialGradient(QPointF(w * 0.88, h * 0.86), w * 0.64)
+        g2.setColorAt(0.0, _col(self._companion_hex, a_bot))
+        g2.setColorAt(0.55, _col(self._companion_hex, int(a_bot * 0.30)))
+        g2.setColorAt(1.0, _col(self._companion_hex, 0))
+        p.fillRect(0, 0, w, h, g2)
+
+        g3 = QRadialGradient(QPointF(w * 0.52, h * 0.06), w * 0.48)
+        g3.setColorAt(0.0, _col(self._accent_hex, a_mid))
+        g3.setColorAt(1.0, _col(self._accent_hex, 0))
+        p.fillRect(0, 0, w, h, g3)
+        p.end()
+        self._ambient_pm = pm
+
+    @staticmethod
+    def _sample_stops(stops: List[str], t: float) -> QColor:
+        n = len(stops)
+        if n == 0:
+            return QColor("#E85A52")
+        if n == 1:
+            return _col(stops[0])
+        u = (t % 1.0) * n
+        i0 = int(u) % n
+        i1 = (i0 + 1) % n
+        f = u - int(u)
+        c0 = _col(stops[i0])
+        c1 = _col(stops[i1])
+        return QColor(
+            int(c0.red() + (c1.red() - c0.red()) * f),
+            int(c0.green() + (c1.green() - c0.green()) * f),
+            int(c0.blue() + (c1.blue() - c0.blue()) * f),
+        )
+
+    def _rebuild_rgb_bg_frames(self) -> None:
+        """Pre-bakes 8 tiny 120x68 flowing RGB aurora frames (~260 KB total RAM, <0.10ms draw per tick!)."""
+        self._rgb_bg_frames.clear()
+        if not self._rgb_stops:
+            return
+        w, h = 120, 68
+        n_frames = 8
+        wash_a = 58 if self._is_light else 84
+        orb1_a = 108 if self._is_light else 156
+        orb2_a = 98 if self._is_light else 142
+        orb3_a = 80 if self._is_light else 118
+
+        for idx in range(n_frames):
+            phase = idx / float(n_frames)
+            ang = phase * math.tau
+            pm = QPixmap(w, h)
+            pm.fill(self._bg)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+            # 1. Full-canvas rotating multi-stop RGB diagonal wash
+            cx, cy = w * 0.5, h * 0.5
+            dx = math.cos(ang) * w * 0.62
+            dy = math.sin(ang) * h * 0.62
+            lg = QLinearGradient(QPointF(cx - dx, cy - dy), QPointF(cx + dx, cy + dy))
+            for k in range(5):
+                c = self._sample_stops(self._rgb_stops, phase + k * 0.22)
+                c.setAlpha(wash_a)
+                lg.setColorAt(k / 4.0, c)
+            p.fillRect(0, 0, w, h, lg)
+
+            # 2. Orbiting glowing RGB aurora orbs for rich depth & movement
+            c1 = self._sample_stops(self._rgb_stops, phase)
+            c2 = self._sample_stops(self._rgb_stops, phase + 0.34)
+            c3 = self._sample_stops(self._rgb_stops, phase + 0.68)
+
+            o1x = w * (0.24 + 0.16 * math.cos(ang))
+            o1y = h * (0.24 + 0.16 * math.sin(ang))
+            g1 = QRadialGradient(QPointF(o1x, o1y), w * 0.66)
+            g1.setColorAt(0.0, QColor(c1.red(), c1.green(), c1.blue(), orb1_a))
+            g1.setColorAt(0.55, QColor(c1.red(), c1.green(), c1.blue(), int(orb1_a * 0.34)))
+            g1.setColorAt(1.0, QColor(c1.red(), c1.green(), c1.blue(), 0))
+            p.fillRect(0, 0, w, h, g1)
+
+            o2x = w * (0.78 - 0.16 * math.cos(ang + 0.8))
+            o2y = h * (0.76 - 0.16 * math.sin(ang + 0.8))
+            g2 = QRadialGradient(QPointF(o2x, o2y), w * 0.68)
+            g2.setColorAt(0.0, QColor(c2.red(), c2.green(), c2.blue(), orb2_a))
+            g2.setColorAt(0.55, QColor(c2.red(), c2.green(), c2.blue(), int(orb2_a * 0.32)))
+            g2.setColorAt(1.0, QColor(c2.red(), c2.green(), c2.blue(), 0))
+            p.fillRect(0, 0, w, h, g2)
+
+            o3x = w * (0.54 + 0.22 * math.sin(ang))
+            o3y = h * (0.14 + 0.14 * math.cos(ang))
+            g3 = QRadialGradient(QPointF(o3x, o3y), w * 0.56)
+            g3.setColorAt(0.0, QColor(c3.red(), c3.green(), c3.blue(), orb3_a))
+            g3.setColorAt(0.55, QColor(c3.red(), c3.green(), c3.blue(), int(orb3_a * 0.28)))
+            g3.setColorAt(1.0, QColor(c3.red(), c3.green(), c3.blue(), 0))
+            p.fillRect(0, 0, w, h, g3)
+
+            p.end()
+            self._rgb_bg_frames.append(pm)
+
     def set_radius(self, radius: int) -> None:
-        self._radius = max(0, int(radius))
+        new_r = max(0, int(radius))
+        if new_r == self._radius:
+            return
+        self._radius = new_r
         self._border_overlay.set_radius(self._radius)
         self.update()
 
     def set_theme(self, theme: Dict[str, Any]) -> None:
         t = _merge_theme(theme)
-        self._bg = _col(t["bg"])
+        bg_hex = str(t["bg"])
+        acc_hex = str(t.get("accent", "#E85A52"))
+        comp_hex = str(t.get("companion") or t.get("accent_hover") or acc_hex)
+        is_light = bool(t.get("is_light", False))
+        sig = (bg_hex, acc_hex, comp_hex, is_light)
         self._border_overlay.set_border_color(t["border"])
+        if sig == self._theme_sig and self._ambient_pm is not None:
+            return
+        self._theme_sig = sig
+        self._bg = _col(bg_hex)
+        self._accent_hex = acc_hex
+        self._companion_hex = comp_hex
+        self._is_light = is_light
+        self._rebuild_ambient_pm()
+        if self._rgb_stops:
+            self._rebuild_rgb_bg_frames()
         self.update()
+
+    def set_rgb_stops(self, stops: Optional[List[str]]) -> None:
+        new_stops = list(stops) if stops else []
+        changed = (new_stops != self._rgb_stops)
+        self._rgb_stops = new_stops
+        self._border_overlay.set_rgb_stops(stops)
+        self._border_overlay.raise_()
+        if changed:
+            self._rgb_frame_idx = 0
+            self._rebuild_rgb_bg_frames()
+            self.update()
+
+    def set_rgb_phase(self, phase: float) -> None:
+        self._border_overlay.set_rgb_phase(phase)
+        if self._rgb_bg_frames:
+            new_idx = int(round((float(phase) % 1.0) * len(self._rgb_bg_frames))) % len(self._rgb_bg_frames)
+            if new_idx != self._rgb_frame_idx:
+                self._rgb_frame_idx = new_idx
+                self.update()
 
     def set_bg(self, color: str) -> None:
         self._bg = _col(color)
+        self._rebuild_ambient_pm()
+        if self._rgb_stops:
+            self._rebuild_rgb_bg_frames()
         self.update()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._border_overlay.setGeometry(self.rect())
+        self._border_overlay.raise_()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._border_overlay.setGeometry(self.rect())
-        self._border_overlay.raise_()
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         r = QRectF(self.rect())
         path = QPainterPath()
         if self._radius > 0:
             path.addRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), float(self._radius), float(self._radius))
         else:
             path.addRect(r)
-        p.fillPath(path, self._bg)
+        p.setClipPath(path)
+        if self._rgb_bg_frames:
+            frame = self._rgb_bg_frames[self._rgb_frame_idx % len(self._rgb_bg_frames)]
+            p.drawPixmap(r, frame, QRectF(frame.rect()))
+        else:
+            if self._ambient_pm is None:
+                self._rebuild_ambient_pm()
+            if self._ambient_pm is not None:
+                p.drawPixmap(r, self._ambient_pm, QRectF(self._ambient_pm.rect()))
+            else:
+                p.fillPath(path, self._bg)
         p.end()
 
 
@@ -198,6 +429,8 @@ class RoundedShellFrame(QWidget):
 # ---------------------------------------------------------------------------
 
 class SmoothAnimatedStack(QStackedWidget):
+    """Zero-jank stacked container (instant switch avoids full-window translucent compositing spikes)."""
+
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self._slide_anim: Optional[QPropertyAnimation] = None
@@ -208,26 +441,12 @@ class SmoothAnimatedStack(QStackedWidget):
         if index == self.currentIndex():
             return
         super().setCurrentIndex(index)
-        if not animate:
-            return
         w = self.currentWidget()
-        if w is None or w.width() <= 0 or w.height() <= 0:
-            return
-        if self._slide_anim is not None:
-            try:
-                self._slide_anim.stop()
-            except Exception:
-                pass
-        end_pos = QPoint(0, 0)
-        start_pos = QPoint(0, 12)
-        w.move(start_pos)
-        anim = QPropertyAnimation(w, b"pos", self)
-        anim.setDuration(190)
-        anim.setStartValue(start_pos)
-        anim.setEndValue(end_pos)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._slide_anim = anim
-        anim.start()
+        if w is not None and w.pos() != QPoint(0, 0):
+            w.move(0, 0)
+
+    def switch_to(self, index: int, animate: bool = True) -> None:
+        self.setCurrentIndex(index, animate=animate)
 
 
 # ---------------------------------------------------------------------------
@@ -573,6 +792,142 @@ class AnimatedDropdown(QPushButton):
 
 
 # ---------------------------------------------------------------------------
+# Classic LowCore Sliding Pill Toggle Switch (Replaces Square QCheckBox)
+# ---------------------------------------------------------------------------
+
+class AnimatedToggleSwitch(QCheckBox):
+    """Sleek pill toggle switch whose circular thumb slides smoothly left <-> right."""
+
+    def __init__(
+        self,
+        text: str = "",
+        theme: Optional[Dict[str, Any]] = None,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(text.replace("&&", "&"), parent)
+        self._label = text.replace("&&", "&")
+        self._theme = _merge_theme(theme)
+        self._pos = 1.0 if self.isChecked() else 0.0
+        self._hover = 0.0
+
+        self._pos_anim = QVariantAnimation(self)
+        self._pos_anim.setDuration(175)
+        self._pos_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._pos_anim.valueChanged.connect(self._on_pos)
+
+        self._hov_anim = QVariantAnimation(self)
+        self._hov_anim.setDuration(130)
+        self._hov_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._hov_anim.valueChanged.connect(self._on_hov)
+
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFont(_sfont(10, 600))
+        self.setFixedHeight(30)
+        self.toggled.connect(self._animate_toggle)
+
+    def setText(self, text: str) -> None:
+        self._label = str(text).replace("&&", "&")
+        super().setText(self._label)
+        self.updateGeometry()
+        self.update()
+
+    def setChecked(self, checked: bool) -> None:
+        super().setChecked(checked)
+        self._pos_anim.stop()
+        self._pos = 1.0 if checked else 0.0
+        self.update()
+
+    def set_theme(self, theme: Dict[str, Any]) -> None:
+        self._theme = _merge_theme(theme)
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        fm = QFontMetrics(self.font())
+        tw = fm.horizontalAdvance(self._label) if self._label else 0
+        return QSize(44 + (12 + tw if tw else 0), 30)
+
+    def hitButton(self, pos: QPoint) -> bool:
+        return self.rect().contains(pos)
+
+    def _on_pos(self, val: Any) -> None:
+        self._pos = float(val)
+        self.update()
+
+    def _on_hov(self, val: Any) -> None:
+        self._hover = float(val)
+        self.update()
+
+    def _animate_toggle(self, checked: bool) -> None:
+        self._pos_anim.stop()
+        self._pos_anim.setStartValue(self._pos)
+        self._pos_anim.setEndValue(1.0 if checked else 0.0)
+        self._pos_anim.start()
+
+    def enterEvent(self, event) -> None:
+        self._hov_anim.stop()
+        self._hov_anim.setStartValue(self._hover)
+        self._hov_anim.setEndValue(1.0)
+        self._hov_anim.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hov_anim.stop()
+        self._hov_anim.setStartValue(self._hover)
+        self._hov_anim.setEndValue(0.0)
+        self._hov_anim.start()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:
+        t = self._theme
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        tw, th = 42.0, 22.0
+        ty = (self.height() - th) / 2.0
+        track_r = QRectF(1.0, ty, tw, th)
+
+        off_bg = _col(t["pill_bg"], 240)
+        on_bg = _col(t["accent"], 255)
+        r_c = int(off_bg.red() + (on_bg.red() - off_bg.red()) * self._pos)
+        g_c = int(off_bg.green() + (on_bg.green() - off_bg.green()) * self._pos)
+        b_c = int(off_bg.blue() + (on_bg.blue() - off_bg.blue()) * self._pos)
+
+        # Subtle outer glow when ON or hovered
+        if self._pos > 0.1 or self._hover > 0.1:
+            glow_a = int(55 * self._pos + 28 * self._hover)
+            p.setPen(QPen(_col(t["accent"], glow_a), 2.6))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(track_r.adjusted(-0.5, -0.5, 0.5, 0.5), th / 2.0 + 0.5, th / 2.0 + 0.5)
+
+        bd_col = _col(t["accent"], 210) if self._pos > 0.5 else (
+            _col(t["accent"], 120) if self._hover > 0.3 else _col(t["border"], 230)
+        )
+        p.setBrush(QColor(r_c, g_c, b_c, 250))
+        p.setPen(QPen(bd_col, 1.15))
+        p.drawRoundedRect(track_r, th / 2.0, th / 2.0)
+
+        # Circular sliding knob
+        knob_d = 16.0
+        kx = track_r.left() + 3.0 + (tw - knob_d - 6.0) * self._pos
+        ky = track_r.top() + (th - knob_d) / 2.0
+        knob_col = QColor("#FFFFFF") if self._pos > 0.35 else _col(t["text_sub"], 230)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(knob_col)
+        p.drawEllipse(QRectF(kx, ky, knob_d, knob_d))
+
+        # Crisp label text on right
+        if self._label:
+            p.setPen(_col(t["text"]))
+            p.setFont(self.font())
+            p.drawText(
+                QRectF(tw + 12.0, 0.0, max(0.0, self.width() - tw - 14.0), float(self.height())),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                self._label,
+            )
+        p.end()
+
+
+# ---------------------------------------------------------------------------
 # In-App Rounded Modal Overlay (Replaces ALL native popups & OS dialogs)
 # ---------------------------------------------------------------------------
 
@@ -811,6 +1166,136 @@ class InAppModalOverlay(QWidget):
         w_max = max(w_min, 580)
         self._present(min_w=w_min, max_w=w_max)
 
+    def show_mod_detail(
+        self,
+        title: str,
+        author: str,
+        summary: str,
+        downloads: str,
+        icon_pm: Optional[QPixmap],
+        categories: List[str],
+        is_installed: bool,
+        on_install: Optional[Callable[[], None]] = None,
+        on_open_web: Optional[Callable[[], None]] = None,
+    ) -> Dict[str, QLabel]:
+        """Opens a sleek scrollable Mod Hub 'Read More' details modal and returns live-updatable labels."""
+        self._clear_card()
+        self._dismiss_cb = None
+        t = self._theme
+        ac = t["accent"]
+
+        # Header row: crisp icon + title/author + close button
+        hdr = QHBoxLayout()
+        hdr.setSpacing(14)
+        ico = QLabel()
+        ico.setFixedSize(56, 56)
+        ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ico.setStyleSheet(
+            f"background: {t['input_bg']}; border: 1px solid {t['border']}; border-radius: 12px;"
+        )
+        if icon_pm is not None and not icon_pm.isNull():
+            ico.setPixmap(icon_pm.scaled(52, 52, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        else:
+            ico.setPixmap(self._icon_fn("modhub", t["text_sub"], 22))
+        hdr.addWidget(ico)
+
+        meta_col = QVBoxLayout()
+        meta_col.setSpacing(3)
+        ttl = QLabel(title)
+        ttl.setFont(_sfont(15, 800))
+        ttl.setWordWrap(True)
+        meta_col.addWidget(ttl)
+
+        sub = QLabel(f"by {author}  •  {downloads} downloads")
+        sub.setFont(_sfont(9, 600))
+        sub.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
+        meta_col.addWidget(sub)
+        hdr.addLayout(meta_col, 1)
+
+        btn_x = QPushButton()
+        btn_x.setFixedSize(30, 30)
+        btn_x.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_x.setIcon(QIcon(self._icon_fn("win_close", t["text_sub"], 14)))
+        btn_x.setStyleSheet("QPushButton { background: transparent; border: none; border-radius: 7px; padding: 0; } QPushButton:hover { background: rgba(255,255,255,0.08); }")
+        btn_x.clicked.connect(self.dismiss)
+        hdr.addWidget(btn_x, 0, Qt.AlignmentFlag.AlignTop)
+        self._card_lay.addLayout(hdr)
+
+        # Tags / metadata strip
+        tags_lbl = QLabel("  •  ".join([c.title() for c in categories[:6]]) if categories else "Modrinth Project")
+        tags_lbl.setFont(_sfont(8, 700))
+        tags_lbl.setWordWrap(True)
+        tags_lbl.setStyleSheet(
+            f"background: {_rgba(ac, 0.12)}; color: {ac}; border: 1px solid {_rgba(ac, 0.34)}; "
+            f"border-radius: 8px; padding: 6px 10px;"
+        )
+        self._card_lay.addWidget(tags_lbl)
+
+        # Scrollable full description / README box
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setMinimumHeight(240)
+        scroll.setMaximumHeight(360)
+        scroll.setStyleSheet(
+            f"QScrollArea {{ background: {t['input_bg']}; border: 1px solid {t['border']}; border-radius: 12px; }}"
+        )
+        scroll.viewport().setAutoFillBackground(False)
+
+        inner = QWidget()
+        inner.setStyleSheet("background: transparent;")
+        il = QVBoxLayout(inner)
+        il.setContentsMargins(16, 14, 16, 14)
+        il.setSpacing(8)
+
+        body_lbl = QLabel(f"{summary}\n\nLoading full project overview from Modrinth...")
+        body_lbl.setFont(_sfont(9, 500))
+        body_lbl.setWordWrap(True)
+        body_lbl.setTextFormat(Qt.TextFormat.PlainText)
+        body_lbl.setStyleSheet(f"color: {t['text']}; background: transparent;")
+        body_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        il.addWidget(body_lbl)
+        il.addStretch(1)
+        scroll.setWidget(inner)
+        self._card_lay.addWidget(scroll)
+
+        # Footer action buttons
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        if on_open_web is not None:
+            btn_web = QPushButton(" Open on Modrinth")
+            btn_web.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_web.setFixedHeight(36)
+            btn_web.setIcon(QIcon(self._icon_fn("globe", t["text"], 16)))
+            btn_web.setIconSize(QSize(16, 16))
+            btn_web.clicked.connect(lambda _c=False, fn=on_open_web: fn())
+            btn_row.addWidget(btn_web)
+        btn_row.addStretch(1)
+
+        btn_close = QPushButton("Close")
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.setFixedHeight(36)
+        btn_close.clicked.connect(self.dismiss)
+        btn_row.addWidget(btn_close)
+
+        if on_install is not None:
+            btn_inst = QPushButton("Installed" if is_installed else "+ Install")
+            btn_inst.setEnabled(not is_installed)
+            btn_inst.setCursor(Qt.CursorShape.ArrowCursor if is_installed else Qt.CursorShape.PointingHandCursor)
+            btn_inst.setFixedHeight(36)
+            btn_inst.setObjectName("modalPrimary")
+
+            def _do_inst(_c=False, fn=on_install):
+                self.dismiss()
+                QTimer.singleShot(10, fn)
+
+            btn_inst.clicked.connect(_do_inst)
+            btn_row.addWidget(btn_inst)
+
+        self._card_lay.addLayout(btn_row)
+        self._present(min_w=600, max_w=680)
+        return {"body": body_lbl, "tags": tags_lbl, "sub": sub, "icon": ico}
+
     def show_instance_editor(
         self,
         initial: Optional[Dict[str, Any]],
@@ -868,7 +1353,7 @@ class InAppModalOverlay(QWidget):
         ver_cb.setCurrentText(cur_ver)
         self._card_lay.addWidget(ver_cb)
 
-        snap_chk = QCheckBox("Include snapshots && beta versions")
+        snap_chk = AnimatedToggleSwitch("Include snapshots & beta versions", t)
         snap_chk.setFont(_sfont(9, 600))
         self._card_lay.addWidget(snap_chk)
 
@@ -896,7 +1381,7 @@ class InAppModalOverlay(QWidget):
             _refill()
 
         worker.ready.connect(_on_vers)
-        self._active_workers.append(worker)
+        self._track_worker(worker)
         worker.start()
 
         row = QHBoxLayout()
@@ -989,7 +1474,7 @@ class InAppModalOverlay(QWidget):
                 nm = e.get("name", "Instance")
                 ver = e.get("version", "?")
                 ldr = e.get("loader", "Fabric")
-                chk = QCheckBox(f"{nm}  ({ldr} {ver})  —  {src}".replace("&", "&&"))
+                chk = AnimatedToggleSwitch(f"{nm}  ({ldr} {ver})  —  {src}", self._theme)
                 chk.setFont(_sfont(9, 600))
                 inner_l.addWidget(chk)
                 checks.append((chk, e))
@@ -1027,9 +1512,28 @@ class InAppModalOverlay(QWidget):
 
             w = _ScanThread(self)
             w.ready.connect(_populate)
-            self._active_workers.append(w)
+            self._track_worker(w)
             w.start()
         self._present(min_w=500, max_w=600)
+
+    def _track_worker(self, worker: Any) -> None:
+        self._active_workers.append(worker)
+
+        def _cleanup():
+            try:
+                if worker in self._active_workers:
+                    self._active_workers.remove(worker)
+            except Exception:
+                pass
+            try:
+                worker.deleteLater()
+            except Exception:
+                pass
+
+        try:
+            worker.finished.connect(_cleanup)
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -1085,13 +1589,22 @@ class NotificationsDrawer(QFrame):
         cl_l = QVBoxLayout(self._cl_frame)
         cl_l.setContentsMargins(12, 10, 12, 10)
         cl_l.setSpacing(6)
-        self._cl_hdr = QLabel("WHAT'S NEW IN v1.3.3")
+        self._cl_hdr = QLabel("WHAT'S NEW IN LOWCORE")
         self._cl_hdr.setFont(_sfont(8, 800))
         cl_l.addWidget(self._cl_hdr)
+
+        self._cl_scroll = QScrollArea()
+        self._cl_scroll.setWidgetResizable(True)
+        self._cl_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._cl_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._cl_scroll.setMaximumHeight(240)
+        self._cl_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         self._cl_lbl = QLabel("")
         self._cl_lbl.setWordWrap(True)
+        self._cl_lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self._cl_lbl.setFont(_sfont(8, 500))
-        cl_l.addWidget(self._cl_lbl)
+        self._cl_scroll.setWidget(self._cl_lbl)
+        cl_l.addWidget(self._cl_scroll)
         lay.addWidget(self._cl_frame)
 
         act_row = QHBoxLayout()

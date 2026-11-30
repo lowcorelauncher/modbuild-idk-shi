@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   AccountProfile,
+  LOWCORE_CHANGELOG,
   LauncherInstance,
   MC_VERSION_OPTIONS,
   ModHubEntry,
@@ -249,6 +250,18 @@ export const SettingsModal: React.FC<{
             </div>
           </div>
 
+          {/* Full Changelog */}
+          <div className="pt-4 border-t border-[#1F2937] space-y-2">
+            <div className="text-xs font-semibold text-[#CBD5E1]">
+              What&apos;s New in LowCore v1.3.3
+            </div>
+            <ul className="rounded-lg bg-[#0D1117] border border-[#1F2937] p-3.5 space-y-1.5 text-[11px] text-[#94A3B8] leading-relaxed list-disc pl-6">
+              {LOWCORE_CHANGELOG.map((item, idx) => (
+                <li key={idx}>{item}</li>
+              ))}
+            </ul>
+          </div>
+
           {/* Download Real PyQt6 / Android Source Bundles */}
           <div className="pt-4 border-t border-[#1F2937] space-y-2.5">
             <div className="text-xs font-semibold text-[#CBD5E1]">
@@ -256,12 +269,12 @@ export const SettingsModal: React.FC<{
             </div>
             <div className="flex flex-wrap gap-2.5">
               <a
-                href="/downloads/lowcore_fixed.zip?v=1336"
-                download="lowcore_fixed_v1336.zip"
+                href="/downloads/lowcore_fixed.zip?v=1337"
+                download="lowcore_fixed_v1337.zip"
                 className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#161D29] hover:bg-[#1E293B] border border-[#1F2937] text-xs font-semibold text-white transition-colors"
               >
                 <Download className="w-3.5 h-3.5 text-[var(--lc-accent)]" />
-                <span>PyQt6 Desktop Source (v1.3.3.6 .zip)</span>
+                <span>PyQt6 Desktop Source (v1.3.3 .zip)</span>
               </a>
               <a
                 href="/downloads/lowcore-android-kit.zip"
@@ -361,7 +374,7 @@ export const AccountModal: React.FC<{
               type="text"
               value={offlineName}
               onChange={(e) => setOfflineName(e.target.value)}
-              placeholder="New offline username..."
+              placeholder="New cracked username..."
               className="flex-1 px-3 py-2 rounded-lg bg-[#0D1117] border border-[#1F2937] focus:border-[var(--lc-accent)] text-xs text-white placeholder-[#64748B] outline-none"
             />
             <button
@@ -369,7 +382,7 @@ export const AccountModal: React.FC<{
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--lc-accent)] text-[#04130D] text-xs font-bold cursor-pointer whitespace-nowrap"
             >
               <UserPlus className="w-3.5 h-3.5" />
-              <span>Add</span>
+              <span>Add Cracked</span>
             </button>
           </form>
         </div>
@@ -571,7 +584,7 @@ export const NotificationsPopover: React.FC<{
           </button>
         </div>
       </div>
-      <div className="max-h-64 overflow-y-auto divide-y divide-[#1F2937]">
+      <div className="max-h-44 overflow-y-auto divide-y divide-[#1F2937]">
         {items.length === 0 ? (
           <div className="p-6 text-center text-xs text-[#64748B]">All caught up.</div>
         ) : (
@@ -582,6 +595,18 @@ export const NotificationsPopover: React.FC<{
             </div>
           ))
         )}
+      </div>
+      <div className="border-t border-[#1F2937] bg-[#0D1117] px-4 py-3">
+        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--lc-accent)] mb-1.5">
+          What&apos;s New in LowCore v1.3.3
+        </div>
+        <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+          {LOWCORE_CHANGELOG.map((line, i) => (
+            <div key={i} className="text-[11px] text-[#94A3B8] leading-snug">
+              • {line}
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

@@ -119,7 +119,17 @@ class JavaManager:
 
         os.makedirs(java_root, exist_ok=True)
         os_name = "windows" if platform.system() == "Windows" else ("mac" if platform.system() == "Darwin" else "linux")
-        arch = "x64" if platform.machine().lower() in ("amd64", "x86_64") else "aarch64"
+        mach = platform.machine().lower()
+        wow64 = os.environ.get("PROCESSOR_ARCHITEW6432", "").lower()
+        if mach in ("amd64", "x86_64") or wow64 in ("amd64", "x86_64"):
+            arch = "x64"
+        elif mach in ("arm64", "aarch64"):
+            arch = "aarch64"
+        elif mach in ("x86", "i386", "i686"):
+            # True 32-bit Windows/Linux old PC: Adoptium provides x32 for Java 8/11/17
+            arch = "x32" if required_major <= 17 else "x64"
+        else:
+            arch = "x64"
 
         # Adoptium Temurin API endpoint for automated binary download
         api_url = f"https://api.adoptium.net/v3/binary/latest/{required_major}/ga/{os_name}/{arch}/jdk/hotspot/normal/eclipse"

@@ -12,7 +12,7 @@ import subprocess
 import threading
 import minecraft_launcher_lib
 
-NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
 
 
 def _library_version_fallback() -> str:
@@ -194,6 +194,36 @@ def _inject_bundled_mods(version_id: str, instance_dir: str, log=None):
                 log(f"[CLIENT] Could not install bundled mod: {e}")  # never block a launch
 
 
+def _remove_bundled_lowcore_mods(instance_dir: str, log=None) -> int:
+    """Remove any bundled LowCore client mod jar from <instance>/mods when disabled in Settings."""
+    mods_dir = os.path.join(instance_dir, "mods")
+    if not os.path.isdir(mods_dir):
+        return 0
+    removed = 0
+    known_names = set()
+    for m in BUNDLED_MODS:
+        for rel in tuple(m.get("files", ())) + tuple(m.get("legacy_files", ())):
+            known_names.add(os.path.basename(rel).lower())
+    try:
+        for existing in os.listdir(mods_dir):
+            el = existing.lower()
+            if not el.endswith(".jar"):
+                continue
+            if el in known_names or el.startswith("lowcore-mc") or el.startswith("lowcore-") or el.startswith("lowcore_"):
+                full = os.path.join(mods_dir, existing)
+                if os.path.isfile(full):
+                    try:
+                        os.remove(full)
+                        removed += 1
+                        if log:
+                            log(f"[CLIENT] Removed disabled lowcore.jar: {existing}")
+                    except OSError:
+                        pass
+    except Exception:
+        pass
+    return removed
+
+
 _GUARD_A = b'\xd0\t\xc3\x1a\x81W\x80\xbf\xf5\xeai\xc3"\x15\\\xa1\x8b\xc7\'\x84\xfc\xc2\xd1\x19i\xe7\rj\xc0\x8d\x05\x11'
 _GUARD_B = b'\xd5-nq\x0e>\x89\x16/\xa8v,\xfd\xec_\xe1YK \x87\xdd\xba\xd5\xa3\x92\x008\xba\xbb\x86JZ'
 
@@ -349,6 +379,7 @@ class GameLauncher:
         cpu_cores: int = 0,
         is_premium: bool = False,
         quickplay_server: str = None,
+        disable_lowcore_mod: bool = False,
     ):
         clean_uuid = self.sanitize_uuid(account)
         access_token = account.get("access_token")
@@ -399,7 +430,14 @@ class GameLauncher:
             options["resolutionHeight"] = str(int(custom_res["height"]))
 
         _ensure_launcher_lib_data()
-        _inject_bundled_mods(version_id, instance_dir, self.log_callback)
+        if disable_lowcore_mod:
+            _remove_bundled_lowcore_mods(instance_dir, self.log_callback)
+            if self.log_callback:
+                self.log_callback(
+                    "[CLIENT] Bundled lowcore.jar disabled in Settings — FPS optimizations & R-Shift Mod Menu are turned off."
+                )
+        else:
+            _inject_bundled_mods(version_id, instance_dir, self.log_callback)
 
         cmd = minecraft_launcher_lib.command.get_minecraft_command(
             version=version_id,

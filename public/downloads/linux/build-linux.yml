@@ -12,7 +12,8 @@ permissions:
 jobs:
   build-linux:
     name: Build LowCoreClient-Linux.zip
-    runs-on: ubuntu-24.04
+    # Build on Ubuntu 22.04 (glibc 2.35) so the binary runs on Linux Mint 21.x, Mint 22.x, Ubuntu 22.04/24.04+, Debian 12+, Fedora, and Arch
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout repository
@@ -82,7 +83,7 @@ jobs:
       - name: Install Linux build dependencies & system Python (x86-64 baseline)
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3 python3-dev python3-venv python3-pip libpython3-dev patchelf ccache binutils libxcb-cursor0 libxkbcommon-x11-0 libegl1 libgl1 zip
+          sudo apt-get install -y python3 python3-dev python3-venv python3-pip libpython3-dev patchelf ccache binutils libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxkbcommon-x11-0 libegl1 libgl1 zip
           /usr/bin/python3 --version
           /usr/bin/python3 -m venv /tmp/lowcore-venv
 
@@ -96,7 +97,7 @@ jobs:
               /tmp/lowcore-venv/bin/pip install -r /tmp/req-linux.txt
             fi
           fi
-          /tmp/lowcore-venv/bin/pip install PyQt6 Pillow requests psutil pypresence minecraft-launcher-lib nuitka ordered-set zstandard
+          /tmp/lowcore-venv/bin/pip install "PyQt6==6.7.1" "PyQt6-Qt6==6.7.3" Pillow requests psutil pypresence minecraft-launcher-lib nuitka ordered-set zstandard
 
       - name: Generate full-bleed taskbar icon from assets/logo.png
         run: |
@@ -132,9 +133,9 @@ jobs:
 
       - name: Build standalone Linux binary with Nuitka
         env:
-          CFLAGS: "-march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-fma -mno-bmi -mno-bmi2"
-          CXXFLAGS: "-march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-fma -mno-bmi -mno-bmi2"
-          CCFLAGS: "-march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-fma -mno-bmi -mno-bmi2"
+          CFLAGS: "-march=x86-64 -mtune=generic -mno-sse4.1 -mno-sse4.2 -mno-popcnt -mno-avx -mno-avx2 -mno-fma -mno-bmi -mno-bmi2"
+          CXXFLAGS: "-march=x86-64 -mtune=generic -mno-sse4.1 -mno-sse4.2 -mno-popcnt -mno-avx -mno-avx2 -mno-fma -mno-bmi -mno-bmi2"
+          CCFLAGS: "-march=x86-64 -mtune=generic -mno-sse4.1 -mno-sse4.2 -mno-popcnt -mno-avx -mno-avx2 -mno-fma -mno-bmi -mno-bmi2"
         run: |
           LAUNCHER_DIR="${{ steps.prep.outputs.dir }}"
           cd "$LAUNCHER_DIR"
@@ -156,15 +157,18 @@ jobs:
             $EXTRA_ARGS \
             main.py
 
-      - name: Verify CPU ISA compatibility (no x86-64-v3 / AVX2 required)
+      - name: Verify CPU ISA & GLIBC compatibility (strict x86-64-v1 baseline, GLIBC <= 2.35)
         run: |
           LAUNCHER_DIR="${{ steps.prep.outputs.dir }}"
           DIST_DIR="$(find "$LAUNCHER_DIR/nuitka_linux_dist" -maxdepth 1 -type d -name '*.dist' | head -n 1)"
           /tmp/lowcore-venv/bin/python - "$DIST_DIR" <<'PY'
-          import os, subprocess, sys
+          import os, re, subprocess, sys
 
           root = sys.argv[1]
           bad = []
+          max_glibc = (0, 0)
+          glibc_re = re.compile(r"GLIBC_(\d+)\.(\d+)")
+
           for dirpath, _, filenames in os.walk(root):
               for fn in filenames:
                   p = os.path.join(dirpath, fn)
@@ -176,15 +180,25 @@ jobs:
                               continue
                   except OSError:
                       continue
+                  rel = os.path.relpath(p, root)
                   out = subprocess.run(["readelf", "-n", p], capture_output=True, text=True).stdout
                   for line in out.splitlines():
-                      if "x86-64-v3" in line or "x86-64-v4" in line:
-                          bad.append((os.path.relpath(p, root), line.strip()))
+                      if any(tag in line for tag in ("x86-64-v2", "x86-64-v3", "x86-64-v4")):
+                          bad.append((rel, line.strip()))
+                  if fn in ("LowCoreClient", "LowCoreClient.bin", "main.bin"):
+                      vout = subprocess.run(["readelf", "-V", p], capture_output=True, text=True).stdout
+                      for m in glibc_re.finditer(vout):
+                          ver = (int(m.group(1)), int(m.group(2)))
+                          if ver > max_glibc:
+                              max_glibc = ver
+
+          if max_glibc > (2, 35):
+              bad.append(("LowCoreClient", f"Requires GLIBC_{max_glibc[0]}.{max_glibc[1]} (> 2.35; breaks Linux Mint 21 / Ubuntu 22.04)"))
           if bad:
               for rel, line in bad:
-                  print(f"::error::Incompatible CPU ISA in {rel}: {line}")
+                  print(f"::error::Incompatible Linux binary {rel}: {line}")
               sys.exit(1)
-          print("OK: All Linux ELF binaries are compatible with pre-Haswell CPUs (no x86-64-v3/v4 required).")
+          print(f"OK: All Linux ELF binaries & .so libs are strict x86-64-v1 compatible (no v2/v3/v4, max GLIBC_{max_glibc[0]}.{max_glibc[1]}).")
           PY
 
       - name: Package LowCoreClient-Linux.zip
@@ -198,6 +212,53 @@ jobs:
           fi
           cp "$LAUNCHER_DIR/install.sh" "$DIST_DIR/install.sh"
           chmod +x "$DIST_DIR/install.sh"
+          cat > "$DIST_DIR/Launch-LowCore.sh" <<'SH'
+          #!/usr/bin/env bash
+          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          LOG_DIR="$HOME/.lowcorelauncher"
+          LOG_FILE="$LOG_DIR/linux_launch.log"
+          mkdir -p "$LOG_DIR"
+          export QT_XCB_GL_INTEGRATION="${QT_XCB_GL_INTEGRATION:-none}"
+          export QT_OPENGL="${QT_OPENGL:-software}"
+          export QT_QUICK_BACKEND="${QT_QUICK_BACKEND:-software}"
+          if [ -n "${DISPLAY:-}" ] && [ -z "${QT_QPA_PLATFORM:-}" ]; then
+            export QT_QPA_PLATFORM="xcb"
+          fi
+          BIN=""
+          for candidate in "LowCoreClient" "LowCoreClient.bin" "main.bin" "main"; do
+            if [ -f "$DIR/$candidate" ]; then
+              BIN="$DIR/$candidate"
+              break
+            fi
+          done
+          if [ -z "$BIN" ]; then
+            echo "LowCoreClient binary not found in $DIR" | tee "$LOG_FILE"
+            exit 1
+          fi
+          chmod +x "$BIN" 2>/dev/null || true
+          cd "$DIR"
+          if [ -t 1 ]; then
+            "$BIN" "$@" 2>&1 | tee "$LOG_FILE"
+            RC=${PIPESTATUS[0]}
+          else
+            "$BIN" "$@" >"$LOG_FILE" 2>&1
+            RC=$?
+          fi
+          if [ "$RC" -ne 0 ]; then
+            ERR_TAIL="$(tail -n 12 "$LOG_FILE" 2>/dev/null || true)"
+            MSG="LowCore Client failed to start (exit code $RC).\n\nIf this is your first run, open a terminal here and run:\n  bash install.sh\n\nLog: $LOG_FILE\n\n$ERR_TAIL"
+            if command -v zenity >/dev/null 2>&1; then
+              zenity --error --title="LowCore Client — Launch Error" --width=520 --text="$MSG" || true
+            elif command -v kdialog >/dev/null 2>&1; then
+              kdialog --title "LowCore Client — Launch Error" --error "$MSG" || true
+            elif command -v notify-send >/dev/null 2>&1; then
+              notify-send "LowCore Client failed to start" "See $LOG_FILE or run 'bash install.sh' in terminal." || true
+            fi
+          fi
+          exit "$RC"
+          SH
+          sed -i 's/^          //' "$DIST_DIR/Launch-LowCore.sh"
+          chmod +x "$DIST_DIR/Launch-LowCore.sh"
           for bin in "$DIST_DIR/LowCoreClient" "$DIST_DIR/LowCoreClient.bin" "$DIST_DIR/main.bin" "$DIST_DIR/main"; do
             [ -f "$bin" ] && chmod +x "$bin"
           done

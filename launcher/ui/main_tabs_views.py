@@ -10,6 +10,7 @@ All three live directly in the main top navigation bar:
 
 from __future__ import annotations
 
+from functools import lru_cache
 import os
 import socket
 import time
@@ -35,11 +36,33 @@ from PyQt6.QtWidgets import (
 
 from core.license import LicenseManager
 from core.optimization import OptimizationEngine
+from ui.shell_overlays import AnimatedToggleSwitch
+
+try:
+    from core.i18n import I18n
+except Exception:
+    I18n = None
 
 try:
     from core import horizon_bridge as hb
 except Exception:
     hb = None
+
+
+def _mt(key: str, fallback: str) -> str:
+    if I18n is not None:
+        try:
+            val = I18n.t(key)
+            if val and val != key:
+                return val
+        except Exception:
+            pass
+    return fallback
+
+
+def _bt(text: str) -> str:
+    return str(text).replace("&", "&&")
+
 
 DISCORD_INVITE_URL = "https://discord.gg/VK8eZZY8T7"
 PATREON_DONATE_URL = (
@@ -48,15 +71,16 @@ PATREON_DONATE_URL = (
 )
 
 PRO_PERKS = [
-    ("sparkles", "5 Live RGB & 3 Pro Themes", "Unlock Crimson Pro, Royal Gold, Cyber Emerald & live Chroma RGB accents."),
-    ("cape", "URL GIF/PNG Capes & Pro Tag", "Load custom HTTPS GIF/PNG capes and show an animated Pro badge."),
-    ("sliders", "Totem, Crystal HUDs & LC1 Codes", "Built-in Totem Pop Counter, Crystal Supply HUD & shareable LC1 Profile Codes."),
-    ("play", "1-Click Server Quick-Launch", "Skip the title screen and connect straight into your favorite multiplayer server."),
-    ("bolt", "Hardware Auto-Tune & Pro Kits", "Smart automatic RAM, GC, and CPU thread tuning matched to your PC hardware."),
-    ("globe", "Horizon Engine & Custom RPC", "Launch Horizon (Rust) directly inside LowCore with custom Discord Rich Presence."),
+    ("globe", "ui_perk1_t", "ui_perk1_d", "Interactive 3D Minecraft Villages", "Explore live 3D Plains, Snowy, Desert, Taiga, Savanna & Cherry Grove villages with your standing 3D Minecraft character on Home."),
+    ("sparkles", "ui_perk2_t", "ui_perk2_d", "5 Live RGB & 3 Pro Themes", "Unlock Crimson Pro, Royal Gold, Cyber Emerald & live Chroma RGB accents."),
+    ("sliders", "ui_perk3_t", "ui_perk3_d", "Totem, Crystal HUDs & LC1 Codes", "Built-in Totem Pop Counter, Crystal Supply HUD & shareable LC1 Profile Codes."),
+    ("play", "ui_perk4_t", "ui_perk4_d", "1-Click Server Quick-Launch", "Skip the title screen and connect straight into your favorite multiplayer server."),
+    ("bolt", "ui_perk5_t", "ui_perk5_d", "Hardware Auto-Tune & Pro Kits", "Smart automatic RAM, GC, and CPU thread tuning matched to your PC hardware."),
+    ("crown", "ui_perk6_t", "ui_perk6_d", "Custom Discord Status, Spotify RPC & Horizon", "Set a custom Discord status, show live Spotify tracks & vinyl card, and launch Horizon (Rust)."),
 ]
 
 
+@lru_cache(maxsize=64)
 def _mfont(pt: int, wt: int = 500) -> QFont:
     f = QFont()
     f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Plus Jakarta Sans", "Inter", "Sans Serif"])
@@ -218,10 +242,32 @@ class ConsoleTabView(QWidget):
         self._edit.setPlaceholderText("Launch any Minecraft instance to stream live logs here...")
         root.addWidget(self._edit, 1)
 
+        self._applied_theme_sig = None
         self.set_theme(self._theme)
+        self.apply_language()
+
+    def apply_language(self) -> None:
+        self._title.setText(_mt("ui_console_title", "Live Game Console"))
+        self._sub.setText(_mt("ui_console_sub", "Real-time Minecraft stdout/stderr log with severity filters & emergency stop."))
+        self._btn_kill.setText(_bt(_mt("ui_kill_mc", "Kill Minecraft")))
+        self._filter_btns["all"].setText(_bt(_mt("ui_filter_all", "All Output")))
+        self._filter_btns["error"].setText(_bt(_mt("ui_filter_err", "Errors Only")))
+        self._filter_btns["warn"].setText(_bt(_mt("ui_filter_warn", "Warnings")))
+        self._btn_copy.setText(_bt(_mt("ui_copy_log", "Copy Log")))
+        self._btn_save.setText(_bt(_mt("ui_save_txt", "Save .txt")))
+        self._btn_clear.setText(_bt(_mt("ui_clear", "Clear")))
+        self._edit.setPlaceholderText(_mt("ui_console_ph", "Launch any Minecraft instance to stream live logs here..."))
 
     def set_theme(self, theme: Dict[str, Any]) -> None:
-        self._theme = _merge_theme(theme)
+        merged = _merge_theme(theme)
+        sig = (
+            merged["accent"], merged["bg"], merged["card_bg"], merged["border"],
+            merged["text"], merged["text_sub"], merged["input_bg"], merged["pill_bg"],
+        )
+        if sig == self._applied_theme_sig:
+            return
+        self._applied_theme_sig = sig
+        self._theme = merged
         t = self._theme
         ac = t["accent"]
         self._title.setStyleSheet(f"color: {t['text']}; background: transparent;")
@@ -326,19 +372,20 @@ class PremiumTabView(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-        scroll.viewport().setAutoFillBackground(False)
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self._scroll.viewport().setAutoFillBackground(False)
 
         inner = QWidget()
-        inner.setStyleSheet("background: transparent;")
+        inner.setObjectName("premScrollInner")
+        inner.setStyleSheet("QWidget#premScrollInner { background: transparent; }")
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(32, 22, 32, 28)
         lay.setSpacing(16)
-        scroll.setWidget(inner)
-        outer.addWidget(scroll)
+        self._scroll.setWidget(inner)
+        outer.addWidget(self._scroll)
 
         # ---- Hero Header Card ----
         hero = QFrame()
@@ -354,11 +401,11 @@ class PremiumTabView(QWidget):
 
         ht_col = QVBoxLayout()
         ht_col.setSpacing(4)
-        self._hero_title = QLabel("LowCore Premium")
+        self._hero_title = QLabel("LowCore Premium & Donations")
         self._hero_title.setFont(_mfont(20, 800))
         ht_col.addWidget(self._hero_title)
         self._hero_sub = QLabel(
-            "All exclusive Pro perks, 1-click multiplayer Quick-Play, Hardware Auto-Tune, Pro Capes, and Horizon (Rust) live right here."
+            "Unlock exclusive Pro perks, 1-click Quick-Play, Hardware Auto-Tune, Horizon (Rust), and support LowCore development right here."
         )
         self._hero_sub.setFont(_mfont(9, 500))
         self._hero_sub.setWordWrap(True)
@@ -375,7 +422,8 @@ class PremiumTabView(QWidget):
         perks_grid = QGridLayout()
         perks_grid.setSpacing(12)
         self._perk_icons: List[tuple] = []
-        for idx, (ico, title, desc) in enumerate(PRO_PERKS):
+        self._perk_labels: List[tuple] = []
+        for idx, (ico, t_key, d_key, t_fb, d_fb) in enumerate(PRO_PERKS):
             pc = QFrame()
             pc.setObjectName("premCard")
             pl = QHBoxLayout(pc)
@@ -389,16 +437,17 @@ class PremiumTabView(QWidget):
 
             tc = QVBoxLayout()
             tc.setSpacing(3)
-            tl = QLabel(title)
+            tl = QLabel(t_fb)
             tl.setFont(_mfont(10, 800))
             tl.setObjectName("cardTitle")
             tc.addWidget(tl)
-            dl = QLabel(desc)
+            dl = QLabel(d_fb)
             dl.setWordWrap(True)
             dl.setFont(_mfont(8, 500))
             dl.setObjectName("cardSub")
             tc.addWidget(dl)
             pl.addLayout(tc, 1)
+            self._perk_labels.append((tl, t_key, t_fb, dl, d_key, d_fb))
             perks_grid.addWidget(pc, idx // 2, idx % 2)
         lay.addLayout(perks_grid)
 
@@ -409,15 +458,15 @@ class PremiumTabView(QWidget):
         al.setContentsMargins(20, 16, 20, 16)
         al.setSpacing(10)
         act_hdr = QHBoxLayout()
-        a_t = QLabel("Activate LowCore Premium Code")
-        a_t.setFont(_mfont(12, 800))
-        a_t.setObjectName("cardTitle")
-        act_hdr.addWidget(a_t, 1)
-        btn_get = QPushButton("Get a Premium Code")
-        btn_get.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_get.setFixedHeight(32)
-        btn_get.clicked.connect(self.open_donations_requested.emit)
-        act_hdr.addWidget(btn_get)
+        self._act_title = QLabel("Activate LowCore Premium Code")
+        self._act_title.setFont(_mfont(12, 800))
+        self._act_title.setObjectName("cardTitle")
+        act_hdr.addWidget(self._act_title, 1)
+        self._btn_get_code = QPushButton("Support && Get a Code")
+        self._btn_get_code.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_get_code.setFixedHeight(32)
+        self._btn_get_code.clicked.connect(self._scroll_to_donations)
+        act_hdr.addWidget(self._btn_get_code)
         al.addLayout(act_hdr)
 
         key_row = QHBoxLayout()
@@ -450,17 +499,17 @@ class PremiumTabView(QWidget):
         qpl = QVBoxLayout(qp_card)
         qpl.setContentsMargins(20, 16, 20, 16)
         qpl.setSpacing(10)
-        qp_t = QLabel("1-Click Quick-Play Server Auto-Join")
-        qp_t.setFont(_mfont(12, 800))
-        qp_t.setObjectName("cardTitle")
-        qpl.addWidget(qp_t)
-        qp_s = QLabel("Automatically connect directly into a multiplayer server on game launch.")
-        qp_s.setFont(_mfont(9, 500))
-        qp_s.setObjectName("cardSub")
-        qp_s.setWordWrap(True)
-        qpl.addWidget(qp_s)
+        self._qp_title = QLabel("1-Click Quick-Play Server Auto-Join")
+        self._qp_title.setFont(_mfont(12, 800))
+        self._qp_title.setObjectName("cardTitle")
+        qpl.addWidget(self._qp_title)
+        self._qp_sub = QLabel("Automatically connect directly into a multiplayer server on game launch.")
+        self._qp_sub.setFont(_mfont(9, 500))
+        self._qp_sub.setObjectName("cardSub")
+        self._qp_sub.setWordWrap(True)
+        qpl.addWidget(self._qp_sub)
 
-        self.chk_quickplay = QCheckBox("Enable Direct Quick-Play on Launch")
+        self.chk_quickplay = AnimatedToggleSwitch("Enable Direct Quick-Play on Launch", self._theme)
         self.chk_quickplay.setFont(_mfont(9, 700))
         qpl.addWidget(self.chk_quickplay)
 
@@ -490,21 +539,21 @@ class PremiumTabView(QWidget):
         qpl.addStretch(1)
         tools_row.addWidget(qp_card, 1)
 
-        # 2. Hardware Auto-Tune & Pro Cosmetics
+        # 2. Hardware Auto-Tune & Pro Kits
         at_card = QFrame()
         at_card.setObjectName("premCard")
         atl = QVBoxLayout(at_card)
         atl.setContentsMargins(20, 16, 20, 16)
         atl.setSpacing(10)
-        at_t = QLabel("Hardware Auto-Tune && Pro Cosmetics")
-        at_t.setFont(_mfont(12, 800))
-        at_t.setObjectName("cardTitle")
-        atl.addWidget(at_t)
-        at_s = QLabel("Detect your exact PC RAM & CPU cores to auto-configure optimal JVM settings, or customize URL GIF/PNG capes.")
-        at_s.setFont(_mfont(9, 500))
-        at_s.setObjectName("cardSub")
-        at_s.setWordWrap(True)
-        atl.addWidget(at_s)
+        self._at_title = QLabel("Hardware Auto-Tune & Pro Kits")
+        self._at_title.setFont(_mfont(12, 800))
+        self._at_title.setObjectName("cardTitle")
+        atl.addWidget(self._at_title)
+        self._at_sub = QLabel("Detect your exact PC RAM & CPU cores to auto-configure optimal JVM settings for maximum FPS.")
+        self._at_sub.setFont(_mfont(9, 500))
+        self._at_sub.setObjectName("cardSub")
+        self._at_sub.setWordWrap(True)
+        atl.addWidget(self._at_sub)
 
         self.hw_summary_lbl = QLabel("")
         self.hw_summary_lbl.setFont(_mfont(9, 700))
@@ -520,29 +569,68 @@ class PremiumTabView(QWidget):
         self.btn_autotune.clicked.connect(self._run_autotune)
         at_btns.addWidget(self.btn_autotune)
 
-        self.btn_open_capes = QPushButton("Open Wardrobe Capes")
+        self.btn_open_capes = QPushButton("Open Wardrobe")
         self.btn_open_capes.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_open_capes.setFixedHeight(36)
         self.btn_open_capes.clicked.connect(self.open_wardrobe_requested.emit)
         at_btns.addWidget(self.btn_open_capes)
         at_btns.addStretch(1)
         atl.addLayout(at_btns)
-
-        cape_row = QHBoxLayout()
-        cape_row.setSpacing(8)
-        self.cape_url_in = QLineEdit()
-        self.cape_url_in.setPlaceholderText("HTTPS URL for animated GIF/PNG cape (optional)...")
-        self.cape_url_in.setFixedHeight(36)
-        cape_row.addWidget(self.cape_url_in, 1)
-        self.btn_save_cape_url = QPushButton("Save URL")
-        self.btn_save_cape_url.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_save_cape_url.setFixedHeight(36)
-        self.btn_save_cape_url.clicked.connect(self._save_cape_url)
-        cape_row.addWidget(self.btn_save_cape_url)
-        atl.addLayout(cape_row)
         atl.addStretch(1)
         tools_row.addWidget(at_card, 1)
         lay.addLayout(tools_row)
+
+        # ---- Custom Discord Status & Spotify RPC Card (Premium Only!) ----
+        rpc_card = QFrame()
+        rpc_card.setObjectName("premCard")
+        rpcl = QVBoxLayout(rpc_card)
+        rpcl.setContentsMargins(20, 18, 20, 18)
+        rpcl.setSpacing(10)
+
+        rpc_hdr = QHBoxLayout()
+        self._rpc_title = QLabel("Custom Discord Status & Spotify RPC")
+        self._rpc_title.setFont(_mfont(13, 800))
+        self._rpc_title.setObjectName("cardTitle")
+        rpc_hdr.addWidget(self._rpc_title, 1)
+        self.pro_rpc_badge = QLabel("PREMIUM ONLY")
+        self.pro_rpc_badge.setFont(_mfont(8, 800))
+        rpc_hdr.addWidget(self.pro_rpc_badge)
+        rpcl.addLayout(rpc_hdr)
+
+        self._rpc_sub = QLabel(
+            "Personalize your Discord Rich Presence status line and show your live Spotify track on the Home vinyl card & Discord. "
+            "(Standard Discord Rich Presence stays free for everyone in Settings.)"
+        )
+        self._rpc_sub.setFont(_mfont(9, 500))
+        self._rpc_sub.setObjectName("cardSub")
+        self._rpc_sub.setWordWrap(True)
+        rpcl.addWidget(self._rpc_sub)
+
+        rpc_row = QHBoxLayout()
+        rpc_row.setSpacing(8)
+        self.pro_rpc_status_in = QLineEdit()
+        self.pro_rpc_status_in.setPlaceholderText("Custom Discord Status (e.g. Grinding BedWars on LowCore Client...)")
+        self.pro_rpc_status_in.setMaxLength(120)
+        self.pro_rpc_status_in.setFixedHeight(36)
+        rpc_row.addWidget(self.pro_rpc_status_in, 1)
+        self.btn_save_pro_rpc = QPushButton("Save Status")
+        self.btn_save_pro_rpc.setObjectName("premPrimaryBtn")
+        self.btn_save_pro_rpc.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_save_pro_rpc.setFixedHeight(36)
+        self.btn_save_pro_rpc.clicked.connect(self._save_pro_rpc_spotify)
+        rpc_row.addWidget(self.btn_save_pro_rpc)
+        rpcl.addLayout(rpc_row)
+
+        self.chk_pro_spotify_bar = AnimatedToggleSwitch("Show Spotify Spinning Vinyl Card on Home screen", self._theme)
+        self.chk_pro_spotify_bar.setFont(_mfont(9, 700))
+        self.chk_pro_spotify_bar.toggled.connect(self._on_pro_spotify_toggled)
+        rpcl.addWidget(self.chk_pro_spotify_bar)
+
+        self.chk_pro_spotify_rpc = AnimatedToggleSwitch("Show current Spotify track in Discord Rich Presence", self._theme)
+        self.chk_pro_spotify_rpc.setFont(_mfont(9, 600))
+        self.chk_pro_spotify_rpc.toggled.connect(self._on_pro_spotify_toggled)
+        rpcl.addWidget(self.chk_pro_spotify_rpc)
+        lay.addWidget(rpc_card)
 
         # ---- Horizon (Rust) Engine Card (Inside Premium Tab!) ----
         hz_card = QFrame()
@@ -552,19 +640,19 @@ class PremiumTabView(QWidget):
         hzl.setSpacing(10)
 
         hz_hdr = QHBoxLayout()
-        hz_t = QLabel("Horizon (Rust) Engine Integration")
-        hz_t.setFont(_mfont(13, 800))
-        hz_t.setObjectName("cardTitle")
-        hz_hdr.addWidget(hz_t, 1)
+        self._hz_title = QLabel("Horizon (Rust) Engine Integration")
+        self._hz_title.setFont(_mfont(13, 800))
+        self._hz_title.setObjectName("cardTitle")
+        hz_hdr.addWidget(self._hz_title, 1)
         self.hz_badge = QLabel("CHECKING")
         self.hz_badge.setFont(_mfont(8, 800))
         hz_hdr.addWidget(self.hz_badge)
         hzl.addLayout(hz_hdr)
 
-        hz_s = QLabel("Native Rust Minecraft runtime managed cleanly inside LowCore Premium.")
-        hz_s.setFont(_mfont(9, 500))
-        hz_s.setObjectName("cardSub")
-        hzl.addWidget(hz_s)
+        self._hz_sub = QLabel("Native Rust Minecraft runtime managed cleanly inside LowCore Premium.")
+        self._hz_sub.setFont(_mfont(9, 500))
+        self._hz_sub.setObjectName("cardSub")
+        hzl.addWidget(self._hz_sub)
 
         self.hz_status_lbl = QLabel("")
         self.hz_status_lbl.setFont(_mfont(9, 600))
@@ -574,10 +662,10 @@ class PremiumTabView(QWidget):
 
         hz_inst_row = QHBoxLayout()
         hz_inst_row.setSpacing(10)
-        lbl_hi = QLabel("Horizon Instance Name:")
-        lbl_hi.setFont(_mfont(9, 700))
-        lbl_hi.setObjectName("cardSub")
-        hz_inst_row.addWidget(lbl_hi)
+        self._hz_inst_lbl = QLabel("Horizon Instance Name:")
+        self._hz_inst_lbl.setFont(_mfont(9, 700))
+        self._hz_inst_lbl.setObjectName("cardSub")
+        hz_inst_row.addWidget(self._hz_inst_lbl)
         self.hz_inst_in = QLineEdit()
         self.hz_inst_in.setPlaceholderText("e.g. Horizon 26.3")
         self.hz_inst_in.setFixedHeight(36)
@@ -608,18 +696,160 @@ class PremiumTabView(QWidget):
         hzl.addLayout(hz_btns)
         lay.addWidget(hz_card)
 
+        # ---- Unified Support & Donations Section (Merged into Premium & Donations!) ----
+        self._don_anchor = QFrame()
+        self._don_anchor.setObjectName("premHeroCard")
+        dhl = QHBoxLayout(self._don_anchor)
+        dhl.setContentsMargins(20, 16, 20, 16)
+        dhl.setSpacing(14)
+
+        self._heart_badge = QLabel()
+        self._heart_badge.setFixedSize(42, 42)
+        self._heart_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        dhl.addWidget(self._heart_badge)
+
+        dht = QVBoxLayout()
+        dht.setSpacing(3)
+        self._don_title = QLabel("Support LowCore & Get Premium")
+        self._don_title.setFont(_mfont(15, 800))
+        self._don_title.setObjectName("cardTitle")
+        dht.addWidget(self._don_title)
+        self._don_sub = QLabel(
+            "Support LowCore development via Discord #paid-donations or jump straight to Patreon to receive your 1-use LCX Premium key."
+        )
+        self._don_sub.setFont(_mfont(9, 500))
+        self._don_sub.setObjectName("cardSub")
+        self._don_sub.setWordWrap(True)
+        dht.addWidget(self._don_sub)
+        dhl.addLayout(dht, 1)
+        lay.addWidget(self._don_anchor)
+
+        don_row = QHBoxLayout()
+        don_row.setSpacing(14)
+
+        dc1 = QFrame()
+        dc1.setObjectName("premCard")
+        dl1 = QVBoxLayout(dc1)
+        dl1.setContentsMargins(20, 16, 20, 16)
+        dl1.setSpacing(10)
+        self._don_opt1 = QLabel("OPTION 1  •  DISCORD & TICKET SUPPORT")
+        self._don_opt1.setFont(_mfont(9, 800))
+        self._don_opt1.setObjectName("premAccentLbl")
+        dl1.addWidget(self._don_opt1)
+        self._don_opt1_steps = QLabel(
+            "1. Join the official LowCore Discord community.\n"
+            "2. Head to #paid-donations and follow the instructions.\n"
+            "3. Receive your unique LCX-XXXXX-XXXXX-XXXXX key.\n"
+            "4. Paste it in the activation box above to unlock all Pro features."
+        )
+        self._don_opt1_steps.setWordWrap(True)
+        self._don_opt1_steps.setFont(_mfont(9, 500))
+        self._don_opt1_steps.setObjectName("premStepBox")
+        dl1.addWidget(self._don_opt1_steps)
+        self._btn_disc = QPushButton("Join Official Discord")
+        self._btn_disc.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_disc.setFixedHeight(38)
+        self._btn_disc.clicked.connect(lambda: webbrowser.open(DISCORD_INVITE_URL))
+        dl1.addWidget(self._btn_disc, 0, Qt.AlignmentFlag.AlignLeft)
+        dl1.addStretch(1)
+        don_row.addWidget(dc1, 1)
+
+        dc2 = QFrame()
+        dc2.setObjectName("premCard")
+        dl2 = QVBoxLayout(dc2)
+        dl2.setContentsMargins(20, 16, 20, 16)
+        dl2.setSpacing(10)
+        self._don_opt2 = QLabel("OPTION 2  •  INSTANT PATREON SUPPORT")
+        self._don_opt2.setFont(_mfont(9, 800))
+        self._don_opt2.setObjectName("premAccentLbl")
+        dl2.addWidget(self._don_opt2)
+        self._don_opt2_desc = QLabel(
+            "Prefer to skip Discord? Support LowCore development directly on Patreon to fund hosting, faster updates, "
+            "new performance profiles, and receive your LowCore Premium access code."
+        )
+        self._don_opt2_desc.setWordWrap(True)
+        self._don_opt2_desc.setFont(_mfont(9, 500))
+        self._don_opt2_desc.setObjectName("cardSub")
+        dl2.addWidget(self._don_opt2_desc)
+        self._btn_pat = QPushButton("Open Patreon Support Page")
+        self._btn_pat.setObjectName("premPrimaryBtn")
+        self._btn_pat.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_pat.setFixedHeight(40)
+        self._btn_pat.clicked.connect(lambda: webbrowser.open(PATREON_DONATE_URL))
+        dl2.addWidget(self._btn_pat)
+        dl2.addStretch(1)
+        don_row.addWidget(dc2, 1)
+        lay.addLayout(don_row)
+
         lay.addStretch(1)
+        self._applied_theme_sig = None
         self.set_theme(self._theme)
         self.sync_from_config()
+        self.apply_language()
+
+    def apply_language(self) -> None:
+        self._hero_title.setText(_mt("ui_prem_title", "LowCore Premium & Donations"))
+        self._hero_sub.setText(_mt("ui_prem_sub", "Unlock exclusive Pro perks, 3D Minecraft Villages, 1-click Quick-Play, Hardware Auto-Tune, Horizon (Rust), and support LowCore development right here."))
+        for tl, t_key, t_fb, dl, d_key, d_fb in self._perk_labels:
+            tl.setText(_mt(t_key, t_fb))
+            dl.setText(_mt(d_key, d_fb))
+        self._act_title.setText(_mt("ui_activate_code_hdr", "Activate LowCore Premium Code"))
+        self._btn_get_code.setText(_bt(_mt("ui_support_get_code", "Support & Get a Code")))
+        self.btn_redeem.setText(_bt(_mt("ui_redeem_code", "Redeem Code")))
+        self._qp_title.setText(_mt("ui_qp_title", "1-Click Quick-Play Server Auto-Join"))
+        self._qp_sub.setText(_mt("ui_qp_sub", "Automatically connect directly into a multiplayer server on game launch."))
+        self.chk_quickplay.setText(_mt("ui_qp_toggle", "Enable Direct Quick-Play on Launch"))
+        self.btn_ping.setText(_bt(_mt("ui_ping_server", "Ping Server")))
+        self.btn_save_qp.setText(_bt(_mt("ui_save", "Save")))
+        self._at_title.setText(_mt("ui_at_title", "Hardware Auto-Tune & Pro Kits"))
+        self._at_sub.setText(_mt("ui_at_sub", "Detect your exact PC RAM & CPU cores to auto-configure optimal JVM settings for maximum FPS."))
+        self.btn_autotune.setText(_bt(_mt("ui_autotune_btn", "Auto-Tune for This PC")))
+        self.btn_open_capes.setText(_bt(_mt("ui_open_wardrobe", "Open Wardrobe")))
+        self._rpc_title.setText(_mt("ui_prorpc_title", "Custom Discord Status & Spotify RPC"))
+        self._rpc_sub.setText(_mt("ui_prorpc_sub", "Personalize your Discord Rich Presence status line and show your live Spotify track on the Home vinyl card & Discord. (Standard Discord Rich Presence stays free for everyone in Settings.)"))
+        self.pro_rpc_status_in.setPlaceholderText(_mt("ui_prorpc_ph", "Custom Discord Status (e.g. Grinding BedWars on LowCore Client...)"))
+        self.btn_save_pro_rpc.setText(_bt(_mt("ui_save_status", "Save Status")))
+        self.chk_pro_spotify_bar.setText(_mt("ui_spotify_bar_toggle", "Show Spotify Spinning Vinyl Card on Home screen"))
+        self.chk_pro_spotify_rpc.setText(_mt("ui_spotify_rpc_toggle", "Show current Spotify track in Discord Rich Presence"))
+        self._hz_title.setText(_mt("ui_hz_title", "Horizon (Rust) Engine Integration"))
+        self._hz_sub.setText(_mt("ui_hz_sub", "Native Rust Minecraft runtime managed cleanly inside LowCore Premium."))
+        self._hz_inst_lbl.setText(_mt("ui_hz_inst_lbl", "Horizon Instance Name:"))
+        self.btn_hz_setup.setText(_bt(_mt("ui_hz_setup", "Setup & Install Horizon")))
+        self.btn_hz_locate.setText(_bt(_mt("ui_hz_locate", "Locate Custom Binary...")))
+        self.btn_hz_launch.setText(_bt(_mt("ui_hz_launch", "Launch Horizon")))
+        self._don_title.setText(_mt("ui_don_title", "Support LowCore & Get Premium"))
+        self._don_sub.setText(_mt("ui_don_sub", "Support LowCore development via Discord #paid-donations or jump straight to Patreon to receive your 1-use LCX Premium key."))
+        self._don_opt1.setText(_mt("ui_don_opt1", "OPTION 1  •  DISCORD & TICKET SUPPORT"))
+        self._don_opt1_steps.setText(_mt("ui_don_opt1_steps", "1. Join the official LowCore Discord community.\n2. Head to #paid-donations and follow the instructions.\n3. Receive your unique LCX-XXXXX-XXXXX-XXXXX key.\n4. Paste it in the activation box above to unlock all Pro features."))
+        self._btn_disc.setText(_bt(_mt("ui_join_discord", "Join Official Discord")))
+        self._don_opt2.setText(_mt("ui_don_opt2", "OPTION 2  •  INSTANT PATREON SUPPORT"))
+        self._don_opt2_desc.setText(_mt("ui_don_opt2_desc", "Prefer to skip Discord? Support LowCore development directly on Patreon to fund hosting, faster updates, new performance profiles, and receive your LowCore Premium access code."))
+        self._btn_pat.setText(_bt(_mt("ui_open_patreon", "Open Patreon Support Page")))
+        self._refresh_status_pills()
+
+    def _scroll_to_donations(self) -> None:
+        self._scroll.ensureWidgetVisible(self._don_anchor, 0, 40)
 
     def set_theme(self, theme: Dict[str, Any]) -> None:
-        self._theme = _merge_theme(theme)
+        merged = _merge_theme(theme)
+        sig = (
+            merged["accent"], merged["bg"], merged["card_bg"], merged["border"],
+            merged["text"], merged["text_sub"], merged["input_bg"], merged["pill_bg"],
+        )
+        if sig == self._applied_theme_sig:
+            return
+        self._applied_theme_sig = sig
+        self._theme = merged
         t = self._theme
         ac = t["accent"]
         ink = t["accent_text"]
         self._crown_badge.setPixmap(self._icon_fn("crown", ac, 24))
         self._crown_badge.setStyleSheet(
             f"background: {_rgba(ac, 0.16)}; border: 1px solid {_rgba(ac, 0.45)}; border-radius: 12px;"
+        )
+        self._heart_badge.setPixmap(self._icon_fn("heart", ac, 22))
+        self._heart_badge.setStyleSheet(
+            f"background: {_rgba(ac, 0.16)}; border: 1px solid {_rgba(ac, 0.45)}; border-radius: 11px;"
         )
         self._hero_title.setStyleSheet(f"color: {t['text']}; background: transparent;")
         self._hero_sub.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
@@ -628,21 +858,24 @@ class PremiumTabView(QWidget):
             ic_lbl.setStyleSheet(
                 f"background: {_rgba(ac, 0.14)}; border: 1px solid {_rgba(ac, 0.35)}; border-radius: 9px;"
             )
+        self.chk_quickplay.set_theme(t)
+        self.chk_pro_spotify_bar.set_theme(t)
+        self.chk_pro_spotify_rpc.set_theme(t)
+        prem_outline = "rgba(15, 23, 42, 0.28)" if t.get("is_light") else "rgba(255, 255, 255, 0.34)"
         self.setStyleSheet(
             f"QWidget#premiumTabRoot {{ background: transparent; }}"
             f"QFrame#premHeroCard {{ background: {t['card_bg']}; border: 1px solid {_rgba(ac, 0.45)}; border-radius: 16px; }}"
             f"QFrame#premCard {{ background: {t['card_bg']}; border: 1px solid {t['border']}; border-radius: 14px; }}"
             f"QLabel#cardTitle {{ color: {t['text']}; background: transparent; }}"
             f"QLabel#cardSub {{ color: {t['text_sub']}; background: transparent; }}"
+            f"QLabel#premAccentLbl {{ color: {ac}; background: transparent; letter-spacing: 0.7px; }}"
+            f"QLabel#premStepBox {{ color: {t['text']}; background: {t['input_bg']}; border: 1px solid {t['border']}; border-radius: 10px; padding: 12px 14px; }}"
             f"QLineEdit {{ background: {t['input_bg']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 0 12px; }}"
             f"QLineEdit:focus {{ border-color: {ac}; }}"
             f"QPushButton {{ background: {t['pill_bg']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 0 15px; font-weight: 700; }}"
             f"QPushButton:hover {{ background: {t['pill_hover']}; border-color: {_rgba(ac, 0.48)}; }}"
-            f"QPushButton#premPrimaryBtn {{ background: {ac}; color: {ink}; border: none; font-weight: 800; padding: 0 18px; }}"
-            f"QPushButton#premPrimaryBtn:hover {{ background: {t['accent_hover']}; }}"
-            f"QCheckBox {{ color: {t['text']}; spacing: 8px; background: transparent; }}"
-            f"QCheckBox::indicator {{ width: 17px; height: 17px; border-radius: 5px; border: 1px solid {t['border']}; background: {t['input_bg']}; }}"
-            f"QCheckBox::indicator:checked {{ background: {ac}; border-color: {ac}; }}"
+            f"QPushButton#premPrimaryBtn {{ background: {ac}; color: {ink}; border: 1.5px solid {prem_outline}; font-weight: 800; padding: 0 18px; }}"
+            f"QPushButton#premPrimaryBtn:hover {{ background: {t['accent_hover']}; border-color: {ink}; }}"
         )
         self._refresh_status_pills()
 
@@ -651,24 +884,40 @@ class PremiumTabView(QWidget):
         ac = t["accent"]
         is_pro = bool(LicenseManager(self.cfg).is_unlocked())
         if is_pro:
-            self._status_pill.setText("LOWCORE PRO UNLOCKED")
+            self._status_pill.setText(_mt("ui_pro_unlocked", "LOWCORE PRO UNLOCKED"))
             self._status_pill.setStyleSheet(
                 f"background: {_rgba(ac, 0.18)}; color: {ac}; border: 1px solid {_rgba(ac, 0.55)}; "
                 f"border-radius: 10px; padding: 0 14px;"
             )
             self.key_status.setText("Premium is active on this machine — all Pro perks & Horizon are unlocked.")
         else:
-            self._status_pill.setText("FREE TIER")
+            self._status_pill.setText(_mt("ui_free_tier", "FREE TIER"))
             self._status_pill.setStyleSheet(
                 f"background: {t['pill_bg']}; color: {t['text_sub']}; border: 1px solid {t['border']}; "
                 f"border-radius: 10px; padding: 0 14px;"
             )
             self.key_status.setText("Redeem an LCX-XXXXX-XXXXX-XXXXX access code to unlock all 6 Premium perks.")
 
+        if hasattr(self, "pro_rpc_badge"):
+            self.pro_rpc_badge.setText(_mt("ui_unlocked", "UNLOCKED") if is_pro else _mt("ui_prem_only", "PREMIUM ONLY"))
+            self.pro_rpc_badge.setStyleSheet(
+                f"background: {_rgba(ac if is_pro else '#F59E0B', 0.18)}; "
+                f"color: {ac if is_pro else '#FBBF24'}; border: 1px solid {_rgba(ac if is_pro else '#F59E0B', 0.50)}; "
+                f"border-radius: 8px; padding: 3px 10px;"
+            )
+            self.pro_rpc_status_in.setEnabled(is_pro)
+            self.btn_save_pro_rpc.setEnabled(is_pro)
+            self.chk_pro_spotify_bar.setEnabled(is_pro)
+            self.chk_pro_spotify_rpc.setEnabled(is_pro)
+
         if hb is not None:
             try:
                 saved_p = str(self.cfg.get(getattr(hb, "CONFIG_LAUNCHER_PATH_KEY", "horizon_launcher_path"), "") or "")
-                lbin = hb.find_launcher(saved_p)
+                cache_key = getattr(self, "_hz_bin_cache_key", None)
+                if cache_key != saved_p:
+                    self._hz_bin_cache_val = hb.find_launcher(saved_p)
+                    self._hz_bin_cache_key = saved_p
+                lbin = getattr(self, "_hz_bin_cache_val", "")
                 ready = bool(lbin)
                 self.hz_badge.setText("READY" if ready else "NOT FOUND")
                 self.hz_badge.setStyleSheet(
@@ -685,19 +934,28 @@ class PremiumTabView(QWidget):
             self.hz_status_lbl.setText("Horizon bridge module is not bundled in this build.")
 
     def sync_from_config(self) -> None:
-        self.chk_quickplay.setChecked(bool(self.cfg.get("quick_play_enabled", False)))
-        self.quickplay_in.setText(str(self.cfg.get("quick_play_server", "")))
-        self.cape_url_in.setText(str(self.cfg.get("custom_cape_url", "")))
-        if hb is not None:
-            self.hz_inst_in.setText(str(self.cfg.get(getattr(hb, "CONFIG_INSTANCE_KEY", "horizon_instance"), "")))
+        self._syncing_pro = True
         try:
-            hw = OptimizationEngine.recommend_hardware_profile()
-            self.hw_summary_lbl.setText(
-                f"Detected Hardware: {hw.get('total_ram_mb', 8192)} MB RAM  •  {hw.get('cpu_cores', 4)} CPU Threads  •  Recommended: {hw.get('recommended_ram_mb', 4096)} MB"
-            )
-        except Exception:
-            self.hw_summary_lbl.setText("Click Auto-Tune to detect optimal RAM, GC & CPU threads.")
-        self._refresh_status_pills()
+            self.chk_quickplay.setChecked(bool(self.cfg.get("quick_play_enabled", False)))
+            self.quickplay_in.setText(str(self.cfg.get("quick_play_server", "")))
+            self.pro_rpc_status_in.setText(str(self.cfg.get("custom_rpc_status") or self.cfg.get("pro_rpc_text") or ""))
+            self.chk_pro_spotify_bar.setChecked(bool(self.cfg.get("show_spotify_bar", True)))
+            self.chk_pro_spotify_rpc.setChecked(bool(self.cfg.get("pro_spotify_rpc_enabled", self.cfg.get("pro_spotify_enabled", True))))
+            if hb is not None:
+                self.hz_inst_in.setText(str(self.cfg.get(getattr(hb, "CONFIG_INSTANCE_KEY", "horizon_instance"), "")))
+            try:
+                hw = getattr(self, "_cached_hw_profile", None)
+                if hw is None:
+                    hw = OptimizationEngine.recommend_hardware_profile()
+                    self._cached_hw_profile = hw
+                self.hw_summary_lbl.setText(
+                    f"Detected Hardware: {hw.get('total_ram_mb', 8192)} MB RAM  •  {hw.get('cpu_cores', 4)} CPU Threads  •  Recommended: {hw.get('recommended_ram_mb', 4096)} MB"
+                )
+            except Exception:
+                self.hw_summary_lbl.setText("Click Auto-Tune to detect optimal RAM, GC & CPU threads.")
+            self._refresh_status_pills()
+        finally:
+            self._syncing_pro = False
 
     def _redeem_key(self) -> None:
         code = self.key_input.text().strip()
@@ -715,9 +973,11 @@ class PremiumTabView(QWidget):
     def _ping_server(self) -> None:
         addr = self.quickplay_in.text().strip()
         self.ping_status.setText("Pinging server...")
-        self._ping_worker = _ServerPingWorker(addr, self)
-        self._ping_worker.done.connect(lambda m: self.ping_status.setText(m))
-        self._ping_worker.start()
+        w = _ServerPingWorker(addr, self)
+        self._ping_worker = w
+        w.done.connect(lambda m: self.ping_status.setText(m))
+        w.finished.connect(w.deleteLater)
+        w.start()
 
     def _save_quickplay(self) -> None:
         self.cfg.set("quick_play_enabled", self.chk_quickplay.isChecked())
@@ -740,11 +1000,28 @@ class PremiumTabView(QWidget):
         except Exception as exc:
             self.toast_requested.emit(f"Auto-Tune failed: {exc}")
 
-    def _save_cape_url(self) -> None:
-        url = self.cape_url_in.text().strip()
-        self.cfg.set("custom_cape_url", url)
+    def _on_pro_spotify_toggled(self, _checked: bool = False) -> None:
+        if getattr(self, "_syncing_pro", False):
+            return
+        self._save_pro_rpc_spotify(silent_toast=False)
+
+    def _save_pro_rpc_spotify(self, silent_toast: bool = False) -> None:
+        if not bool(LicenseManager(self.cfg).is_unlocked()):
+            self.toast_requested.emit("Unlock LowCore Premium to use Custom Discord Status & Spotify RPC.")
+            return
+        custom_txt = self.pro_rpc_status_in.text().strip()
+        show_bar = self.chk_pro_spotify_bar.isChecked()
+        spot_rpc = self.chk_pro_spotify_rpc.isChecked()
+        self.cfg.set("custom_rpc_status", custom_txt)
+        self.cfg.set("pro_rpc_text", custom_txt)
+        self.cfg.set("pro_rpc_enabled", bool(custom_txt))
+        self.cfg.set("show_spotify_bar", show_bar)
+        self.cfg.set("pro_spotify_rpc_enabled", spot_rpc)
+        self.cfg.set("pro_spotify_enabled", spot_rpc)
         self._save_cfg(self.cfg)
-        self.toast_requested.emit("Custom HTTPS cape URL saved." if url else "Custom cape URL cleared.")
+        if not silent_toast:
+            self.toast_requested.emit("Custom Discord Status & Spotify RPC settings saved!")
+        self.settings_saved.emit()
 
     def _horizon_setup(self) -> None:
         if hb is None:
@@ -769,6 +1046,7 @@ class PremiumTabView(QWidget):
         if path and hb is not None:
             self.cfg.set(getattr(hb, "CONFIG_LAUNCHER_PATH_KEY", "horizon_launcher_path"), path)
             self._save_cfg(self.cfg)
+            self._hz_bin_cache_key = None
             self._refresh_status_pills()
             self.toast_requested.emit("Horizon binary path saved.")
 
@@ -816,7 +1094,8 @@ class DonationsTabView(QWidget):
         scroll.viewport().setAutoFillBackground(False)
 
         inner = QWidget()
-        inner.setStyleSheet("background: transparent;")
+        inner.setObjectName("donScrollInner")
+        inner.setStyleSheet("QWidget#donScrollInner { background: transparent; }")
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(32, 24, 32, 28)
         lay.setSpacing(16)
@@ -923,10 +1202,19 @@ class DonationsTabView(QWidget):
 
         lay.addLayout(opt_row)
         lay.addStretch(1)
+        self._applied_theme_sig = None
         self.set_theme(self._theme)
 
     def set_theme(self, theme: Dict[str, Any]) -> None:
-        self._theme = _merge_theme(theme)
+        merged = _merge_theme(theme)
+        sig = (
+            merged["accent"], merged["bg"], merged["card_bg"], merged["border"],
+            merged["text"], merged["text_sub"], merged["input_bg"], merged["pill_bg"],
+        )
+        if sig == self._applied_theme_sig:
+            return
+        self._applied_theme_sig = sig
+        self._theme = merged
         t = self._theme
         ac = t["accent"]
         ink = t["accent_text"]
@@ -936,6 +1224,7 @@ class DonationsTabView(QWidget):
         )
         self._title.setStyleSheet(f"color: {t['text']}; background: transparent;")
         self._sub.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
+        don_outline = "rgba(15, 23, 42, 0.28)" if t.get("is_light") else "rgba(255, 255, 255, 0.34)"
         self.setStyleSheet(
             f"QWidget#donationsTabRoot {{ background: transparent; }}"
             f"QFrame#donHeroCard {{ background: {t['card_bg']}; border: 1px solid {_rgba(ac, 0.45)}; border-radius: 16px; }}"
@@ -945,6 +1234,6 @@ class DonationsTabView(QWidget):
             f"QLabel#donStepBox {{ color: {t['text']}; background: {t['input_bg']}; border: 1px solid {t['border']}; border-radius: 10px; padding: 12px 14px; }}"
             f"QPushButton {{ background: {t['pill_bg']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 0 16px; font-weight: 700; }}"
             f"QPushButton:hover {{ background: {t['pill_hover']}; border-color: {_rgba(ac, 0.48)}; }}"
-            f"QPushButton#donPrimaryBtn {{ background: {ac}; color: {ink}; border: none; font-weight: 800; padding: 0 20px; }}"
-            f"QPushButton#donPrimaryBtn:hover {{ background: {t['accent_hover']}; }}"
+            f"QPushButton#donPrimaryBtn {{ background: {ac}; color: {ink}; border: 1.5px solid {don_outline}; font-weight: 800; padding: 0 20px; }}"
+            f"QPushButton#donPrimaryBtn:hover {{ background: {t['accent_hover']}; border-color: {ink}; }}"
         )

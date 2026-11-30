@@ -310,23 +310,28 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
     else:
         if files_map:
             mode = "delta_manifest"
-        elif patch_url:
+        elif patch_url and "fixed" in patch_url.lower():
             mode = "patch_zip"
-        elif sys.platform == "win32" and installer_url.lower().endswith(".exe"):
-            mode = "installer_exec"
-        elif installer_url or exe_url:
-            mode = "browser"
         elif repo and tag:
             mode = "github_tree_delta"
+        elif sys.platform == "win32" and installer_url.lower().endswith(".exe"):
+            mode = "installer_exec"
         else:
             mode = "browser"
 
+    is_avail = bool(release_available and is_newer(latest, current_version))
+    clean_latest = latest.lstrip("vV")
+    changelog_str = "\n".join(f"• {line}" for line in notes) if notes else ""
+
     return {
-        "available": bool(release_available and is_newer(latest, current_version)),
-        "latest": latest.lstrip("vV"),
+        "available": is_avail,
+        "update_available": is_avail,
+        "latest": clean_latest,
+        "latest_version": clean_latest,
         "current": current_version,
         "url": url,
         "notes": notes,
+        "changelog": changelog_str,
         "revoked": revoked,
         "mode": mode,
         "patch_url": patch_url,

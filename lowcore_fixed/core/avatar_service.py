@@ -19,10 +19,11 @@ def _get_avatar_session():
     global _AVATAR_SESSION
     if _AVATAR_SESSION is None:
         import requests
+        from core.version import APP_VERSION
         sess = requests.Session()
         sess.trust_env = False
         sess.headers.update({
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LowCoreClient/1.0"
+            "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) LowCoreClient/{APP_VERSION}"
         })
         _AVATAR_SESSION = sess
     return _AVATAR_SESSION
@@ -69,6 +70,17 @@ class AvatarService:
         return cls._create_default_steve(size)
 
     @staticmethod
+    def _is_valid_image_bytes(data: bytes) -> bool:
+        if not data or len(data) < 16:
+            return False
+        return (
+            data.startswith(b"\x89PNG\r\n\x1a\n")
+            or data.startswith(b"\xff\xd8\xff")
+            or data.startswith((b"GIF87a", b"GIF89a"))
+            or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+        )
+
+    @staticmethod
     def _download_head(username: str, uuid: str, size: int, cache_path: str) -> bool:
         sess = _get_avatar_session()
         endpoints = [
@@ -77,16 +89,22 @@ class AvatarService:
             f"https://mc-heads.net/avatar/{username}/{size}.png"
         ]
         for url in endpoints:
+            tmp = f"{cache_path}.{threading.get_ident()}.part"
             try:
                 resp = sess.get(url, timeout=(2, 3))
-                if resp.status_code == 200 and len(resp.content) > 100:
-                    tmp = cache_path + ".part"
+                if resp.status_code == 200 and AvatarService._is_valid_image_bytes(resp.content):
                     with open(tmp, "wb") as f:
                         f.write(resp.content)
                     os.replace(tmp, cache_path)
                     return True
             except Exception:
                 continue
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
         return False
 
     @classmethod

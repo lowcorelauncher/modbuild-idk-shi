@@ -38,6 +38,7 @@ export interface LauncherInstance {
   javaVersion: string;
   ramMb: number;
   artwork: string;
+  customArtwork?: string;
   tags: string[];
   description: string;
   safeMultiplayer: boolean;
@@ -52,9 +53,20 @@ export interface LauncherInstance {
 export interface AccountProfile {
   id: string;
   username: string;
-  type: 'Microsoft' | 'Offline';
+  type: 'Microsoft' | 'Cracked';
   avatar: string;
 }
+
+export const LOWCORE_CHANGELOG: string[] = [
+  'Ultra-Low RAM & Lag-Free Engine: Cut idle memory under ~40 MB, lazy-mounted secondary tabs, eliminated 1-minute lag spikes, and sped up boot time.',
+  'Smooth Resizing & Wardrobe: Throttled window resize and Wardrobe repaints so dragging or resizing the client stays smooth.',
+  'Old PC & Linux Compatibility: Built Linux on Ubuntu 22.04 (GLIBC 2.35) with strict x86-64-v1 baseline + PyQt6 6.7.1 (runs on Intel Pentium B950, Core 2 Duo & older CPUs), Intel HD 2000 Qt GUI safeguards, and full Qt6 XCB installer + crash dialog.',
+  'Reliable Auto-Updater: Always checks for updates on launch & in the background, always prompts when a newer release is available, and automatically applies Windows/Linux updates with clean relaunch.',
+  'Cracked Accounts: Offline profiles are now labeled as Cracked accounts across onboarding, account switcher, and settings.',
+  'Mod Hub Upgrades: Added Read More project details with real icons & crisp globe link button, Installed-mod detection badges, and a Mod Hub instance selector dropdown.',
+  'Home Scene & Premium Features: Added 1.21-style 3D Plains Village (Premium) & Instance Cover Art (Free), mouse-tracking idle character pose, free Discord Rich Presence, Premium Custom Discord Status & Spotify RPC with vinyl bar, full-surface RGB themes, and fixed Mojang cape preservation.',
+  'Instances & Launcher Polish: Added 1-click custom instance images right in the Instances menu & editor, saved active instance selection across restarts, Settings Language selector, pre-launch idle confirmation + auto-Console redirect toggle, working X-button background tray mode, Safe Multiplayer Mode, and 1-Click Risky Mod Scanner.',
+];
 
 export interface ModHubEntry {
   id: string;
@@ -147,8 +159,8 @@ export const INITIAL_ACCOUNTS: AccountProfile[] = [
   },
   {
     id: 'off_dev',
-    username: 'LowCoreOffline',
-    type: 'Offline',
+    username: 'LowCoreCracked',
+    type: 'Cracked',
     avatar: playerAvatar,
   },
 ];

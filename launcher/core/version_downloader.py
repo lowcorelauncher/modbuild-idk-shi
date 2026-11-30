@@ -325,7 +325,8 @@ class VersionDownloader:
         completed = 0
         failed: List[str] = []
 
-        with ThreadPoolExecutor(max_workers=6) as executor:
+        lib_workers = max(2, min(6, os.cpu_count() or 4))
+        with ThreadPoolExecutor(max_workers=lib_workers) as executor:
             future_to_task = {
                 executor.submit(self.download_file, url, dest, sha): dest
                 for url, dest, sha in downloadable
@@ -379,7 +380,8 @@ class VersionDownloader:
                     obj_total = len(obj_tasks)
                     obj_done = 0
                     obj_failed = 0
-                    with ThreadPoolExecutor(max_workers=8) as executor:
+                    asset_workers = max(3, min(8, (os.cpu_count() or 4) + 1))
+                    with ThreadPoolExecutor(max_workers=asset_workers) as executor:
                         future_to_obj = {
                             executor.submit(self.download_file, url, dest, sha): dest
                             for url, dest, sha in obj_tasks
