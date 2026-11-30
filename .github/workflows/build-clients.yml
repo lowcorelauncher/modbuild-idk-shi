@@ -278,7 +278,7 @@ jobs:
           export QT_OPENGL="${QT_OPENGL:-software}"
           export QT_QUICK_BACKEND="${QT_QUICK_BACKEND:-software}"
           if [ -n "${DISPLAY:-}" ] && [ -z "${QT_QPA_PLATFORM:-}" ]; then
-            export QT_QPA_PLATFORM="xcb"
+            export QT_QPA_PLATFORM="xcb;wayland"
           fi
           BIN=""
           for candidate in "LowCoreClient" "LowCoreClient.bin" "main.bin" "main"; do

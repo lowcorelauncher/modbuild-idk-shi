@@ -21,7 +21,7 @@ elif platform.system() == "Linux":
     # Affects only the Qt launcher GUI — Minecraft/Java/LWJGL keeps full hardware OpenGL.
     os.environ.setdefault("QT_XCB_GL_INTEGRATION", "none")
     if os.environ.get("DISPLAY") and not os.environ.get("QT_QPA_PLATFORM"):
-        os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
+        os.environ.setdefault("QT_QPA_PLATFORM", "xcb;wayland")
 
 # Prevent broken legacy Intel/AMD OpenGL drivers from crashing Qt on old Windows & Linux PCs
 os.environ.setdefault("QT_OPENGL", "software")
@@ -235,17 +235,33 @@ def main():
     if target_icon:
         app.setWindowIcon(QIcon(target_icon))
 
-    config = ConfigManager()
-    from ui.lowcore_shell import LowCoreShellWindow
-    window = LowCoreShellWindow(config)
-    state["window"] = window
+    try:
+        config = ConfigManager()
+        from ui.lowcore_shell import LowCoreShellWindow
+        window = LowCoreShellWindow(config)
+        state["window"] = window
 
-    if window.windowIcon().isNull() and os.path.exists(target_icon):
-        window.setWindowIcon(QIcon(target_icon))
+        if window.windowIcon().isNull() and os.path.exists(target_icon):
+            window.setWindowIcon(QIcon(target_icon))
 
-    window.show()
-    if state["pending_show"]:
-        window.show_from_tray()
+        window.show()
+        if state["pending_show"]:
+            window.show_from_tray()
+    except Exception as exc:
+        traceback.print_exc()
+        if _CRASH_LOG_FH is not None:
+            try:
+                _CRASH_LOG_FH.write(f"\n=== Startup Exception ({datetime.now().isoformat()}) ===\n")
+                traceback.print_exc(file=_CRASH_LOG_FH)
+                _CRASH_LOG_FH.flush()
+            except Exception:
+                pass
+        try:
+            from PyQt6.QtWidgets import QMessageBox
+            QMessageBox.critical(None, "LowCore Client — Startup Error", f"Failed to start LowCore Client:\n\n{exc}")
+        except Exception:
+            pass
+        sys.exit(1)
 
     # Single clean post-boot working-set trim once initial frame & imports settle (zero repeated foreground thrashing)
     QTimer.singleShot(2600, lambda: _trim_ram_windows(empty_working_set=True))

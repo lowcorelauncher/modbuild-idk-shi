@@ -87,7 +87,7 @@ export QT_XCB_GL_INTEGRATION="\${QT_XCB_GL_INTEGRATION:-none}"
 export QT_OPENGL="\${QT_OPENGL:-software}"
 export QT_QUICK_BACKEND="\${QT_QUICK_BACKEND:-software}"
 if [ -n "\${DISPLAY:-}" ] && [ -z "\${QT_QPA_PLATFORM:-}" ]; then
-  export QT_QPA_PLATFORM="xcb"
+  export QT_QPA_PLATFORM="xcb;wayland"
 fi
 
 cd "$INSTALL_DIR"
