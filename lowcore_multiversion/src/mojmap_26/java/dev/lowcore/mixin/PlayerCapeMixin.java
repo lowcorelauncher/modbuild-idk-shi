@@ -1,6 +1,8 @@
 package dev.lowcore.mixin;
 
+import dev.lowcore.core.ConfigManager;
 import dev.lowcore.cosmetic.CapeManager;
+import dev.lowcore.cosmetic.SkinManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.core.ClientAsset;
@@ -11,25 +13,56 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import java.util.Objects;
+
 @Mixin(AbstractClientPlayer.class)
 public class PlayerCapeMixin {
     private static PlayerSkin baseSkin;
     private static PlayerSkin capeSkin;
+    private static Identifier lastSkin;
     private static Identifier lastCape;
+    private static boolean lastSlim;
+    private static boolean lastElytraSync;
 
     @Inject(method = "getSkin", at = @At("RETURN"), cancellable = true, require = 0)
     private void lowcore$cape(CallbackInfoReturnable<PlayerSkin> info) {
         if ((Object) this != Minecraft.getInstance().player) return;
-        Object idObject = CapeManager.activeIdentifier();
-        if (!(idObject instanceof Identifier id)) return;
+        Object skinObj = SkinManager.activeIdentifier();
+        Object capeObj = CapeManager.activeIdentifier();
+        Identifier customSkin = (skinObj instanceof Identifier s) ? s : null;
+        Identifier customCape = (capeObj instanceof Identifier c) ? c : null;
+        if (customSkin == null && customCape == null) return;
+
         PlayerSkin base = info.getReturnValue();
         if (base == null) return;
-        if (base != baseSkin || !id.equals(lastCape)) {
+
+        boolean wantSlim = customSkin != null && SkinManager.isSlim();
+        boolean wantElytra = customCape != null && ConfigManager.isProElytraSync();
+        if (base != baseSkin
+                || !Objects.equals(customSkin, lastSkin)
+                || !Objects.equals(customCape, lastCape)
+                || wantSlim != lastSlim
+                || wantElytra != lastElytraSync) {
             baseSkin = base;
-            lastCape = id;
-            ClientAsset.ResourceTexture cape = new ClientAsset.ResourceTexture(id, id);
-            capeSkin = new PlayerSkin(base.body(), cape, base.elytra(), base.model(), base.secure());
+            lastSkin = customSkin;
+            lastCape = customCape;
+            lastSlim = wantSlim;
+            lastElytraSync = wantElytra;
+            ClientAsset.Texture body = customSkin != null ? new ClientAsset.ResourceTexture(customSkin, customSkin) : base.body();
+            ClientAsset.Texture cape = customCape != null ? new ClientAsset.ResourceTexture(customCape, customCape) : base.cape();
+            ClientAsset.Texture elytra = wantElytra ? new ClientAsset.ResourceTexture(customCape, customCape) : base.elytra();
+            var model = customSkin != null ? resolveModel(base.model(), wantSlim) : base.model();
+            capeSkin = new PlayerSkin(body, cape, elytra, model, base.secure());
         }
         info.setReturnValue(capeSkin);
+    }
+
+    private static <E extends Enum<E>> E resolveModel(E fallback, boolean slim) {
+        if (fallback == null) return null;
+        try {
+            return Enum.valueOf(fallback.getDeclaringClass(), slim ? "SLIM" : "WIDE");
+        } catch (IllegalArgumentException ignored) {
+            return fallback;
+        }
     }
 }

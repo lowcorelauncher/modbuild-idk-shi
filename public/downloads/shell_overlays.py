@@ -7,6 +7,7 @@ from __future__ import annotations
 from functools import lru_cache
 import math
 import os
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import (
@@ -40,6 +41,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -465,6 +467,8 @@ class _AnimatedDropdownPopup(QFrame):
             Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint,
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
+        self._owner = parent
         self._theme = _merge_theme(theme)
         self._open_anim: Optional[QPropertyAnimation] = None
         self._buttons: List[QPushButton] = []
@@ -481,7 +485,8 @@ class _AnimatedDropdownPopup(QFrame):
         self._scroll.viewport().setAutoFillBackground(False)
 
         self._inner = QWidget()
-        self._inner.setStyleSheet("background: transparent;")
+        self._inner.setObjectName("dropdownInner")
+        self._inner.setStyleSheet("QWidget#dropdownInner { background: transparent; }")
         self._lay = QVBoxLayout(self._inner)
         self._lay.setContentsMargins(2, 2, 2, 2)
         self._lay.setSpacing(2)
@@ -588,7 +593,31 @@ class _AnimatedDropdownPopup(QFrame):
         self._open_anim = anim
         anim.start()
 
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if not self.rect().contains(event.pos()):
+            if self._owner is not None:
+                try:
+                    gpos = event.globalPosition().toPoint()
+                    owner_top_left = self._owner.mapToGlobal(QPoint(0, 0))
+                    owner_rect = QRect(owner_top_left, self._owner.size())
+                    if owner_rect.contains(gpos):
+                        self._owner._suppress_reopen_until = time.monotonic() + 0.35
+                except Exception:
+                    pass
+                self._owner._last_close_ts = time.monotonic()
+            self.close()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def hideEvent(self, event) -> None:
+        if self._owner is not None:
+            self._owner._last_close_ts = time.monotonic()
+        super().hideEvent(event)
+
     def closeEvent(self, event) -> None:
+        if self._owner is not None:
+            self._owner._last_close_ts = time.monotonic()
         self.closed.emit()
         super().closeEvent(event)
 
@@ -608,6 +637,8 @@ class AnimatedDropdown(QPushButton):
         self._chevron = 0.0
         self._is_open = False
         self._popup: Optional[_AnimatedDropdownPopup] = None
+        self._suppress_reopen_until = 0.0
+        self._last_close_ts = 0.0
 
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(38)
@@ -727,11 +758,30 @@ class AnimatedDropdown(QPushButton):
         self._chev_anim.setEndValue(1.0 if opened else 0.0)
         self._chev_anim.start()
 
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self._popup is not None and self._popup.isVisible():
+                self._suppress_reopen_until = time.monotonic() + 0.35
+                self._popup.close()
+                event.accept()
+                return
+            now = time.monotonic()
+            if now < max(self._suppress_reopen_until, self._last_close_ts + 0.12):
+                self._suppress_reopen_until = 0.0
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
     def _toggle_popup(self) -> None:
         if not self._items:
             return
         if self._popup is not None and self._popup.isVisible():
+            self._suppress_reopen_until = time.monotonic() + 0.35
             self._popup.close()
+            return
+        now = time.monotonic()
+        if now < max(self._suppress_reopen_until, self._last_close_ts + 0.12):
+            self._suppress_reopen_until = 0.0
             return
         pop = _AnimatedDropdownPopup(self._theme, self)
         pop.item_selected.connect(self.setCurrentIndex)
@@ -941,6 +991,7 @@ class InAppModalOverlay(QWidget):
         self._dim_alpha = 0.0
         self._card_offset = 16.0
         self._closing = False
+        self._block_outside_dismiss = False
         self._dismiss_cb: Optional[Callable[[], None]] = None
         self._active_workers: List[Any] = []
 
@@ -989,6 +1040,7 @@ class InAppModalOverlay(QWidget):
         )
 
     def _clear_card(self) -> None:
+        self._block_outside_dismiss = False
         while self._card_lay.count():
             it = self._card_lay.takeAt(0)
             if it.widget():
@@ -1064,7 +1116,7 @@ class InAppModalOverlay(QWidget):
         self._anim.start()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if not self._card.geometry().contains(event.pos()):
+        if not self._block_outside_dismiss and not self._card.geometry().contains(event.pos()):
             self.dismiss()
         super().mousePressEvent(event)
 
@@ -1166,6 +1218,171 @@ class InAppModalOverlay(QWidget):
         w_max = max(w_min, 580)
         self._present(min_w=w_min, max_w=w_max)
 
+    def show_tos_dialog(
+        self,
+        disclaimer_text: str,
+        tos_text: str,
+        already_accepted: bool = False,
+        require_acceptance: bool = True,
+        tr_fn: Optional[Callable[[str, str], str]] = None,
+        on_accept: Optional[Callable[[], None]] = None,
+        on_decline: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """Themed rounded Terms of Service + lowcore.jar disclaimer modal."""
+        self._clear_card()
+        self._dismiss_cb = None
+        self._block_outside_dismiss = bool(require_acceptance)
+        t = self._theme
+        ac = t["accent"]
+
+        def _tr(k: str, fb: str) -> str:
+            if tr_fn is not None:
+                try:
+                    val = tr_fn(k, fb)
+                    if val:
+                        return val
+                except Exception:
+                    pass
+            return fb
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(12)
+        badge = QLabel()
+        badge.setFixedSize(38, 38)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.setStyleSheet(
+            f"background: {_rgba(ac, 0.16)}; border: 1px solid {_rgba(ac, 0.45)}; border-radius: 10px;"
+        )
+        badge.setPixmap(self._icon_fn("shield", ac, 19))
+        hdr.addWidget(badge)
+
+        ttl_col = QVBoxLayout()
+        ttl_col.setSpacing(2)
+        ttl = QLabel(_tr("tos_dialog_hdr", "LOWCORE CLIENT TERMS OF SERVICE & DISCLAIMER"))
+        ttl.setFont(_sfont(12, 800))
+        ttl.setWordWrap(True)
+        ttl_col.addWidget(ttl)
+        sub = QLabel(
+            _tr(
+                "tos_dialog_sub",
+                "Please review the Terms of Service and lowcore.jar disclaimer below before launching Minecraft.",
+            )
+        )
+        sub.setFont(_sfont(9, 500))
+        sub.setWordWrap(True)
+        sub.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
+        ttl_col.addWidget(sub)
+        hdr.addLayout(ttl_col, 1)
+
+        if not require_acceptance:
+            btn_x = QPushButton()
+            btn_x.setFixedSize(28, 28)
+            btn_x.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_x.setIcon(QIcon(self._icon_fn("win_close", t["text_sub"], 13)))
+            btn_x.setStyleSheet(
+                "QPushButton { background: transparent; border: none; border-radius: 7px; padding: 0; } "
+                "QPushButton:hover { background: rgba(255,255,255,0.08); }"
+            )
+            btn_x.clicked.connect(self.dismiss)
+            hdr.addWidget(btn_x, 0, Qt.AlignmentFlag.AlignTop)
+        self._card_lay.addLayout(hdr)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setMinimumHeight(250)
+        scroll.setMaximumHeight(340)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        scroll.viewport().setAutoFillBackground(False)
+
+        body = QWidget()
+        body.setObjectName("tosModalBody")
+        body.setStyleSheet("QWidget#tosModalBody { background: transparent; }")
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 6, 0)
+        bl.setSpacing(10)
+
+        disc_card = QFrame()
+        disc_card.setObjectName("tosDiscCard")
+        disc_card.setStyleSheet(
+            f"QFrame#tosDiscCard {{ background: {_rgba(ac, 0.11)}; border: 1px solid {_rgba(ac, 0.48)}; border-radius: 11px; }}"
+        )
+        dl = QVBoxLayout(disc_card)
+        dl.setContentsMargins(14, 12, 14, 12)
+        disc_lbl = QLabel(disclaimer_text)
+        disc_lbl.setWordWrap(True)
+        disc_lbl.setFont(_sfont(9, 600))
+        disc_lbl.setStyleSheet(f"color: {t['text']}; background: transparent; line-height: 1.42;")
+        disc_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        dl.addWidget(disc_lbl)
+        bl.addWidget(disc_card)
+
+        tos_card = QFrame()
+        tos_card.setObjectName("tosTextCard")
+        tos_card.setStyleSheet(
+            f"QFrame#tosTextCard {{ background: {t['input_bg']}; border: 1px solid {t['border']}; border-radius: 11px; }}"
+        )
+        tl = QVBoxLayout(tos_card)
+        tl.setContentsMargins(14, 12, 14, 12)
+        tos_lbl = QLabel(tos_text)
+        tos_lbl.setWordWrap(True)
+        tos_lbl.setFont(_sfont(9, 500))
+        tos_lbl.setStyleSheet(f"color: {t['text_sub']}; background: transparent; line-height: 1.45;")
+        tos_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        tl.addWidget(tos_lbl)
+        bl.addWidget(tos_card)
+
+        scroll.setWidget(body)
+        self._card_lay.addWidget(scroll)
+
+        chk = AnimatedToggleSwitch(
+            _tr("tos_accept_chk", "I accept the Terms of Service & lowcore.jar disclaimer"),
+            self._theme,
+        )
+        chk.setFont(_sfont(9, 700))
+        chk.setChecked(bool(already_accepted))
+        self._card_lay.addWidget(chk)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        btn_row.addStretch()
+
+        decline_txt = _tr("tos_decline_exit", "Decline & Exit") if require_acceptance else _tr("tos_close", "Close")
+        btn_dec = QPushButton(decline_txt.replace("&", "&&"))
+        btn_dec.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_dec.setFixedHeight(38)
+        if require_acceptance:
+            btn_dec.setObjectName("modalDanger")
+
+        def _do_decline() -> None:
+            self._block_outside_dismiss = False
+            self.dismiss()
+            if on_decline is not None:
+                QTimer.singleShot(10, on_decline)
+
+        btn_dec.clicked.connect(_do_decline)
+        btn_row.addWidget(btn_dec)
+
+        btn_acc = QPushButton(_tr("tos_accept_btn", "Accept & Continue").replace("&", "&&"))
+        btn_acc.setObjectName("modalPrimary")
+        btn_acc.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_acc.setFixedHeight(38)
+        btn_acc.setEnabled(bool(already_accepted))
+        chk.toggled.connect(btn_acc.setEnabled)
+
+        def _do_accept() -> None:
+            self._block_outside_dismiss = False
+            self.dismiss()
+            if on_accept is not None:
+                QTimer.singleShot(10, on_accept)
+
+        btn_acc.clicked.connect(_do_accept)
+        btn_row.addWidget(btn_acc)
+        self._card_lay.addLayout(btn_row)
+
+        self._present(min_w=540, max_w=640)
+
     def show_mod_detail(
         self,
         title: str,
@@ -1243,7 +1460,8 @@ class InAppModalOverlay(QWidget):
         scroll.viewport().setAutoFillBackground(False)
 
         inner = QWidget()
-        inner.setStyleSheet("background: transparent;")
+        inner.setObjectName("modalDetailInner")
+        inner.setStyleSheet("QWidget#modalDetailInner { background: transparent; }")
         il = QVBoxLayout(inner)
         il.setContentsMargins(16, 14, 16, 14)
         il.setSpacing(8)
@@ -1300,7 +1518,7 @@ class InAppModalOverlay(QWidget):
         self,
         initial: Optional[Dict[str, Any]],
         version_worker_cls: Any,
-        on_save: Callable[[str, str, str], None],
+        on_save: Callable[..., None],
     ) -> None:
         self._clear_card()
         self._dismiss_cb = None
@@ -1384,6 +1602,64 @@ class InAppModalOverlay(QWidget):
         self._track_worker(worker)
         worker.start()
 
+        # Optional Custom Instance Cover Image picker
+        lbl_img = QLabel("Custom Instance Image (Optional)")
+        lbl_img.setFont(_sfont(9, 700))
+        lbl_img.setStyleSheet(f"color: {t['text_sub']};")
+        self._card_lay.addWidget(lbl_img)
+
+        img_state: Dict[str, Any] = {
+            "path": str(init.get("custom_image") or ""),
+            "changed": False,
+        }
+        img_row = QHBoxLayout()
+        img_row.setSpacing(8)
+        img_lbl = QLabel(
+            os.path.basename(img_state["path"])
+            if (img_state["path"] and os.path.isfile(img_state["path"]))
+            else "Default Minecraft Artwork"
+        )
+        img_lbl.setFont(_sfont(9, 600))
+        img_lbl.setStyleSheet(
+            f"color: {t['text']}; background: {t['input_bg']}; border: 1px solid {t['border']}; "
+            f"border-radius: 8px; padding: 6px 10px;"
+        )
+        img_row.addWidget(img_lbl, 1)
+
+        btn_pick_img = QPushButton("Choose Image...")
+        btn_pick_img.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_pick_img.setFixedHeight(34)
+
+        btn_clear_img = QPushButton("Reset")
+        btn_clear_img.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_clear_img.setFixedHeight(34)
+        btn_clear_img.setVisible(bool(img_state["path"] and os.path.isfile(img_state["path"])))
+
+        def _pick_img():
+            p, _ = QFileDialog.getOpenFileName(
+                self,
+                "Choose Custom Instance Image",
+                "",
+                "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)",
+            )
+            if p and os.path.isfile(p):
+                img_state["path"] = p
+                img_state["changed"] = True
+                img_lbl.setText(os.path.basename(p))
+                btn_clear_img.setVisible(True)
+
+        def _clear_img():
+            img_state["path"] = ""
+            img_state["changed"] = True
+            img_lbl.setText("Default Minecraft Artwork")
+            btn_clear_img.setVisible(False)
+
+        btn_pick_img.clicked.connect(_pick_img)
+        btn_clear_img.clicked.connect(_clear_img)
+        img_row.addWidget(btn_pick_img)
+        img_row.addWidget(btn_clear_img)
+        self._card_lay.addLayout(img_row)
+
         row = QHBoxLayout()
         row.addStretch()
         btn_cancel = QPushButton("Cancel")
@@ -1399,14 +1675,15 @@ class InAppModalOverlay(QWidget):
             nm = name_in.text().strip() or f"LowCore {ver_cb.currentText()}"
             v = ver_cb.currentText().strip() or "1.21.11"
             ld = loader_cb.currentText().strip() or "Fabric"
+            img_p = img_state["path"] if img_state["changed"] else None
             self.dismiss()
-            QTimer.singleShot(10, lambda: on_save(nm, v, ld))
+            QTimer.singleShot(10, lambda: on_save(nm, v, ld, img_p))
 
         btn_save.clicked.connect(_commit)
         row.addWidget(btn_cancel)
         row.addWidget(btn_save)
         self._card_lay.addLayout(row)
-        self._present(min_w=430, max_w=480)
+        self._present(min_w=450, max_w=500)
 
     def show_importer(
         self,
@@ -1442,7 +1719,8 @@ class InAppModalOverlay(QWidget):
         scroll.setFixedHeight(260)
         scroll.setStyleSheet(f"QScrollArea {{ background: {t['input_bg']}; border: 1px solid {t['border']}; border-radius: 10px; }}")
         inner = QWidget()
-        inner.setStyleSheet("background: transparent;")
+        inner.setObjectName("modalImportInner")
+        inner.setStyleSheet("QWidget#modalImportInner { background: transparent; }")
         inner_l = QVBoxLayout(inner)
         inner_l.setContentsMargins(12, 10, 12, 10)
         inner_l.setSpacing(8)
@@ -1578,7 +1856,8 @@ class NotificationsDrawer(QFrame):
         lay.addLayout(hdr)
 
         self._feed_box = QWidget()
-        self._feed_box.setStyleSheet("background: transparent;")
+        self._feed_box.setObjectName("notifFeedBox")
+        self._feed_box.setStyleSheet("QWidget#notifFeedBox { background: transparent; }")
         self._feed_l = QVBoxLayout(self._feed_box)
         self._feed_l.setContentsMargins(0, 0, 0, 0)
         self._feed_l.setSpacing(6)
@@ -1589,13 +1868,22 @@ class NotificationsDrawer(QFrame):
         cl_l = QVBoxLayout(self._cl_frame)
         cl_l.setContentsMargins(12, 10, 12, 10)
         cl_l.setSpacing(6)
-        self._cl_hdr = QLabel("WHAT'S NEW IN v1.3.3")
+        self._cl_hdr = QLabel("WHAT'S NEW IN LOWCORE")
         self._cl_hdr.setFont(_sfont(8, 800))
         cl_l.addWidget(self._cl_hdr)
+
+        self._cl_scroll = QScrollArea()
+        self._cl_scroll.setWidgetResizable(True)
+        self._cl_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._cl_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._cl_scroll.setMaximumHeight(240)
+        self._cl_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         self._cl_lbl = QLabel("")
         self._cl_lbl.setWordWrap(True)
+        self._cl_lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self._cl_lbl.setFont(_sfont(8, 500))
-        cl_l.addWidget(self._cl_lbl)
+        self._cl_scroll.setWidget(self._cl_lbl)
+        cl_l.addWidget(self._cl_scroll)
         lay.addWidget(self._cl_frame)
 
         act_row = QHBoxLayout()

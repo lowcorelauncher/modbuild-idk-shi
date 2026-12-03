@@ -65,6 +65,8 @@ public final class LocalTexture {
     private int height;
     private long animationStart = System.currentTimeMillis();
 
+    private final Object lock = new Object();
+
     public LocalTexture(String folderName, String label, String emptyHint, String invalidHint,
                         String texturePrefix, SizeCheck sizeCheck) {
         this.folderName = folderName;
@@ -77,87 +79,124 @@ public final class LocalTexture {
     }
 
     public boolean hasTexture() {
-        return !frames.isEmpty();
+        synchronized (lock) {
+            return !frames.isEmpty();
+        }
     }
 
     public void setFrameTransform(FrameTransform ft) {
-        this.frameTransform = ft;
+        synchronized (lock) {
+            this.frameTransform = ft;
+        }
     }
 
     public void setTextureTransform(TextureTransform tt) {
-        this.textureTransform = tt;
+        synchronized (lock) {
+            this.textureTransform = tt;
+        }
     }
 
     public void setBackend(TextureBackend backend) {
-        this.backend = backend;
+        synchronized (lock) {
+            this.backend = backend;
+        }
     }
 
     public String status() {
-        return status;
+        synchronized (lock) {
+            return status;
+        }
     }
 
     public void setStatus(String status) {
-        this.status = status;
+        synchronized (lock) {
+            this.status = status;
+        }
     }
 
     public String loadedName() {
-        return loadedName;
+        synchronized (lock) {
+            return loadedName;
+        }
     }
 
     public boolean animated() {
-        return frames.size() > 1;
+        synchronized (lock) {
+            return frames.size() > 1;
+        }
     }
 
     public int frameCount() {
-        return frames.size();
+        synchronized (lock) {
+            return frames.size();
+        }
     }
 
     public int imageWidth() {
-        return width;
+        synchronized (lock) {
+            return width;
+        }
     }
 
     public int imageHeight() {
-        return height;
+        synchronized (lock) {
+            return height;
+        }
     }
 
     public int currentFrame() {
-        if (frames.size() <= 1) return 0;
-        long total = 0;
-        for (int d : delays) total += Math.max(20, d);
-        if (total <= 0) return 0;
-        long elapsed = (System.currentTimeMillis() - animationStart) % total;
-        long acc = 0;
-        for (int i = 0; i < frames.size(); i++) {
-            acc += Math.max(20, delays.get(i));
-            if (elapsed < acc) return i;
+        synchronized (lock) {
+            if (frames.size() <= 1) return 0;
+            long total = 0;
+            for (int d : delays) total += Math.max(20, d);
+            if (total <= 0) return 0;
+            long elapsed = (System.currentTimeMillis() - animationStart) % total;
+            long acc = 0;
+            for (int i = 0; i < frames.size(); i++) {
+                acc += Math.max(20, delays.get(i));
+                if (elapsed < acc) return i;
+            }
+            return 0;
         }
-        return 0;
     }
 
     public BufferedImage previewFrame() {
-        if (frames.isEmpty()) return null;
-        return frames.get(Math.min(frames.size() - 1, currentFrame()));
+        synchronized (lock) {
+            if (frames.isEmpty()) return null;
+            return frames.get(Math.min(frames.size() - 1, currentFrame()));
+        }
     }
 
     public Object activeIdentifier() {
-        if (frames.isEmpty() || backend == null) return null;
-        int idx = currentFrame();
-        if (textures.containsKey(idx)) return textures.get(idx);
-        if (failedFrames.contains(idx)) return null;
-        return registerFrame(idx);
-    }
-
-    private Object registerFrame(int idx) {
+        BufferedImage raw;
+        TextureTransform tt;
+        TextureBackend tb;
+        int idx;
+        synchronized (lock) {
+            if (frames.isEmpty() || backend == null) return null;
+            idx = currentFrame();
+            if (textures.containsKey(idx)) return textures.get(idx);
+            if (failedFrames.contains(idx)) return null;
+            raw = frames.get(idx);
+            tt = textureTransform;
+            tb = backend;
+        }
         try {
-            BufferedImage raw = frames.get(idx);
-            BufferedImage ready = textureTransform != null ? textureTransform.transform(raw) : raw;
+            BufferedImage ready = tt != null ? tt.transform(raw) : raw;
             String safeName = texturePrefix + "_" + System.nanoTime() + "_" + idx;
-            Object id = backend.upload(ready, "lowcore", safeName);
-            textures.put(idx, id);
+            Object id = tb.upload(ready, "lowcore", safeName);
+            synchronized (lock) {
+                if (idx < frames.size() && frames.get(idx) == raw) {
+                    textures.put(idx, id);
+                    return id;
+                }
+            }
             return id;
         } catch (Throwable t) {
-            failedFrames.add(idx);
-            status = "Upload failed: " + t.getMessage();
+            synchronized (lock) {
+                failedFrames.add(idx);
+                status = "Upload failed: " + t.getMessage();
+            }
             return null;
         }
     }
@@ -185,8 +224,10 @@ public final class LocalTexture {
     }
 
     public void reload(String path) {
-        textures.clear();
-        failedFrames.clear();
+        synchronized (lock) {
+            textures.clear();
+            failedFrames.clear();
+        }
         loadConfigured(path);
     }
 
@@ -199,37 +240,39 @@ public final class LocalTexture {
             fail("Image exceeds 16 MB limit");
             return;
         }
-        clearFrames();
-        try {
-            String ext = extension(file.getName());
-            if ("gif".equals(ext)) {
-                readGif(file);
-            } else {
-                BufferedImage img = ImageIO.read(file);
-                if (img == null) {
+        synchronized (lock) {
+            clearFrames();
+            try {
+                String ext = extension(file.getName());
+                if ("gif".equals(ext)) {
+                    readGif(file);
+                } else {
+                    BufferedImage img = ImageIO.read(file);
+                    if (img == null) {
+                        fail(invalidHint);
+                        return;
+                    }
+                    addFrame(img, 100);
+                }
+                if (frames.isEmpty()) {
                     fail(invalidHint);
                     return;
                 }
-                addFrame(img, 100);
-            }
-            if (frames.isEmpty()) {
-                fail(invalidHint);
-                return;
-            }
-            BufferedImage first = frames.get(0);
-            if (sizeCheck != null && !sizeCheck.valid(first.getWidth(), first.getHeight())) {
+                BufferedImage first = frames.get(0);
+                if (sizeCheck != null && !sizeCheck.valid(first.getWidth(), first.getHeight())) {
+                    clearFrames();
+                    fail(invalidHint);
+                    return;
+                }
+                this.width = first.getWidth();
+                this.height = first.getHeight();
+                this.loadedName = file.getName();
+                this.animationStart = System.currentTimeMillis();
+                this.status = label + ": " + loadedName + (animated() ? " (" + frames.size() + " frames)" : "");
+            } catch (Throwable t) {
                 clearFrames();
-                fail(invalidHint);
-                return;
+                fail(describe(t));
             }
-            this.width = first.getWidth();
-            this.height = first.getHeight();
-            this.loadedName = file.getName();
-            this.animationStart = System.currentTimeMillis();
-            this.status = label + ": " + loadedName + (animated() ? " (" + frames.size() + " frames)" : "");
-        } catch (Throwable t) {
-            clearFrames();
-            fail(describe(t));
         }
     }
 
@@ -247,11 +290,13 @@ public final class LocalTexture {
     }
 
     public void clear() {
-        clearFrames();
-        loadedName = "";
-        width = 0;
-        height = 0;
-        status = emptyHint;
+        synchronized (lock) {
+            clearFrames();
+            loadedName = "";
+            width = 0;
+            height = 0;
+            status = emptyHint;
+        }
     }
 
     public void openFolder() {

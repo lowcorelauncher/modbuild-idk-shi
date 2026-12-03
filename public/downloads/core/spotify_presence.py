@@ -233,7 +233,16 @@ def _detect_windows() -> Optional[Dict[str, str]]:
     return None
 
 
+def _linux_clean_env() -> dict:
+    try:
+        from core.optimization import OptimizationEngine
+        return OptimizationEngine.clean_subprocess_env()
+    except Exception:
+        return dict(os.environ)
+
+
 def _detect_linux() -> Optional[Dict[str, str]]:
+    clean_env = _linux_clean_env()
     playerctl = shutil.which("playerctl")
     if playerctl:
         try:
@@ -242,6 +251,7 @@ def _detect_linux() -> Optional[Dict[str, str]]:
                 capture_output=True,
                 text=True,
                 timeout=1.5,
+                env=clean_env,
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 parts = proc.stdout.strip().split("|", 3)
@@ -272,6 +282,7 @@ def _detect_linux() -> Optional[Dict[str, str]]:
                 capture_output=True,
                 text=True,
                 timeout=1.5,
+                env=clean_env,
             )
             if st.returncode == 0 and "Playing" in st.stdout:
                 md = subprocess.run(
@@ -285,6 +296,7 @@ def _detect_linux() -> Optional[Dict[str, str]]:
                     capture_output=True,
                     text=True,
                     timeout=1.5,
+                    env=clean_env,
                 )
                 if md.returncode == 0:
                     raw = md.stdout
@@ -421,6 +433,7 @@ def send_spotify_media_key(action: str) -> bool:
                     [playerctl, "--player=spotify,spotifyd,ncspot", cmd],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    env=_linux_clean_env(),
                 )
                 return True
     except Exception:

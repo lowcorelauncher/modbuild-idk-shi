@@ -114,6 +114,7 @@ public final class OptimizationEngine {
 
     // Dynamic Adaptive Frame Pacer state
     public static volatile float dynamicScaleFactor = 1.0f;
+    public static volatile boolean bypassParticleCull = false;
     private static Double savedFovEffectScale;
     private static Boolean savedShadowsByPacer;
 
@@ -390,7 +391,7 @@ public final class OptimizationEngine {
     }
 
     public static boolean shouldCullParticle(ParticleEffect effect, double x, double y, double z) {
-        if (!cHasPlayer) return false;
+        if (bypassParticleCull || !cHasPlayer) return false;
         if (cParticleLimit) {
             if (cParticlesThisTick >= cMaxParticlesPerTick) {
                 ClientState.particlesSkippedThisSec++;
@@ -433,7 +434,7 @@ public final class OptimizationEngine {
     }
 
     public static boolean shouldThrottleParticle(int currentTotalParticles) {
-        if (!cParticleLimit) return false;
+        if (bypassParticleCull || !cParticleLimit) return false;
         if (currentTotalParticles >= cMaxParticles) {
             ClientState.particlesSkippedThisSec++;
             return true;

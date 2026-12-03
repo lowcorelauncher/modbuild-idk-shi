@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QPixmap
 from PyQt6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QFileDialog,
     QFrame,
@@ -36,7 +37,7 @@ from PyQt6.QtWidgets import (
 
 from core.license import LicenseManager
 from core.optimization import OptimizationEngine
-from ui.shell_overlays import AnimatedToggleSwitch
+from ui.shell_overlays import AnimatedDropdown, AnimatedToggleSwitch
 
 try:
     from core.i18n import I18n
@@ -72,11 +73,70 @@ PATREON_DONATE_URL = (
 
 PRO_PERKS = [
     ("globe", "ui_perk1_t", "ui_perk1_d", "Interactive 3D Minecraft Villages", "Explore live 3D Plains, Snowy, Desert, Taiga, Savanna & Cherry Grove villages with your standing 3D Minecraft character on Home."),
-    ("sparkles", "ui_perk2_t", "ui_perk2_d", "5 Live RGB & 3 Pro Themes", "Unlock Crimson Pro, Royal Gold, Cyber Emerald & live Chroma RGB accents."),
+    ("sparkles", "ui_perk2_t", "ui_perk2_d", "In-Game Cosmetics Studio & .GIF Capes", "Unlock Animated Elytra Cape Sync, 3D Halo/Crown/Wings, Kill & Totem Pop FX, Hit Tint, Chroma Glint & .GIF capes (Replay Mod stays Free!)."),
     ("sliders", "ui_perk3_t", "ui_perk3_d", "Totem, Crystal HUDs & LC1 Codes", "Built-in Totem Pop Counter, Crystal Supply HUD & shareable LC1 Profile Codes."),
     ("play", "ui_perk4_t", "ui_perk4_d", "1-Click Server Quick-Launch", "Skip the title screen and connect straight into your favorite multiplayer server."),
     ("bolt", "ui_perk5_t", "ui_perk5_d", "Hardware Auto-Tune & Pro Kits", "Smart automatic RAM, GC, and CPU thread tuning matched to your PC hardware."),
     ("crown", "ui_perk6_t", "ui_perk6_d", "Custom Discord Status, Spotify RPC & Horizon", "Set a custom Discord status, show live Spotify tracks & vinyl card, and launch Horizon (Rust)."),
+]
+
+BADGE_ICON_STYLES: List[str] = [
+    "Auto (Gold PRO)",
+    "Classic White",
+    "Crimson",
+    "Chroma [PRO]",
+    "Text Tag",
+]
+
+STORE_PACKS: List[Dict[str, Any]] = [
+    {
+        "id": "pro_lifetime",
+        "icon": "crown",
+        "eyebrow": "FLAGSHIP PASS  •  1-USE LCX KEY",
+        "title": "LowCore PRO Lifetime Pass",
+        "subtitle": "Unlocks every client perk, In-Game Cosmetics Studio, PRO themes, 3D villages, and Horizon permanently on 1 PC.",
+        "accent": "#F59E0B",
+        "included_in_pro": True,
+        "cta_label": "Order PRO Key (Discord)",
+        "order_text": "[LowCore Store] Request: LowCore PRO Lifetime Pass (1x LCX Access Key) — Please share #paid-donations checkout details.",
+    },
+    {
+        "id": "cloak_drop",
+        "icon": "sparkles",
+        "eyebrow": "COSMETICS STUDIO  •  INCLUDED WITH PRO",
+        "title": "In-Game Cosmetics Studio + .GIF Capes",
+        "subtitle": "Unlock Animated Elytra Cape Sync, 3D Halo/Crown/Wings/Companion, Kill & Totem Pop FX, Custom Hit Tint, Chroma Glint & .GIF Capes (Zero-Lag Replay & static .PNG capes stay Free!).",
+        "accent": "#EC4899",
+        "included_in_pro": True,
+        "pro_action": "wardrobe",
+        "pro_cta": "Open Cosmetics Studio",
+        "cta_label": "Get Cosmetics Unlock (Discord)",
+        "order_text": "[LowCore Store] Request: LowCore PRO Key for In-Game Cosmetics Studio & Animated .GIF Capes — #paid-donations.",
+    },
+    {
+        "id": "sovereign_badge",
+        "icon": "shield",
+        "eyebrow": "MULTIPLAYER FLAIR  •  INCLUDED WITH PRO",
+        "title": "Sovereign In-Game Badge & [★ TAG]",
+        "subtitle": "Display a custom [★ TAG], Golden Nameplate, Star Crown, or Chroma Glow beside your nametag & Tab list in-game.",
+        "accent": "#10B981",
+        "included_in_pro": True,
+        "pro_action": "badge_studio",
+        "pro_cta": "Customize Badge Below",
+        "cta_label": "Get Badge Unlock (Discord)",
+        "order_text": "[LowCore Store] Request: LowCore PRO Key for Sovereign In-Game Badge & Custom [TAG] — #paid-donations.",
+    },
+    {
+        "id": "duo_bundle",
+        "icon": "heart",
+        "eyebrow": "SQUAD GIFT BUNDLE  •  2× LCX KEYS",
+        "title": "PRO Duo Gift Bundle (2× Keys)",
+        "subtitle": "Order 2 single-use LCX keys together for you and a teammate — works on Cracked & Microsoft profiles across Windows & Linux.",
+        "accent": "#06B6D4",
+        "included_in_pro": False,
+        "cta_label": "Gift Bundle (Discord)",
+        "order_text": "[LowCore Store] Request: PRO Duo Gift Bundle (2x LCX Access Keys for me + friend) — #paid-donations.",
+    },
 ]
 
 
@@ -418,6 +478,87 @@ class PremiumTabView(QWidget):
         hl.addWidget(self._status_pill)
         lay.addWidget(hero)
 
+        # ---- LowCore Store: Buyable Packs & Upgrades ----
+        store_hdr = QHBoxLayout()
+        store_hdr.setSpacing(10)
+        self._store_title = QLabel("LowCore Store  —  Featured Packs & Upgrades")
+        self._store_title.setFont(_mfont(13, 800))
+        self._store_title.setObjectName("cardTitle")
+        store_hdr.addWidget(self._store_title, 1)
+        self._store_sub_pill = QLabel("Supporter Packs via #paid-donations & Patreon -> 1-Use LCX Key")
+        self._store_sub_pill.setFont(_mfont(8, 600))
+        self._store_sub_pill.setObjectName("cardSub")
+        store_hdr.addWidget(self._store_sub_pill)
+        lay.addLayout(store_hdr)
+
+        store_grid = QGridLayout()
+        store_grid.setSpacing(12)
+        self._store_cards: List[Dict[str, Any]] = []
+        for idx, pack in enumerate(STORE_PACKS):
+            sc = QFrame()
+            sc.setObjectName("premCard")
+            sl = QVBoxLayout(sc)
+            sl.setContentsMargins(18, 15, 18, 15)
+            sl.setSpacing(9)
+
+            top_r = QHBoxLayout()
+            top_r.setSpacing(10)
+            s_ico = QLabel()
+            s_ico.setFixedSize(34, 34)
+            s_ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            top_r.addWidget(s_ico)
+
+            eye_col = QVBoxLayout()
+            eye_col.setSpacing(1)
+            eye_lbl = QLabel(pack["eyebrow"])
+            eye_lbl.setFont(_mfont(7, 800))
+            eye_col.addWidget(eye_lbl)
+            title_lbl = QLabel(pack["title"])
+            title_lbl.setFont(_mfont(11, 800))
+            title_lbl.setObjectName("cardTitle")
+            eye_col.addWidget(title_lbl)
+            top_r.addLayout(eye_col, 1)
+
+            state_lbl = QLabel("AVAILABLE")
+            state_lbl.setFont(_mfont(7, 800))
+            top_r.addWidget(state_lbl, 0, Qt.AlignmentFlag.AlignTop)
+            sl.addLayout(top_r)
+
+            desc_lbl = QLabel(pack["subtitle"])
+            desc_lbl.setWordWrap(True)
+            desc_lbl.setFont(_mfont(8, 500))
+            desc_lbl.setObjectName("cardSub")
+            sl.addWidget(desc_lbl)
+
+            btn_r = QHBoxLayout()
+            btn_r.setSpacing(8)
+            btn_primary = QPushButton(_bt(pack["cta_label"]))
+            btn_primary.setObjectName("premPrimaryBtn")
+            btn_primary.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_primary.setFixedHeight(34)
+            btn_primary.clicked.connect(lambda _c=False, p=pack: self._on_store_primary(p))
+            btn_r.addWidget(btn_primary)
+
+            btn_pat = QPushButton("Patreon")
+            btn_pat.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_pat.setFixedHeight(34)
+            btn_pat.clicked.connect(lambda: webbrowser.open(PATREON_DONATE_URL))
+            btn_r.addWidget(btn_pat)
+            btn_r.addStretch(1)
+            sl.addLayout(btn_r)
+
+            self._store_cards.append({
+                "pack": pack,
+                "frame": sc,
+                "ico": s_ico,
+                "eye": eye_lbl,
+                "state": state_lbl,
+                "btn_primary": btn_primary,
+                "btn_patreon": btn_pat,
+            })
+            store_grid.addWidget(sc, idx // 2, idx % 2)
+        lay.addLayout(store_grid)
+
         # ---- 6 Classic Premium Perks Grid ----
         perks_grid = QGridLayout()
         perks_grid.setSpacing(12)
@@ -579,6 +720,83 @@ class PremiumTabView(QWidget):
         atl.addStretch(1)
         tools_row.addWidget(at_card, 1)
         lay.addLayout(tools_row)
+
+        # ---- Sovereign In-Game Badge & Custom [★ TAG] Studio (Premium Only!) ----
+        self._badge_anchor = QFrame()
+        self._badge_anchor.setObjectName("premCard")
+        bl = QVBoxLayout(self._badge_anchor)
+        bl.setContentsMargins(20, 18, 20, 18)
+        bl.setSpacing(10)
+
+        b_hdr = QHBoxLayout()
+        self._badge_title = QLabel("Sovereign In-Game Badge & Custom [★ TAG] Studio")
+        self._badge_title.setFont(_mfont(13, 800))
+        self._badge_title.setObjectName("cardTitle")
+        b_hdr.addWidget(self._badge_title, 1)
+        self.pro_badge_pill = QLabel("PREMIUM ONLY")
+        self.pro_badge_pill.setFont(_mfont(8, 800))
+        b_hdr.addWidget(self.pro_badge_pill)
+        bl.addLayout(b_hdr)
+
+        self._badge_sub = QLabel(
+            "Customize your live LowCore nametag prefix, [★ TAG] badge text, Golden Nameplate, and Chroma Halo — syncs directly into Minecraft for every launch."
+        )
+        self._badge_sub.setFont(_mfont(9, 500))
+        self._badge_sub.setObjectName("cardSub")
+        self._badge_sub.setWordWrap(True)
+        bl.addWidget(self._badge_sub)
+
+        b_ctrl_row = QHBoxLayout()
+        b_ctrl_row.setSpacing(10)
+        self.badge_style_cb = AnimatedDropdown(self._theme)
+        self.badge_style_cb.addItems(BADGE_ICON_STYLES)
+        self.badge_style_cb.setFixedHeight(36)
+        self.badge_style_cb.currentTextChanged.connect(lambda _t: self._update_badge_preview())
+        b_ctrl_row.addWidget(self.badge_style_cb, 1)
+
+        self.badge_tag_in = QLineEdit()
+        self.badge_tag_in.setPlaceholderText("Custom Tag (max 10 chars, e.g. PRO / VIP)")
+        self.badge_tag_in.setMaxLength(10)
+        self.badge_tag_in.setFixedHeight(36)
+        self.badge_tag_in.textChanged.connect(lambda _t: self._update_badge_preview())
+        b_ctrl_row.addWidget(self.badge_tag_in, 1)
+
+        self.btn_save_badge = QPushButton("Save && Sync Badge")
+        self.btn_save_badge.setObjectName("premPrimaryBtn")
+        self.btn_save_badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_save_badge.setFixedHeight(36)
+        self.btn_save_badge.clicked.connect(lambda: self._save_sovereign_badge(False))
+        b_ctrl_row.addWidget(self.btn_save_badge)
+        bl.addLayout(b_ctrl_row)
+
+        self.badge_preview_box = QLabel("Preview: ★ [PRO] LowCorePlayer")
+        self.badge_preview_box.setFont(_mfont(10, 800))
+        self.badge_preview_box.setObjectName("premStepBox")
+        bl.addWidget(self.badge_preview_box)
+
+        b_tog_grid = QGridLayout()
+        b_tog_grid.setSpacing(8)
+        self.chk_badge_text = AnimatedToggleSwitch("Show custom [TAG] text beside name", self._theme)
+        self.chk_badge_text.setFont(_mfont(9, 600))
+        self.chk_badge_text.toggled.connect(lambda _c: self._update_badge_preview())
+        b_tog_grid.addWidget(self.chk_badge_text, 0, 0)
+
+        self.chk_badge_crown = AnimatedToggleSwitch("Pro Star Prefix (★) emblem", self._theme)
+        self.chk_badge_crown.setFont(_mfont(9, 600))
+        self.chk_badge_crown.toggled.connect(lambda _c: self._update_badge_preview())
+        b_tog_grid.addWidget(self.chk_badge_crown, 0, 1)
+
+        self.chk_badge_gold = AnimatedToggleSwitch("Golden Nameplate highlight", self._theme)
+        self.chk_badge_gold.setFont(_mfont(9, 600))
+        self.chk_badge_gold.toggled.connect(lambda _c: self._update_badge_preview())
+        b_tog_grid.addWidget(self.chk_badge_gold, 1, 0)
+
+        self.chk_badge_chroma = AnimatedToggleSwitch("Animated Chroma Halo glow", self._theme)
+        self.chk_badge_chroma.setFont(_mfont(9, 600))
+        self.chk_badge_chroma.toggled.connect(lambda _c: self._update_badge_preview())
+        b_tog_grid.addWidget(self.chk_badge_chroma, 1, 1)
+        bl.addLayout(b_tog_grid)
+        lay.addWidget(self._badge_anchor)
 
         # ---- Custom Discord Status & Spotify RPC Card (Premium Only!) ----
         rpc_card = QFrame()
@@ -861,6 +1079,19 @@ class PremiumTabView(QWidget):
         self.chk_quickplay.set_theme(t)
         self.chk_pro_spotify_bar.set_theme(t)
         self.chk_pro_spotify_rpc.set_theme(t)
+        self.badge_style_cb.set_theme(t)
+        self.chk_badge_text.set_theme(t)
+        self.chk_badge_crown.set_theme(t)
+        self.chk_badge_gold.set_theme(t)
+        self.chk_badge_chroma.set_theme(t)
+        for item in self._store_cards:
+            p = item["pack"]
+            pac = p.get("accent", ac)
+            item["ico"].setPixmap(self._icon_fn(p["icon"], pac, 17))
+            item["ico"].setStyleSheet(
+                f"background: {_rgba(pac, 0.14)}; border: 1px solid {_rgba(pac, 0.42)}; border-radius: 9px;"
+            )
+            item["eye"].setStyleSheet(f"color: {pac}; background: transparent; letter-spacing: 0.6px;")
         prem_outline = "rgba(15, 23, 42, 0.28)" if t.get("is_light") else "rgba(255, 255, 255, 0.34)"
         self.setStyleSheet(
             f"QWidget#premiumTabRoot {{ background: transparent; }}"
@@ -910,6 +1141,42 @@ class PremiumTabView(QWidget):
             self.chk_pro_spotify_bar.setEnabled(is_pro)
             self.chk_pro_spotify_rpc.setEnabled(is_pro)
 
+        if hasattr(self, "pro_badge_pill"):
+            self.pro_badge_pill.setText(_mt("ui_unlocked", "UNLOCKED") if is_pro else _mt("ui_prem_only", "PREMIUM ONLY"))
+            self.pro_badge_pill.setStyleSheet(
+                f"background: {_rgba(ac if is_pro else '#F59E0B', 0.18)}; "
+                f"color: {ac if is_pro else '#FBBF24'}; border: 1px solid {_rgba(ac if is_pro else '#F59E0B', 0.50)}; "
+                f"border-radius: 8px; padding: 3px 10px;"
+            )
+            self.badge_style_cb.setEnabled(is_pro)
+            self.badge_tag_in.setEnabled(is_pro)
+            self.btn_save_badge.setEnabled(is_pro)
+            self.chk_badge_text.setEnabled(is_pro)
+            self.chk_badge_crown.setEnabled(is_pro)
+            self.chk_badge_gold.setEnabled(is_pro)
+            self.chk_badge_chroma.setEnabled(is_pro)
+
+        for item in getattr(self, "_store_cards", []):
+            pack = item["pack"]
+            pac = pack.get("accent", ac)
+            owned = bool(is_pro and pack.get("included_in_pro", False))
+            if owned:
+                item["state"].setText("UNLOCKED")
+                item["state"].setStyleSheet(
+                    f"color: {ac}; background: {_rgba(ac, 0.14)}; border: 1px solid {_rgba(ac, 0.42)}; border-radius: 6px; padding: 2px 7px;"
+                )
+                if pack.get("pro_cta"):
+                    item["btn_primary"].setText(_bt(pack["pro_cta"]))
+                else:
+                    item["btn_primary"].setText("Active on This PC")
+            else:
+                item["state"].setText("GIFT / 2× KEYS" if pack["id"] == "duo_bundle" else "1-USE LCX")
+                item["state"].setStyleSheet(
+                    f"color: {pac}; background: {_rgba(pac, 0.14)}; border: 1px solid {_rgba(pac, 0.40)}; border-radius: 6px; padding: 2px 7px;"
+                )
+                item["btn_primary"].setText(_bt(pack["cta_label"]))
+        self._update_badge_preview()
+
         if hb is not None:
             try:
                 saved_p = str(self.cfg.get(getattr(hb, "CONFIG_LAUNCHER_PATH_KEY", "horizon_launcher_path"), "") or "")
@@ -941,6 +1208,14 @@ class PremiumTabView(QWidget):
             self.pro_rpc_status_in.setText(str(self.cfg.get("custom_rpc_status") or self.cfg.get("pro_rpc_text") or ""))
             self.chk_pro_spotify_bar.setChecked(bool(self.cfg.get("show_spotify_bar", True)))
             self.chk_pro_spotify_rpc.setChecked(bool(self.cfg.get("pro_spotify_rpc_enabled", self.cfg.get("pro_spotify_enabled", True))))
+            nt_style = str(self.cfg.get("pro_nametag_style", "Auto (Gold PRO)") or "Auto (Gold PRO)")
+            if self.badge_style_cb.findText(nt_style) >= 0:
+                self.badge_style_cb.setCurrentText(nt_style)
+            self.badge_tag_in.setText(str(self.cfg.get("pro_nametag_tag", "PRO") or "PRO"))
+            self.chk_badge_text.setChecked(bool(self.cfg.get("pro_nametag_show_text", True)))
+            self.chk_badge_crown.setChecked(bool(self.cfg.get("pro_nametag_crown", True)))
+            self.chk_badge_gold.setChecked(bool(self.cfg.get("pro_nametag_gold_name", True)))
+            self.chk_badge_chroma.setChecked(bool(self.cfg.get("pro_nametag_chroma", False)))
             if hb is not None:
                 self.hz_inst_in.setText(str(self.cfg.get(getattr(hb, "CONFIG_INSTANCE_KEY", "horizon_instance"), "")))
             try:
@@ -1021,6 +1296,99 @@ class PremiumTabView(QWidget):
         self._save_cfg(self.cfg)
         if not silent_toast:
             self.toast_requested.emit("Custom Discord Status & Spotify RPC settings saved!")
+        self.settings_saved.emit()
+
+    def _on_store_primary(self, pack: Dict[str, Any]) -> None:
+        is_pro = bool(LicenseManager(self.cfg).is_unlocked())
+        if is_pro and pack.get("included_in_pro", False):
+            act = pack.get("pro_action", "")
+            if act == "wardrobe":
+                self.open_wardrobe_requested.emit()
+                return
+            if act == "badge_studio":
+                self._scroll.ensureWidgetVisible(self._badge_anchor, 0, 40)
+                return
+            self.toast_requested.emit(f"{pack['title']} is already unlocked on this PC!")
+            return
+        try:
+            QApplication.clipboard().setText(str(pack.get("order_text") or pack["title"]))
+            self.toast_requested.emit("Order message copied! Paste it in Discord #paid-donations.")
+        except Exception:
+            self.toast_requested.emit("Opening Discord #paid-donations...")
+        webbrowser.open(DISCORD_INVITE_URL)
+
+    def _update_badge_preview(self) -> None:
+        if not hasattr(self, "badge_preview_box"):
+            return
+        t = self._theme
+        style = self.badge_style_cb.currentText() or "Auto (Gold PRO)"
+        raw_tag = self.badge_tag_in.text().strip()
+        tag = "".join(c for c in raw_tag if c.isalnum() or c in "_+-★ ").strip()[:10] or "PRO"
+        star = "★ " if self.chk_badge_crown.isChecked() else ""
+        tag_part = f"[{tag}] " if (self.chk_badge_text.isChecked() or style == "Text Tag") else ""
+        acc = ""
+        try:
+            active_id = str(self.cfg.get("active_account") or "")
+            accts = self.cfg.get("accounts") or {}
+            if isinstance(accts, dict) and active_id in accts and isinstance(accts[active_id], dict):
+                acc = str(accts[active_id].get("name") or "")
+        except Exception:
+            acc = ""
+        pname = acc or "LowCorePlayer"
+
+        col = "#FBBF24"
+        if style == "Classic White":
+            col = t["text"]
+        elif style == "Crimson":
+            col = "#FB7185"
+        elif style == "Chroma [PRO]" or self.chk_badge_chroma.isChecked():
+            col = "#C084FC"
+        elif self.chk_badge_gold.isChecked():
+            col = "#FBBF24"
+        else:
+            col = t["accent"]
+        name_col = "#FBBF24" if self.chk_badge_gold.isChecked() else t["text"]
+        self.badge_preview_box.setText(
+            f"<span style='color:{t['text_sub']};'>In-Game Nametag Preview:</span>  "
+            f"<span style='color:{col};'>{star}{tag_part}</span>"
+            f"<span style='color:{name_col};'>{pname}</span>"
+        )
+
+    def _save_sovereign_badge(self, silent_toast: bool = False) -> None:
+        if not bool(LicenseManager(self.cfg).is_unlocked()):
+            self.toast_requested.emit("Unlock LowCore PRO to customize & sync your Sovereign In-Game Badge.")
+            return
+        style = self.badge_style_cb.currentText() or "Auto (Gold PRO)"
+        raw_tag = self.badge_tag_in.text().strip()
+        nt_tag = "".join(c for c in raw_tag if c.isalnum() or c in "_+-★ ").strip()[:10] or "PRO"
+        self.badge_tag_in.setText(nt_tag)
+        self.cfg.set("pro_nametag_customized", True)
+        self.cfg.set("pro_nametag_style", style)
+        self.cfg.set("pro_nametag_tag", nt_tag)
+        self.cfg.set("pro_nametag_show_text", self.chk_badge_text.isChecked())
+        self.cfg.set("pro_nametag_crown", self.chk_badge_crown.isChecked())
+        self.cfg.set("pro_nametag_gold_name", self.chk_badge_gold.isChecked())
+        self.cfg.set("pro_nametag_chroma", self.chk_badge_chroma.isChecked())
+        self._save_cfg(self.cfg)
+
+        # Immediately sync updated badge settings into all existing LowCore instances
+        try:
+            from core.instance_manager import InstanceManager
+            from core.game_launcher import sync_cosmetics_to_instance
+            gdir = str(self.cfg.get("game_dir") or os.path.join(os.path.expanduser("~"), ".lowcoreclient"))
+            accts = self.cfg.get("accounts") or {}
+            act_id = str(self.cfg.get("active_account") or "")
+            act_acc = accts.get(act_id) if isinstance(accts, dict) else None
+            for inst in InstanceManager(gdir).list_instances():
+                ip = inst.get("path", "") if isinstance(inst, dict) else ""
+                if ip and os.path.isdir(ip):
+                    sync_cosmetics_to_instance(ip, account=act_acc, cfg_data=getattr(self.cfg, "data", None))
+        except Exception:
+            pass
+
+        self._update_badge_preview()
+        if not silent_toast:
+            self.toast_requested.emit(f"Sovereign Badge [{nt_tag}] saved & synced to Minecraft!")
         self.settings_saved.emit()
 
     def _horizon_setup(self) -> None:

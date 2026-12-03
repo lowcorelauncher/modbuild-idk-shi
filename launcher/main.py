@@ -3,10 +3,231 @@ import os
 import platform
 import getpass
 import faulthandler
+import tempfile
 import traceback
 from datetime import datetime
+from typing import Optional
 
-if platform.system() == "Windows":
+_CRASH_LOG_FH = None
+_CRASH_LOG_PATH = ""
+_WIN_MEM_FUNCS = None
+
+
+def _ensure_std_streams() -> None:
+    """GUI-subsystem Windows EXEs (--windows-console-mode=disable) start with sys.stdout/sys.stderr as None."""
+    try:
+        if sys.stdout is None:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
+        if sys.stderr is None:
+            sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+
+def _install_crash_handlers() -> str:
+    """Record native segfaults and uncaught Python exceptions to ~/.lowcorelauncher/launcher_crash.log."""
+    global _CRASH_LOG_FH, _CRASH_LOG_PATH
+    if _CRASH_LOG_FH is not None:
+        return _CRASH_LOG_PATH
+
+    candidates = []
+    try:
+        home_dir = os.path.expanduser("~")
+        if home_dir and home_dir != "~":
+            candidates.append(os.path.join(home_dir, ".lowcorelauncher", "launcher_crash.log"))
+    except Exception:
+        pass
+    candidates.append(os.path.join(tempfile.gettempdir(), "lowcore_launcher_crash.log"))
+
+    for log_path in candidates:
+        try:
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            _CRASH_LOG_FH = open(log_path, "a", encoding="utf-8", errors="replace")
+            _CRASH_LOG_PATH = log_path
+            try:
+                faulthandler.enable(file=_CRASH_LOG_FH, all_threads=True)
+            except Exception:
+                pass
+            break
+        except Exception:
+            _CRASH_LOG_FH = None
+            continue
+
+    prev_hook = sys.excepthook
+
+    def _hook(exc_type, exc_val, exc_tb):
+        try:
+            if _CRASH_LOG_FH is not None:
+                _CRASH_LOG_FH.write(f"\n=== Uncaught Exception ({datetime.now().isoformat()}) ===\n")
+                traceback.print_exception(exc_type, exc_val, exc_tb, file=_CRASH_LOG_FH)
+                _CRASH_LOG_FH.flush()
+        except Exception:
+            pass
+        if prev_hook:
+            try:
+                prev_hook(exc_type, exc_val, exc_tb)
+            except Exception:
+                pass
+
+    sys.excepthook = _hook
+    return _CRASH_LOG_PATH
+
+
+def _log_startup_error(title: str, exc: BaseException) -> str:
+    log_path = _install_crash_handlers()
+    try:
+        if _CRASH_LOG_FH is not None:
+            _CRASH_LOG_FH.write(f"\n=== {title} ({datetime.now().isoformat()}) ===\n")
+            traceback.print_exception(type(exc), exc, exc.__traceback__, file=_CRASH_LOG_FH)
+            _CRASH_LOG_FH.flush()
+    except Exception:
+        pass
+    return log_path
+
+
+def _show_fatal_startup_error(title: str, message: str, exc: Optional[BaseException] = None) -> None:
+    log_path = _CRASH_LOG_PATH or os.path.join(os.path.expanduser("~"), ".lowcorelauncher", "launcher_crash.log")
+    detail = str(exc or message or "").strip()
+    extra_hint = ""
+    low = detail.lower()
+    if platform.system() == "Windows" and ("dll load failed" in low or "126" in low or ("qt" in low and "plugin" in low)):
+        extra_hint = (
+            "\n\nTip: If Windows is missing Qt/C++ runtime libraries, install Microsoft Visual C++ "
+            "2015-2022 Redistributable (x64) or re-run LowCoreClientSetup.exe."
+        )
+    elif platform.system() == "Linux" and ("xcb" in low or "plugin" in low):
+        extra_hint = (
+            "\n\nTip: Install missing Qt6 XCB libraries in Terminal (without 'sudo apt update &&'):\n"
+            "  sudo apt install -y libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 "
+            "libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-util1 libxkbcommon-x11-0 libegl1 libgl1"
+        )
+    full_msg = f"{message}{extra_hint}\n\nCrash log:\n{log_path}"
+
+    if platform.system() == "Windows":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u32 = ctypes.WinDLL("user32", use_last_error=False)
+            u32.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
+            u32.MessageBoxW.restype = ctypes.c_int
+            # MB_OK (0x0) | MB_ICONERROR (0x10) | MB_SETFOREGROUND (0x10000)
+            u32.MessageBoxW(None, full_msg, title, 0x00010010)
+            return
+        except Exception:
+            pass
+    try:
+        from PyQt6.QtWidgets import QApplication, QMessageBox
+        if QApplication.instance() is not None:
+            QMessageBox.critical(None, title, full_msg)
+            return
+    except Exception:
+        pass
+    try:
+        sys.stderr.write(f"{title}: {full_msg}\n")
+    except Exception:
+        pass
+
+
+def _configure_linux_qt_bootstrap() -> None:
+    """
+    Before importing PyQt6 on Linux:
+      1. Preserve original LD_LIBRARY_PATH so child processes (Java/Minecraft/xdg-open) get a clean env.
+      2. If any required Qt6 XCB shared library is missing on minimal distros (Mint/Ubuntu/Debian/etc.),
+         append bundled ./xcb_fallback_libs and re-exec once so the dynamic linker loads them (even on direct binary runs).
+      3. Select safe Wayland/X11 platform & software Qt defaults while recording defaulted keys.
+    """
+    if "LOWCORE_HAD_LD_LIBRARY_PATH" not in os.environ:
+        orig_ld = os.environ.get("LD_LIBRARY_PATH")
+        os.environ["LOWCORE_HAD_LD_LIBRARY_PATH"] = "1" if orig_ld is not None else "0"
+        if orig_ld is not None:
+            os.environ["LOWCORE_ORIG_LD_LIBRARY_PATH"] = orig_ld
+
+    if os.environ.get("LOWCORE_XCB_REEXEC") != "1" and os.environ.get("LOWCORE_XCB_FALLBACK_ACTIVE") != "1":
+        fallback_dir = ""
+        for base in (
+            getattr(sys, "_MEIPASS", None),
+            os.path.dirname(os.path.realpath(sys.executable)),
+            os.path.dirname(os.path.realpath(sys.argv[0])),
+            os.path.dirname(os.path.abspath(__file__)),
+        ):
+            if base:
+                cand = os.path.join(base, "xcb_fallback_libs")
+                if os.path.isdir(cand):
+                    fallback_dir = cand
+                    break
+
+        if fallback_dir:
+            try:
+                import ctypes
+                required_xcb = (
+                    "libxcb-cursor.so.0",
+                    "libxcb-icccm.so.4",
+                    "libxcb-image.so.0",
+                    "libxcb-keysyms.so.1",
+                    "libxcb-render-util.so.0",
+                    "libxcb-xinerama.so.0",
+                    "libxcb-shape.so.0",
+                    "libxcb-util.so.1",
+                    "libxcb-xkb.so.1",
+                    "libxcb-randr.so.0",
+                    "libxcb-xfixes.so.0",
+                    "libxcb-sync.so.1",
+                    "libxcb-render.so.0",
+                    "libxcb-shm.so.0",
+                    "libxkbcommon-x11.so.0",
+                    "libxkbcommon.so.0",
+                )
+                missing_xcb = False
+                for lib_name in required_xcb:
+                    try:
+                        ctypes.CDLL(lib_name)
+                    except OSError:
+                        missing_xcb = True
+                        break
+                if missing_xcb:
+                    cur_ld = os.environ.get("LD_LIBRARY_PATH", "")
+                    parts = [p for p in cur_ld.split(":") if p]
+                    if fallback_dir not in parts:
+                        parts.append(fallback_dir)
+                    os.environ["LD_LIBRARY_PATH"] = ":".join(parts)
+                    os.environ["LOWCORE_XCB_FALLBACK_ACTIVE"] = "1"
+                    os.environ["LOWCORE_XCB_REEXEC"] = "1"
+                    if sys.argv and os.path.realpath(sys.argv[0]) == os.path.realpath(sys.executable):
+                        argv = [sys.executable] + sys.argv[1:]
+                    else:
+                        argv = [sys.executable] + sys.argv
+                    os.execv(sys.executable, argv)
+            except Exception:
+                pass
+
+    defaulted = {k.strip() for k in os.environ.get("LOWCORE_DEFAULTED_QT_ENV", "").split(",") if k.strip()}
+
+    def _qt_default(key: str, val: str) -> None:
+        if key not in os.environ:
+            os.environ[key] = val
+            defaulted.add(key)
+
+    # Prevent Intel HD 2000/3000 & legacy Mesa XCB GLX/EGL drivers from crashing Qt6 on X11/XFCE.
+    # Affects only the Qt launcher GUI — Minecraft/Java/LWJGL keeps full hardware OpenGL.
+    _qt_default("QT_XCB_GL_INTEGRATION", "none")
+    if "QT_QPA_PLATFORM" not in os.environ:
+        if os.environ.get("WAYLAND_DISPLAY") and not os.environ.get("DISPLAY"):
+            _qt_default("QT_QPA_PLATFORM", "wayland;xcb")
+        elif os.environ.get("DISPLAY"):
+            _qt_default("QT_QPA_PLATFORM", "xcb;wayland")
+        elif os.environ.get("WAYLAND_DISPLAY"):
+            _qt_default("QT_QPA_PLATFORM", "wayland;xcb")
+
+    _qt_default("QT_OPENGL", "software")
+    _qt_default("QT_QUICK_BACKEND", "software")
+    _qt_default("QT_ENABLE_HIGHDPI_SCALING", "1")
+    _qt_default("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
+    if defaulted:
+        os.environ["LOWCORE_DEFAULTED_QT_ENV"] = ",".join(sorted(defaulted))
+
+
+def _configure_windows_qt_bootstrap() -> None:
+    """Isolate Windows Qt plugin/GL environment before importing PyQt6 so 3rd-party Qt installs never break startup."""
     try:
         import ctypes
         _ucrt = ctypes.CDLL("ucrtbase")
@@ -16,28 +237,57 @@ if platform.system() == "Windows":
             _ucrt._set_FMA3_enable(0)
     except Exception:
         pass
-elif platform.system() == "Linux":
-    # Prevent Intel HD 2000/3000 & legacy Mesa XCB GLX/EGL drivers from crashing Qt6 on XFCE/X11.
-    # Affects only the Qt launcher GUI — Minecraft/Java/LWJGL keeps full hardware OpenGL.
-    os.environ.setdefault("QT_XCB_GL_INTEGRATION", "none")
-    if os.environ.get("DISPLAY") and not os.environ.get("QT_QPA_PLATFORM"):
-        os.environ.setdefault("QT_QPA_PLATFORM", "xcb;wayland")
 
-# Prevent broken legacy Intel/AMD OpenGL drivers from crashing Qt on old Windows & Linux PCs
-os.environ.setdefault("QT_OPENGL", "software")
-os.environ.setdefault("QT_QUICK_BACKEND", "software")
-os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
-os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
+    # Clear system-wide Qt overrides left behind by other apps (Anaconda, OBS, Wireshark, etc.)
+    for stale_key in (
+        "QT_PLUGIN_PATH",
+        "QT_QPA_PLATFORM_PLUGIN_PATH",
+        "QML_IMPORT_PATH",
+        "QML2_IMPORT_PATH",
+        "QT_QPA_PLATFORMTHEME",
+        "QT_STYLE_OVERRIDE",
+    ):
+        os.environ.pop(stale_key, None)
+
+    qpa = str(os.environ.get("QT_QPA_PLATFORM") or "").strip().lower()
+    if qpa and qpa not in ("windows", "offscreen", "minimal"):
+        os.environ.pop("QT_QPA_PLATFORM", None)
+
+    os.environ.setdefault("QT_OPENGL", "software")
+    os.environ.setdefault("QT_QUICK_BACKEND", "software")
+    os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+    os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
+
+
+_ensure_std_streams()
+_install_crash_handlers()
+
+if platform.system() == "Windows":
+    _configure_windows_qt_bootstrap()
+elif platform.system() == "Linux":
+    _configure_linux_qt_bootstrap()
+else:
+    # Prevent broken legacy OpenGL drivers from crashing Qt
+    os.environ.setdefault("QT_OPENGL", "software")
+    os.environ.setdefault("QT_QUICK_BACKEND", "software")
+    os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+    os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
 
 import gc
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import QApplication
-from PyQt6.QtGui import QIcon, QPixmapCache
-from PyQt6.QtNetwork import QLocalServer, QLocalSocket
-from core.config import ConfigManager
-
-_CRASH_LOG_FH = None
-_WIN_MEM_FUNCS = None
+try:
+    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtGui import QIcon, QPixmapCache
+    from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+    from core.config import ConfigManager
+except Exception as _boot_exc:
+    _log_startup_error("Top-Level Import Failure", _boot_exc)
+    _show_fatal_startup_error(
+        "LowCore Client — Startup Error",
+        f"LowCore Client failed while loading required components:\n\n{_boot_exc}",
+        _boot_exc,
+    )
+    sys.exit(1)
 
 
 def _get_win_mem_funcs():
@@ -97,33 +347,6 @@ def _trim_ram_windows(empty_working_set: bool = True):
         pass
 
 
-def _install_crash_handlers():
-    """Record native segfaults and uncaught Python exceptions to ~/.lowcorelauncher/launcher_crash.log."""
-    global _CRASH_LOG_FH
-    try:
-        log_dir = os.path.join(os.path.expanduser("~"), ".lowcorelauncher")
-        os.makedirs(log_dir, exist_ok=True)
-        log_path = os.path.join(log_dir, "launcher_crash.log")
-        _CRASH_LOG_FH = open(log_path, "a", encoding="utf-8", errors="replace")
-        faulthandler.enable(file=_CRASH_LOG_FH, all_threads=True)
-
-        prev_hook = sys.excepthook
-
-        def _hook(exc_type, exc_val, exc_tb):
-            try:
-                _CRASH_LOG_FH.write(f"\n=== Uncaught Exception ({datetime.now().isoformat()}) ===\n")
-                traceback.print_exception(exc_type, exc_val, exc_tb, file=_CRASH_LOG_FH)
-                _CRASH_LOG_FH.flush()
-            except Exception:
-                pass
-            if prev_hook:
-                prev_hook(exc_type, exc_val, exc_tb)
-
-        sys.excepthook = _hook
-    except Exception:
-        pass
-
-
 def instance_key() -> str:
     """Per-user name of the local socket used to detect an already-running launcher."""
     try:
@@ -135,30 +358,44 @@ def instance_key() -> str:
 
 
 def notify_running_instance(key: str) -> bool:
-    """If a launcher is already running, ask it to show itself and return True."""
-    sock = QLocalSocket()
-    sock.connectToServer(key)
-    if not sock.waitForConnected(100):
+    """If a healthy launcher instance is already running, ask it to show itself and return True."""
+    try:
+        sock = QLocalSocket()
+        sock.connectToServer(key)
+        if not sock.waitForConnected(150):
+            return False
+
+        if platform.system() == "Windows":
+            try:
+                import ctypes
+                from ctypes import wintypes
+                u32 = ctypes.WinDLL("user32", use_last_error=False)
+                u32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+                u32.AllowSetForegroundWindow.restype = wintypes.BOOL
+                # ASFW_ANY = 0xFFFFFFFF — let the running launcher take foreground cleanly on 32/64-bit Windows
+                u32.AllowSetForegroundWindow(0xFFFFFFFF)
+            except Exception:
+                pass
+
+        sock.write(b"show")
+        sock.flush()
+        sock.waitForBytesWritten(500)
+        got_reply = sock.waitForReadyRead(1200) and (b"ok" in bytes(sock.readAll()))
+        disconnected = sock.waitForDisconnected(1500)
+        sock.abort()
+        if got_reply or disconnected:
+            return True
+        if _CRASH_LOG_FH is not None:
+            try:
+                _CRASH_LOG_FH.write(
+                    f"\n=== Single-instance socket unresponsive ({datetime.now().isoformat()}) ===\n"
+                )
+                _CRASH_LOG_FH.flush()
+            except Exception:
+                pass
         return False
-
-    if platform.system() == "Windows":
-        try:
-            import ctypes
-            from ctypes import wintypes
-            u32 = ctypes.WinDLL("user32", use_last_error=False)
-            u32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
-            u32.AllowSetForegroundWindow.restype = wintypes.BOOL
-            # ASFW_ANY = 0xFFFFFFFF — let the running launcher take foreground cleanly on 32/64-bit Windows
-            u32.AllowSetForegroundWindow(0xFFFFFFFF)
-        except Exception:
-            pass
-
-    sock.write(b"show")
-    sock.flush()
-    sock.waitForBytesWritten(500)
-    # The running launcher closes the connection after it has raised its window.
-    sock.waitForDisconnected(1500)
-    return True
+    except Exception:
+        return False
 
 
 def main():
@@ -182,10 +419,19 @@ def main():
     except Exception:
         pass
 
-    app = QApplication(sys.argv)
-    app.setStyle("Fusion")
-    app.setQuitOnLastWindowClosed(False)
-    QPixmapCache.setCacheLimit(32)  # Keep Qt internal pixmap cache ultra-lean!
+    try:
+        app = QApplication(sys.argv)
+        app.setStyle("Fusion")
+        app.setQuitOnLastWindowClosed(False)
+        QPixmapCache.setCacheLimit(32)  # Keep Qt internal pixmap cache ultra-lean!
+    except Exception as exc:
+        _log_startup_error("Qt Application Initialization Failure", exc)
+        _show_fatal_startup_error(
+            "LowCore Client — Qt Startup Error",
+            f"Failed to initialize the LowCore interface:\n\n{exc}",
+            exc,
+        )
+        sys.exit(1)
 
     # ---- Single instance: a second launch just brings the first window back ----
     key = instance_key()
@@ -208,12 +454,32 @@ def main():
         conn = server.nextPendingConnection()
         if conn is None:
             return
+        try:
+            conn.write(b"ok")
+            conn.flush()
+            conn.waitForBytesWritten(300)
+        except Exception:
+            pass
         show_existing_window()
         conn.disconnected.connect(conn.deleteLater)
         conn.disconnectFromServer()
 
     server.newConnection.connect(on_new_connection)
     server.listen(key)
+    app._lowcore_instance_server = server  # type: ignore[attr-defined]
+    app._lowcore_instance_key = key  # type: ignore[attr-defined]
+
+    def _release_instance_server():
+        try:
+            server.close()
+        except Exception:
+            pass
+        try:
+            QLocalServer.removeServer(key)
+        except Exception:
+            pass
+
+    app.aboutToQuit.connect(_release_instance_server)
 
     candidate_roots = [
         getattr(sys, "_MEIPASS", None),
@@ -241,7 +507,7 @@ def main():
         window = LowCoreShellWindow(config)
         state["window"] = window
 
-        if window.windowIcon().isNull() and os.path.exists(target_icon):
+        if window.windowIcon().isNull() and target_icon and os.path.exists(target_icon):
             window.setWindowIcon(QIcon(target_icon))
 
         window.show()
@@ -249,18 +515,12 @@ def main():
             window.show_from_tray()
     except Exception as exc:
         traceback.print_exc()
-        if _CRASH_LOG_FH is not None:
-            try:
-                _CRASH_LOG_FH.write(f"\n=== Startup Exception ({datetime.now().isoformat()}) ===\n")
-                traceback.print_exc(file=_CRASH_LOG_FH)
-                _CRASH_LOG_FH.flush()
-            except Exception:
-                pass
-        try:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.critical(None, "LowCore Client — Startup Error", f"Failed to start LowCore Client:\n\n{exc}")
-        except Exception:
-            pass
+        _log_startup_error("Startup Exception", exc)
+        _show_fatal_startup_error(
+            "LowCore Client — Startup Error",
+            f"Failed to start LowCore Client:\n\n{exc}",
+            exc,
+        )
         sys.exit(1)
 
     # Single clean post-boot working-set trim once initial frame & imports settle (zero repeated foreground thrashing)

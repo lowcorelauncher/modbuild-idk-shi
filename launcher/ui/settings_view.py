@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -354,7 +355,7 @@ class BuiltInSettingsView(QWidget):
         self._saved_theme_name = "Dark Mode"
         self._saved_lang = "en"
         self._applied_theme_sig = None
-        self._avatar_ready_sig.connect(self._refresh_accounts_ui)
+        self._avatar_ready_sig.connect(lambda: self._refresh_accounts_ui(force=True))
 
         self.setObjectName("settingsRoot")
 
@@ -954,6 +955,7 @@ class BuiltInSettingsView(QWidget):
             QRegularExpressionValidator(QRegularExpression(r"^[A-Za-z0-9_]{0,16}$"), self.off_input)
         )
         self.off_input.setFixedHeight(38)
+        self.off_input.returnPressed.connect(self._add_offline)
         ofl.addWidget(self.off_input)
         self._btn_add_cracked = QPushButton("Add Cracked Account")
         self._btn_add_cracked.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1224,6 +1226,14 @@ class BuiltInSettingsView(QWidget):
 
         u_btns.addStretch(1)
         ucl.addLayout(u_btns)
+
+        self.upd_progress_bar = QProgressBar()
+        self.upd_progress_bar.setFixedHeight(8)
+        self.upd_progress_bar.setTextVisible(False)
+        self.upd_progress_bar.setRange(0, 100)
+        self.upd_progress_bar.setValue(0)
+        self.upd_progress_bar.hide()
+        ucl.addWidget(self.upd_progress_bar)
 
         cl_lbl = QLabel(self._changelog.strip())
         cl_lbl.setWordWrap(True)
@@ -1749,13 +1759,19 @@ class BuiltInSettingsView(QWidget):
         if not re.fullmatch(r"[A-Za-z0-9_]{3,16}", name):
             self.toast_requested.emit("Username must be 3–16 characters (letters, numbers, or _ only).")
             return
-        import uuid
-        acc = {
-            "name": name,
-            "type": "offline",
-            "id": uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{name}").hex,
-        }
-        self._helpers["put_account"](self.cfg, acc, make_active=True)
+        try:
+            from core.auth_service import AuthService
+            acc = AuthService.create_offline_account(name)
+        except Exception:
+            import uuid
+            acc = {
+                "name": name,
+                "type": "offline",
+                "id": str(uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{name}")),
+                "access_token": "0",
+                "refresh_token": "",
+            }
+        self._helpers["put_account"](self.cfg, acc, set_active=True)
         self.off_input.clear()
         self._refresh_accounts_ui(force=True)
         self.accounts_changed.emit()
@@ -1764,36 +1780,78 @@ class BuiltInSettingsView(QWidget):
     def _start_ms_login(self) -> None:
         w_cls = self._workers.get("device_login")
         if not w_cls:
+            self.ms_status.setText("Microsoft sign-in worker is unavailable.")
             return
+        if self._login_worker is not None:
+            try:
+                if self._login_worker.isRunning():
+                    return
+            except RuntimeError:
+                self._login_worker = None
         self.btn_ms_login.setEnabled(False)
+        self.ms_code_row.hide()
         self.ms_status.setText("Contacting Microsoft OAuth...")
-        self._login_worker = w_cls(self)
-        self._login_worker.code_ready.connect(self._on_ms_code)
-        self._login_worker.status_update.connect(lambda m: self.ms_status.setText(m))
-        self._login_worker.finished_login.connect(self._on_ms_done)
-        self._login_worker.failed.connect(self._on_ms_fail)
-        self._login_worker.start()
+        w = w_cls(self)
+        self._login_worker = w
+        self._ms_login_terminal = False
+
+        def _cleanup(worker=w) -> None:
+            if not getattr(self, "_ms_login_terminal", True):
+                self.btn_ms_login.setEnabled(True)
+            if self._login_worker is worker:
+                self._login_worker = None
+            worker.deleteLater()
+
+        try:
+            w.code_ready.connect(self._on_ms_code)
+            sig_status = getattr(w, "status", None) or getattr(w, "status_update", None)
+            if sig_status is not None:
+                sig_status.connect(lambda m: self.ms_status.setText(str(m)))
+            sig_done = getattr(w, "succeeded", None) or getattr(w, "finished_login", None)
+            if sig_done is not None:
+                sig_done.connect(self._on_ms_done)
+            w.failed.connect(self._on_ms_fail)
+            w.finished.connect(_cleanup)
+            w.start()
+        except Exception as exc:
+            self._ms_login_terminal = True
+            self.btn_ms_login.setEnabled(True)
+            if self._login_worker is w:
+                self._login_worker = None
+            self.ms_status.setText(f"Sign-in failed to start: {exc}")
+            self.toast_requested.emit("Microsoft sign-in failed to start.")
 
     def _on_ms_code(self, code: str, url: str) -> None:
         self._last_ms_code = code
-        QApplication.clipboard().setText(code)
+        try:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(code)
+        except Exception:
+            pass
         self.ms_code_lbl.setText(f"Code:  {code}")
         self.ms_code_row.show()
         self.ms_status.setText(f"Copied code {code} to clipboard! Paste it at {url} in your browser.")
-        import webbrowser
-        webbrowser.open(url)
+        try:
+            import webbrowser
+            webbrowser.open(url)
+        except Exception:
+            pass
 
     def _on_ms_done(self, acc: dict) -> None:
+        self._ms_login_terminal = True
         self.btn_ms_login.setEnabled(True)
         self.ms_code_row.hide()
-        self._helpers["put_account"](self.cfg, acc, make_active=True)
+        self._helpers["put_account"](self.cfg, acc, set_active=True)
         self.ms_status.setText(f"Signed in as {acc.get('name', 'Player')}!")
         self._refresh_accounts_ui(force=True)
         self.accounts_changed.emit()
         self.toast_requested.emit(f"Signed in as {acc.get('name', 'Player')}!")
 
     def _on_ms_fail(self, err: str) -> None:
+        self._ms_login_terminal = True
         self.btn_ms_login.setEnabled(True)
+        self.ms_code_row.hide()
         self.ms_status.setText(f"Sign-in failed: {err}")
         self.toast_requested.emit("Microsoft sign-in failed.")
 
@@ -1804,10 +1862,12 @@ class BuiltInSettingsView(QWidget):
 
     def set_update_checking(self) -> None:
         self.btn_chk_upd.setEnabled(False)
+        self.upd_progress_bar.hide()
         self.upd_status.setText("Checking GitHub releases for the latest LowCore update...")
 
     def set_update_result(self, info: Optional[dict], error: str = "") -> None:
         self.btn_chk_upd.setEnabled(True)
+        self.upd_progress_bar.hide()
         if error:
             self.upd_status.setText(f"Update check failed: {error}")
             self.btn_apply_upd.hide()
@@ -1818,16 +1878,40 @@ class BuiltInSettingsView(QWidget):
         if is_avail:
             ver = info.get("latest") or info.get("latest_version") or "New"
             self.upd_status.setText(f"Update available: LowCore v{ver} is ready to install!")
+            self.btn_apply_upd.setText("Download && Install Update")
             self.btn_apply_upd.setEnabled(True)
             self.btn_apply_upd.show()
         else:
             self.upd_status.setText(f"You are on the latest release (LowCore v{APP_VERSION}).")
             self.btn_apply_upd.hide()
 
-    def set_update_progress(self, msg: str) -> None:
+    def set_update_progress(self, msg: str, pct: int = -1) -> None:
         self.upd_status.setText(str(msg))
+        self.upd_progress_bar.show()
+        if pct < 0:
+            self.upd_progress_bar.setRange(0, 0)
+        else:
+            if self.upd_progress_bar.maximum() == 0:
+                self.upd_progress_bar.setRange(0, 100)
+            self.upd_progress_bar.setValue(max(0, min(100, pct)))
+
+    def set_update_staged(self, ver: str, btn_label: str = "Restart Now to Apply") -> None:
+        self.upd_progress_bar.setRange(0, 100)
+        self.upd_progress_bar.setValue(100)
+        self.upd_progress_bar.show()
+        self.upd_status.setText(f"LowCore v{ver} is ready! Click '{btn_label}' to finish updating.")
+        self.btn_apply_upd.setText(str(btn_label).replace("&", "&&"))
+        self.btn_apply_upd.setEnabled(True)
+        self.btn_apply_upd.show()
+
+    def set_update_error(self, err: str) -> None:
+        self.upd_progress_bar.hide()
+        self.upd_status.setText(f"Update failed: {err}")
+        self.btn_apply_upd.setText("Download && Install Update")
+        self.btn_apply_upd.setEnabled(True)
+        self.btn_apply_upd.show()
 
     def _apply_update(self) -> None:
         self.btn_apply_upd.setEnabled(False)
-        self.upd_status.setText("Starting LowCore update...")
+        self.upd_status.setText("Preparing LowCore update...")
         self.apply_update_requested.emit()

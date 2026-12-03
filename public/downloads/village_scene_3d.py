@@ -1424,6 +1424,27 @@ def _resolve_block_textures(btype: str, theme: Dict[str, Any]) -> Tuple[str, str
     return ("planks", "planks", "planks", full)
 
 
+def _quad_to_quad(src: QPolygonF, dst: QPolygonF) -> Optional[QTransform]:
+    """PyQt6-safe wrapper around QTransform.quadToQuad (returns (ok, transform) in PyQt6)."""
+    try:
+        res = QTransform.quadToQuad(src, dst)
+        if isinstance(res, tuple):
+            ok, tr = res
+            return tr if ok else None
+        if isinstance(res, QTransform):
+            return res
+    except TypeError:
+        tr = QTransform()
+        try:
+            if QTransform.quadToQuad(src, dst, tr):
+                return tr
+        except Exception:
+            return None
+    except Exception:
+        return None
+    return None
+
+
 def _draw_quad_fast(
     p: QPainter,
     tex: QImage,
@@ -1441,8 +1462,8 @@ def _draw_quad_fast(
         QPointF(float(tw), float(th)),
         QPointF(0.0, float(th)),
     ])
-    tr = QTransform()
-    if not QTransform.quadToQuad(src, QPolygonF(pts), tr):
+    tr = _quad_to_quad(src, QPolygonF(pts))
+    if tr is None:
         return
     p.save()
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
@@ -1956,8 +1977,8 @@ class HomeStandingCharacterRenderer:
             QPointF(float(img.width()), float(img.height())),
             QPointF(0.0, float(img.height())),
         ])
-        tr = QTransform()
-        if not QTransform.quadToQuad(src, QPolygonF(pts), tr):
+        tr = _quad_to_quad(src, QPolygonF(pts))
+        if tr is None:
             return
         p.save()
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)

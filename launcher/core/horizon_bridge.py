@@ -137,7 +137,11 @@ def _pump(proc: subprocess.Popen, lines: List[str], log_cb: Optional[Callable[[s
 def _spawn(launcher: str, args: List[str], env_extra: Optional[dict] = None) -> subprocess.Popen:
     if not validate_launcher_path(launcher):
         raise HorizonError("The Horizon launcher was not found. Pick it in Settings > Experimental > Horizon.")
-    env = dict(os.environ)
+    try:
+        from core.optimization import OptimizationEngine
+        env = OptimizationEngine.clean_subprocess_env()
+    except Exception:
+        env = dict(os.environ)
     env.update(env_extra or {})
     return subprocess.Popen(
         [launcher] + [str(a) for a in args],

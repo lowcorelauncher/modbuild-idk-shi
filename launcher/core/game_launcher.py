@@ -194,6 +194,248 @@ def _inject_bundled_mods(version_id: str, instance_dir: str, log=None):
                 log(f"[CLIENT] Could not install bundled mod: {e}")  # never block a launch
 
 
+def sync_cosmetics_to_instance(instance_dir: str, account: dict = None, cfg_data: dict = None, is_premium: bool = None, log=None) -> None:
+    """Sync active launcher skin (PNG + model variant) and custom cape into <instance>/config/."""
+    try:
+        if not instance_dir or not os.path.isdir(instance_dir):
+            return
+        if cfg_data is None:
+            cfg_fp = os.path.join(os.path.expanduser("~"), ".lowcorelauncher", "launcher_config.json")
+            if os.path.isfile(cfg_fp):
+                try:
+                    with open(cfg_fp, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        cfg_data = loaded
+                except Exception:
+                    cfg_data = {}
+            else:
+                cfg_data = {}
+
+        if is_premium is None:
+            try:
+                from core.license import LicenseManager
+
+                class _DictCfg:
+                    def __init__(self, d):
+                        self.data = d
+
+                is_premium = bool(LicenseManager(_DictCfg(cfg_data)).is_unlocked())
+            except Exception:
+                is_premium = False
+
+        cfg_dir = os.path.join(instance_dir, "config")
+        os.makedirs(cfg_dir, exist_ok=True)
+        cosmetics_file = os.path.join(cfg_dir, "lowcore_cosmetics.json")
+
+        data = {}
+        if os.path.isfile(cosmetics_file):
+            try:
+                with open(cosmetics_file, "r", encoding="utf-8") as f:
+                    loaded_cos = json.load(f)
+                if isinstance(loaded_cos, dict):
+                    data = loaded_cos
+            except Exception:
+                data = {}
+
+        is_ms = isinstance(account, dict) and account.get("type") in ("ms", "microsoft")
+        acct_type = "microsoft" if is_ms else "cracked"
+        player_name = str((account or {}).get("name") or "Player").strip()[:64] or "Player"
+
+        # 1. Custom Cape sync (static PNG/JPG free for all; animated GIF gated to PRO)
+        cape_enabled = bool(cfg_data.get("custom_cape_enabled", False))
+        cape_src = str(cfg_data.get("custom_cape_path") or "")
+        if cape_enabled and (not cape_src or not os.path.isfile(cape_src)):
+            for cname in ("custom_cape.png", "custom_cape.gif"):
+                fallback_cape = os.path.join(os.path.expanduser("~"), ".lowcorelauncher", "wardrobe", cname)
+                if os.path.isfile(fallback_cape):
+                    cape_src = fallback_cape
+                    break
+
+        cape_sha = ""
+        cape_ok = False
+        cape_fname = ""
+        if cape_enabled and cape_src and os.path.isfile(cape_src):
+            src_ext = os.path.splitext(cape_src)[1].lower()
+            is_gif = (src_ext == ".gif")
+            if not is_gif:
+                try:
+                    with open(cape_src, "rb") as cf:
+                        is_gif = cf.read(6) in (b"GIF87a", b"GIF89a")
+                except OSError:
+                    pass
+            if is_gif and not is_premium:
+                if log:
+                    log("[CLIENT] Animated GIF cape skipped (LowCore PRO required); equip a static .PNG cape.")
+            else:
+                cape_fname = "lowcore_cape.gif" if is_gif else "lowcore_cape.png"
+                dst_cape = os.path.join(cfg_dir, cape_fname)
+                other_cape = os.path.join(cfg_dir, "lowcore_cape.png" if is_gif else "lowcore_cape.gif")
+                if os.path.isfile(other_cape):
+                    try:
+                        os.remove(other_cape)
+                    except OSError:
+                        pass
+                try:
+                    if os.path.abspath(cape_src) != os.path.abspath(dst_cape):
+                        shutil.copy2(cape_src, dst_cape)
+                    cape_sha = _sha1(dst_cape)
+                    cape_ok = True
+                except Exception:
+                    cape_ok = False
+                    cape_fname = ""
+
+        if not cape_ok:
+            for cname in ("lowcore_cape.png", "lowcore_cape.gif"):
+                old_cp = os.path.join(cfg_dir, cname)
+                if os.path.isfile(old_cp):
+                    try:
+                        os.remove(old_cp)
+                    except OSError:
+                        pass
+
+        # 2. Launcher Skin Sync (no Ely.by fallback — syncs exact Wardrobe skin into lowcore.jar)
+        skin_enabled = False
+        skin_variant = "classic"
+        skin_sha = ""
+        dst_skin = os.path.join(cfg_dir, "lowcore_skin.png")
+        if not is_ms:
+            raw_id = str((account or {}).get("id") or player_name or "default").strip()
+            safe_id = "".join(c if (c.isalnum() or c in "._-") else "_" for c in raw_id) or "default"
+            cache_dir = os.path.join(os.path.expanduser("~"), ".lowcorelauncher", "wardrobe_cache", safe_id)
+            cache_skin = os.path.join(cache_dir, "skin.png")
+            cache_meta = os.path.join(cache_dir, "meta.json")
+
+            meta_custom = False
+            if os.path.isfile(cache_meta):
+                try:
+                    with open(cache_meta, "r", encoding="utf-8") as f:
+                        meta = json.load(f)
+                    if isinstance(meta, dict):
+                        meta_custom = bool(meta.get("custom_local_skin", False))
+                        if str(meta.get("variant", "")).lower() == "slim":
+                            skin_variant = "slim"
+                except Exception:
+                    pass
+
+            off_map = cfg_data.get("offline_skins") if isinstance(cfg_data.get("offline_skins"), dict) else {}
+            off_entry = off_map.get(raw_id) if isinstance(off_map, dict) else None
+            if not isinstance(off_entry, dict) and isinstance(off_map, dict):
+                off_entry = off_map.get(player_name)
+
+            skin_src = ""
+            if meta_custom and os.path.isfile(cache_skin):
+                skin_src = cache_skin
+            elif isinstance(off_entry, dict) and off_entry.get("path") and os.path.isfile(str(off_entry.get("path"))):
+                skin_src = str(off_entry["path"])
+                if str(off_entry.get("variant", "")).lower() == "slim":
+                    skin_variant = "slim"
+
+            if skin_src and os.path.isfile(skin_src):
+                try:
+                    if os.path.abspath(skin_src) != os.path.abspath(dst_skin):
+                        shutil.copy2(skin_src, dst_skin)
+                    skin_sha = _sha1(dst_skin)
+                    skin_enabled = True
+                except Exception:
+                    skin_enabled = False
+
+        if not skin_enabled and os.path.isfile(dst_skin):
+            try:
+                os.remove(dst_skin)
+            except OSError:
+                pass
+
+        # 3. PRO Sovereign In-Game Badge & Custom [TAG] Sync
+        nt_custom = bool(is_premium and cfg_data.get("pro_nametag_customized", False))
+        nt_style = str(cfg_data.get("pro_nametag_style", "Auto (Gold PRO)") or "Auto (Gold PRO)")
+        if nt_style not in ("Auto (Gold PRO)", "Classic White", "Crimson", "Chroma [PRO]", "Text Tag"):
+            nt_style = "Auto (Gold PRO)"
+        raw_tag = str(cfg_data.get("pro_nametag_tag", "PRO") or "PRO")
+        nt_tag = "".join(c for c in raw_tag if c.isalnum() or c in "_+-★ ").strip()[:10] or "PRO"
+        nt_show_text = bool(cfg_data.get("pro_nametag_show_text", True))
+        nt_crown = bool(cfg_data.get("pro_nametag_crown", True))
+        nt_gold_name = bool(cfg_data.get("pro_nametag_gold_name", True))
+        nt_chroma = bool(cfg_data.get("pro_nametag_chroma", False))
+
+        # 4. PRO-Only In-Game Cosmetics Studio Sync (disabled & stripped when not PRO)
+        pro_elytra = bool(is_premium and cfg_data.get("pro_elytra_sync", True))
+        pro_cos3d = str(cfg_data.get("pro_cosmetic_3d", "None") or "None") if is_premium else "None"
+        if pro_cos3d not in ("None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion"):
+            pro_cos3d = "None"
+        pro_cos_col = int(cfg_data.get("pro_cosmetic_color", 0xFFF59E0B) if is_premium else 0xFFF59E0B) & 0xFFFFFFFF
+        pro_pop_fx = str(cfg_data.get("pro_pop_effect", "None") or "None") if is_premium else "None"
+        if pro_pop_fx not in ("None", "Lightning Strike", "Firework Burst", "Ember Vortex", "Chroma Confetti"):
+            pro_pop_fx = "None"
+        pro_hit_on = bool(is_premium and cfg_data.get("pro_hit_color_enabled", False))
+        pro_hit_col = int(cfg_data.get("pro_hit_color", 0x99EF4444) if is_premium else 0x99EF4444) & 0xFFFFFFFF
+        pro_glint_on = bool(is_premium and cfg_data.get("pro_glint_enabled", False))
+        pro_glint_col = int(cfg_data.get("pro_glint_color", 0xFFA855F7) if is_premium else 0xFFA855F7) & 0xFFFFFFFF
+        pro_glint_chroma = bool(is_premium and cfg_data.get("pro_glint_chroma", False))
+
+        sync_payload = (
+            f"{acct_type}|{player_name}|{int(skin_enabled)}|{skin_variant}|{skin_sha}|0|"
+            f"{int(cape_ok)}|{cape_fname}|{cape_sha}|"
+            f"{int(nt_custom)}|{nt_style}|{nt_tag}|{int(nt_show_text)}|{int(nt_crown)}|{int(nt_gold_name)}|{int(nt_chroma)}|"
+            f"{int(is_premium)}|{int(pro_elytra)}|{pro_cos3d}|{pro_cos_col:08x}|{pro_pop_fx}|"
+            f"{int(pro_hit_on)}|{pro_hit_col:08x}|{int(pro_glint_on)}|{pro_glint_col:08x}|{int(pro_glint_chroma)}"
+        )
+        sync_id = hashlib.sha256(sync_payload.encode("utf-8")).hexdigest()[:24]
+
+        data["account_type"] = acct_type
+        data["custom_skin_account"] = player_name
+        data["custom_skin_enabled"] = skin_enabled
+        data["custom_skin_file"] = "lowcore_skin.png" if skin_enabled else ""
+        data["custom_skin_variant"] = skin_variant
+        data["ely_fallback_enabled"] = False
+        data["custom_cape_enabled"] = cape_ok
+        data["custom_cape_file"] = cape_fname if cape_ok else ""
+        if nt_custom:
+            data["nametag"] = {
+                "customized": True,
+                "iconStyle": nt_style,
+                "tag": nt_tag,
+                "showTextTag": nt_show_text,
+                "crown": nt_crown,
+                "goldName": nt_gold_name,
+                "chroma": nt_chroma,
+            }
+        else:
+            data.pop("nametag", None)
+
+        if is_premium:
+            data["pro_cosmetics"] = {
+                "elytraSync": pro_elytra,
+                "cosmetic3d": pro_cos3d,
+                "cosmeticColor": pro_cos_col,
+                "popEffect": pro_pop_fx,
+                "hitColorEnabled": pro_hit_on,
+                "hitColor": pro_hit_col,
+                "glintEnabled": pro_glint_on,
+                "glintColor": pro_glint_col,
+                "glintChroma": pro_glint_chroma,
+            }
+        else:
+            data.pop("pro_cosmetics", None)
+
+        data["sync_id"] = sync_id
+
+        with open(cosmetics_file, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+
+        if log:
+            if not is_ms and skin_enabled:
+                log(f"[CLIENT] Synced Wardrobe skin ({skin_variant}) to instance for in-game rendering")
+            if cape_ok:
+                log("[CLIENT] Synced Wardrobe custom cape to instance for in-game rendering")
+            if nt_custom:
+                log(f"[CLIENT] Synced PRO Sovereign Badge [{nt_tag}] to instance")
+            if is_premium and (pro_cos3d != "None" or pro_pop_fx != "None" or pro_hit_on or pro_glint_on):
+                log("[CLIENT] Synced PRO In-Game Cosmetics Studio preset to instance")
+    except Exception:
+        pass
+
+
 def _remove_bundled_lowcore_mods(instance_dir: str, log=None) -> int:
     """Remove any bundled LowCore client mod jar from <instance>/mods when disabled in Settings."""
     mods_dir = os.path.join(instance_dir, "mods")
@@ -230,7 +472,11 @@ _GUARD_B = b'\xd5-nq\x0e>\x89\x16/\xa8v,\xfd\xec_\xe1YK \x87\xdd\xba\xd5\xa3\x92
 
 def _build_launch_handshake(is_premium: bool = False, username: str = "Player") -> tuple:
     """Create a short-lived HMAC launch token (tier + username bound) passed via env vars and JVM properties."""
-    env = os.environ.copy()
+    try:
+        from core.optimization import OptimizationEngine
+        env = OptimizationEngine.clean_subprocess_env()
+    except Exception:
+        env = os.environ.copy()
     key = bytes(a ^ b for a, b in zip(_GUARD_A, _GUARD_B))
     ts = str(int(time.time()))
     nonce = os.urandom(16).hex()
@@ -438,6 +684,7 @@ class GameLauncher:
                 )
         else:
             _inject_bundled_mods(version_id, instance_dir, self.log_callback)
+            sync_cosmetics_to_instance(instance_dir, account=account, is_premium=is_premium, log=self.log_callback)
 
         cmd = minecraft_launcher_lib.command.get_minecraft_command(
             version=version_id,

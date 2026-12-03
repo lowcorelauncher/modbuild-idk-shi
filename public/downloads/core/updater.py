@@ -202,23 +202,70 @@ def _pick_github_assets(assets: list) -> Tuple[str, str, str, bool]:
     return chosen_zip, exe_url, installer_url, has_os_asset
 
 
+def _fallback_github_web_release(repo: str, headers: dict, timeout: int = 8) -> Optional[dict]:
+    """Rate-limit-free fallback when api.github.com returns 403/429."""
+    if not repo:
+        return None
+    web_headers = {
+        "User-Agent": headers.get("User-Agent", USER_AGENT),
+        "Accept": "text/html,application/xhtml+xml",
+    }
+    try:
+        latest_web = f"https://github.com/{repo}/releases/latest"
+        r = requests.get(latest_web, headers=web_headers, timeout=timeout, allow_redirects=True)
+        if not r.ok:
+            return None
+        final_url = str(getattr(r, "url", "") or "")
+        m = re.search(r"/releases/tag/([^/?#]+)", final_url)
+        if not m:
+            return None
+        tag = m.group(1)
+        exp_url = f"https://github.com/{repo}/releases/expanded_assets/{quote(tag)}"
+        r_assets = requests.get(exp_url, headers=web_headers, timeout=timeout)
+        html = r_assets.text if r_assets.ok else r.text
+        assets = []
+        seen_names = set()
+        pat = re.compile(rf"/{re.escape(repo)}/releases/download/{re.escape(tag)}/([^\"'?#<>\s]+)")
+        for match in pat.finditer(html):
+            fname = match.group(1)
+            if fname in seen_names:
+                continue
+            seen_names.add(fname)
+            assets.append({
+                "name": fname,
+                "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{fname}",
+            })
+        return {
+            "tag_name": tag,
+            "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
+            "body": "",
+            "assets": assets,
+        }
+    except Exception:
+        return None
+
+
 def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) -> dict:
     """Inspect release metadata and select the safest update mode for the current OS."""
     if not manifest_url.lower().startswith("https://"):
         raise ValueError("The update address must start with https://")
 
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    repo = _extract_github_repo(manifest_url)
+    data = None
     res = requests.get(manifest_url, headers=headers, timeout=timeout)
-    if res.status_code == 404 and "api.github.com" in manifest_url:
+    if res.status_code in (403, 429) and "api.github.com" in manifest_url and repo:
+        data = _fallback_github_web_release(repo, headers, timeout=timeout)
+        if data is None:
+            raise ValueError("GitHub is limiting requests right now. Try again in a while.")
+    elif res.status_code == 404 and "api.github.com" in manifest_url:
         raise ValueError("No release has been published on GitHub yet.")
-    if res.status_code == 403 and "api.github.com" in manifest_url:
-        raise ValueError("GitHub is limiting requests right now. Try again in a while.")
-    res.raise_for_status()
-    data = res.json()
+    else:
+        res.raise_for_status()
+        data = res.json()
     if not isinstance(data, dict):
         raise ValueError("Unexpected update data.")
 
-    repo = _extract_github_repo(manifest_url)
     tag = ""
     patch_url = ""
     exe_url = ""
@@ -594,17 +641,38 @@ def _apply_github_tree_delta(info: dict, app_dir: str, progress_cb=None) -> dict
 
     tree_url = f"https://api.github.com/repos/{repo}/git/trees/{quote(tag)}?recursive=1"
     res = requests.get(tree_url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}, timeout=15)
+    if res.status_code in (403, 429):
+        raise ValueError("GitHub API rate limit reached while reading release files. Please use Download from GitHub Releases or try again shortly.")
     res.raise_for_status()
     tree_entries = (res.json() or {}).get("tree", [])
 
-    candidates: List[Tuple[str, str, str]] = []
+    # Detect whether launcher source files live at repo root ("") or under a subfolder ("launcher/" or "lowcore_fixed/")
+    blob_paths = {
+        str(e.get("path", "")).replace("\\", "/").lstrip("/")
+        for e in tree_entries
+        if isinstance(e, dict) and e.get("type") == "blob"
+    }
+    source_prefix = ""
+    if "main.py" not in blob_paths:
+        for cand_prefix in ("launcher/", "lowcore_fixed/", "public/downloads/"):
+            if (cand_prefix + "main.py") in blob_paths:
+                source_prefix = cand_prefix
+                break
+
+    candidates: List[Tuple[str, str, str, str]] = []
     skipped = 0
 
     for entry in tree_entries:
         if not isinstance(entry, dict) or entry.get("type") != "blob":
             continue
-        rel = str(entry.get("path", ""))
+        raw_rel = str(entry.get("path", "")).replace("\\", "/").lstrip("/")
         remote_sha = str(entry.get("sha", "")).lower()
+        if source_prefix:
+            if not raw_rel.startswith(source_prefix):
+                continue
+            rel = raw_rel[len(source_prefix):]
+        else:
+            rel = raw_rel
         if not _should_sync_repo_path(rel):
             continue
         target = _safe_target_path(app_dir, rel)
@@ -618,7 +686,7 @@ def _apply_github_tree_delta(info: dict, app_dir: str, progress_cb=None) -> dict
                         continue
             except OSError:
                 pass
-        candidates.append((rel, target, remote_sha))
+        candidates.append((rel, raw_rel, target, remote_sha))
 
     if not candidates and skipped == 0:
         raise ValueError(
@@ -630,13 +698,13 @@ def _apply_github_tree_delta(info: dict, app_dir: str, progress_cb=None) -> dict
     total_bytes = 0
     total = max(1, len(candidates))
     last_emit = 0.0
-    for i, (rel, target, remote_sha) in enumerate(candidates, start=1):
+    for i, (rel, raw_rel, target, remote_sha) in enumerate(candidates, start=1):
         if progress_cb:
             now = time.monotonic()
             if i == 1 or i == len(candidates) or (now - last_emit >= _PROGRESS_MIN_INTERVAL):
                 last_emit = now
                 progress_cb(f"Updating {i}/{len(candidates)}: {rel}", i - 1, total)
-        raw_url = f"https://raw.githubusercontent.com/{repo}/{quote(tag)}/{quote(rel)}"
+        raw_url = f"https://raw.githubusercontent.com/{repo}/{quote(tag)}/{quote(raw_rel)}"
         raw = _download_bytes(raw_url)
         if remote_sha and _git_blob_sha1(raw) != remote_sha:
             raise ValueError(f"Git blob SHA mismatch while updating {rel}")
@@ -699,16 +767,26 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
                 if only_dir not in ("core", "ui", "assets", "bundled"):
                     strip_prefix = only_dir + "/"
 
+            # If a source zip wraps everything inside launcher/, strip that sub-prefix too
+            names_after = [
+                (m.filename[len(strip_prefix):] if strip_prefix and m.filename.startswith(strip_prefix) else m.filename).replace("\\", "/").lstrip("/")
+                for m in members
+            ]
+            if not is_compiled and "main.py" not in names_after and "launcher/main.py" in names_after:
+                strip_prefix += "launcher/"
+
             total = max(1, len(members))
             last_emit = 0.0
             for i, m in enumerate(members, start=1):
                 rel = m.filename[len(strip_prefix):] if strip_prefix and m.filename.startswith(strip_prefix) else m.filename
                 if not rel:
                     continue
-                target = _safe_target_path(app_dir, rel)
+                norm_rel = rel.replace("\\", "/").lstrip("/")
+                if not is_compiled and not _should_sync_repo_path(norm_rel):
+                    continue
+                target = _safe_target_path(app_dir, norm_rel)
                 if not target:
                     continue
-                norm_rel = rel.replace("\\", "/").lstrip("/")
                 if norm_rel.lower().startswith("bundled/") and norm_rel.lower().endswith(".jar"):
                     has_bundled_jars = True
 
@@ -775,7 +853,7 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
                     "setlocal\r\n"
                     "set /a tries=0\r\n"
                     ":waitloop\r\n"
-                    f'tasklist /FI "PID eq {pid}" /NH 2>nul | findstr /R /C:" {pid} " >nul\r\n'
+                    f'tasklist /FI "PID eq {pid}" /FO CSV /NH 2>nul | findstr /C:",\\"{pid}\\"," >nul\r\n'
                     "if not errorlevel 1 (\r\n"
                     "  set /a tries+=1\r\n"
                     "  if %tries% GEQ 45 goto docopy\r\n"
@@ -820,7 +898,9 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
                     "fi\n"
                     f"chmod +x {q_exe} 2>/dev/null || true\n"
                     f"if [ -f {q_app}/install.sh ]; then chmod +x {q_app}/install.sh 2>/dev/null || true; fi\n"
+                    f"if [ -f {q_app}/Launch-LowCore.sh ]; then chmod +x {q_app}/Launch-LowCore.sh 2>/dev/null || true; fi\n"
                     f'if [ "$1" != "--no-relaunch" ]; then\n'
+                    f"  unset LOWCORE_XCB_REEXEC LOWCORE_LAUNCH_TS LOWCORE_LAUNCH_NONCE LOWCORE_LAUNCH_SIG\n"
                     f"  cd {q_app} && nohup {q_exe} </dev/null >/dev/null 2>&1 &\n"
                     "fi\n"
                     'rm -f "$0"\n'
@@ -933,7 +1013,7 @@ def _apply_exe_swap(info: dict, progress_cb=None) -> dict:
             "setlocal\r\n"
             "set /a tries=0\r\n"
             ":waitloop\r\n"
-            f'tasklist /FI "PID eq {pid}" /NH 2>nul | findstr /R /C:" {pid} " >nul\r\n'
+            f'tasklist /FI "PID eq {pid}" /FO CSV /NH 2>nul | findstr /C:",\\"{pid}\\"," >nul\r\n'
             "if not errorlevel 1 (\r\n"
             "  set /a tries+=1\r\n"
             "  if %tries% GEQ 45 goto doswap\r\n"
@@ -942,7 +1022,11 @@ def _apply_exe_swap(info: dict, progress_cb=None) -> dict:
             ")\r\n"
             ":doswap\r\n"
             "ping -n 2 127.0.0.1 >nul\r\n"
-            f'move /Y "{new_exe}" "{current_exe}" >nul\r\n'
+            "for /L %%i in (1,1,10) do (\r\n"
+            f'  move /Y "{new_exe}" "{current_exe}" >nul 2>&1 && goto swapok\r\n'
+            "  ping -n 2 127.0.0.1 >nul\r\n"
+            ")\r\n"
+            ":swapok\r\n"
             f'if /I not "%~1"=="--no-relaunch" start "" /D "{app_abs}" "{current_exe}"\r\n'
             'del "%~f0"\r\n'
         )
@@ -964,7 +1048,7 @@ def _apply_exe_swap(info: dict, progress_cb=None) -> dict:
             "sleep 0.5 2>/dev/null || sleep 1\n"
             f"mv -f {q_new} {q_exe}\n"
             f"chmod +x {q_exe}\n"
-            f'if [ "$1" != "--no-relaunch" ]; then cd {q_app} && nohup {q_exe} </dev/null >/dev/null 2>&1 & fi\n'
+            f'if [ "$1" != "--no-relaunch" ]; then unset LOWCORE_XCB_REEXEC LOWCORE_LAUNCH_TS LOWCORE_LAUNCH_NONCE LOWCORE_LAUNCH_SIG && cd {q_app} && nohup {q_exe} </dev/null >/dev/null 2>&1 & fi\n'
             'rm -f "$0"\n'
         )
         with open(script_path, "w", encoding="utf-8") as f:
@@ -997,6 +1081,25 @@ def apply_in_place_update(info: dict, app_dir: str, progress_cb: Optional[Callab
     raise ValueError("This release does not have an in-place patch or direct download URL.")
 
 
+def _clean_relaunch_env() -> dict:
+    try:
+        from core.optimization import OptimizationEngine
+        env = OptimizationEngine.clean_subprocess_env()
+    except Exception:
+        env = dict(os.environ)
+    for k in (
+        "LOWCORE_XCB_REEXEC",
+        "LOWCORE_XCB_FALLBACK_ACTIVE",
+        "LOWCORE_LAUNCH_TS",
+        "LOWCORE_LAUNCH_NONCE",
+        "LOWCORE_LAUNCH_SIG",
+        "LOWCORE_LAUNCH_TIER",
+        "LOWCORE_LAUNCH_USER",
+    ):
+        env.pop(k, None)
+    return env
+
+
 def launch_installer(installer_path: str):
     """Launch a downloaded Windows Setup installer using ShellExecute (handles UAC cleanly)."""
     if not installer_path or not os.path.isfile(installer_path):
@@ -1004,7 +1107,7 @@ def launch_installer(installer_path: str):
     if sys.platform == "win32":
         os.startfile(installer_path)
     else:
-        subprocess.Popen([installer_path], start_new_session=True, close_fds=True)
+        subprocess.Popen([installer_path], start_new_session=True, close_fds=True, env=_clean_relaunch_env())
 
 
 def spawn_relaunch(relaunch_script: str = "", no_relaunch: bool = False):
@@ -1023,7 +1126,7 @@ def spawn_relaunch(relaunch_script: str = "", no_relaunch: bool = False):
             cmd = ["/bin/sh", relaunch_script]
             if no_relaunch:
                 cmd.append("--no-relaunch")
-            subprocess.Popen(cmd, start_new_session=True, close_fds=True)
+            subprocess.Popen(cmd, start_new_session=True, close_fds=True, env=_clean_relaunch_env())
         return
     if no_relaunch:
         return
@@ -1066,7 +1169,7 @@ def spawn_relaunch(relaunch_script: str = "", no_relaunch: bool = False):
             with open(sh_path, "w", encoding="utf-8") as f:
                 f.write(sh)
             os.chmod(sh_path, 0o755)
-            subprocess.Popen(["/bin/sh", sh_path], start_new_session=True, close_fds=True)
+            subprocess.Popen(["/bin/sh", sh_path], start_new_session=True, close_fds=True, env=_clean_relaunch_env())
         return
 
     args = [sys.executable] + sys.argv
@@ -1080,4 +1183,5 @@ def spawn_relaunch(relaunch_script: str = "", no_relaunch: bool = False):
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
     else:
         kwargs["start_new_session"] = True
+        kwargs["env"] = _clean_relaunch_env()
     subprocess.Popen([sys.executable, "-c", helper], **kwargs)

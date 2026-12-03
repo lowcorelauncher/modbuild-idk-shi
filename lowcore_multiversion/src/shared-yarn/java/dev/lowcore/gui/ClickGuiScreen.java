@@ -12,6 +12,9 @@ import dev.lowcore.core.OptimizationEngine;
 import dev.lowcore.core.Setting;
 import dev.lowcore.core.Theme;
 import dev.lowcore.cosmetic.CapeManager;
+import dev.lowcore.cosmetic.SkinManager;
+import dev.lowcore.replay.ReplayEngine;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.text.Text;
@@ -37,6 +40,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         VISUALS("Visuals"),
         PERFORMANCE("Optimize"),
         UTILITY("Utility"),
+        REPLAYS("Replays"),
         COSMETICS("Capes"),
         THEMES("Themes");
 
@@ -57,6 +61,7 @@ public class ClickGuiScreen extends LowCoreScreen {
     private static String searchQuery = "";
     private static Module selectedModule;
     private static boolean inspectorOpen = false;
+    private static int cosmeticSubTab = 0; // 0 = Capes, 1 = Skins
 
     private boolean hudEditor;
     private boolean showGrid = true;
@@ -66,9 +71,11 @@ public class ClickGuiScreen extends LowCoreScreen {
     private int gridScroll;
     private int inspectorScroll;
     private int themeScroll;
+    private int replayScroll;
     private int maxGridScroll;
     private int maxInspectorScroll;
     private int maxThemeScroll;
+    private int maxReplayScroll;
 
     private boolean searchFocused;
     private Module bindingModule;
@@ -260,7 +267,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         int vh = virtualH(uiScale);
         int vmx = Math.round(mouseX / uiScale);
         int vmy = Math.round(mouseY / uiScale);
-        boolean drawerVisible = inspectorOpen && activeTab != Tab.THEMES && activeTab != Tab.COSMETICS && selectedModule != null;
+        boolean drawerVisible = inspectorOpen && activeTab != Tab.THEMES && activeTab != Tab.COSMETICS && activeTab != Tab.REPLAYS && selectedModule != null;
         Layout l = new Layout(vw, vh, drawerVisible);
 
         MinecraftClient mc = MinecraftClient.getInstance();
@@ -275,6 +282,8 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         if (activeTab == Tab.COSMETICS) {
             renderCosmeticsFrame(ctx, t, l, vmx, vmy, physicalScale);
+        } else if (activeTab == Tab.REPLAYS) {
+            renderReplaysFrame(ctx, t, l, vmx, vmy);
         } else {
             renderTopHeader(ctx, t, l, vmx, vmy, physicalScale);
             if (activeTab == Tab.THEMES) {
@@ -649,6 +658,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             items.add(new DockItem(tab.label, tab, false));
         }
         items.add(new DockItem("HUD Layout", null, true));
+        items.add(new DockItem("Replays", Tab.REPLAYS, false));
         items.add(new DockItem("Capes", Tab.COSMETICS, false));
         items.add(new DockItem("Themes", Tab.THEMES, false));
         return items;
@@ -727,11 +737,18 @@ public class ClickGuiScreen extends LowCoreScreen {
         GuiUtil.centeredSmall(ctx, "<", fx + 25, fy + 21, t.text);
 
         GuiUtil.heading(ctx, "Cosmetics", fx + 46, fy + 14, t.text);
-        GuiUtil.small(ctx, "Your local & custom capes — drag PNG or GIF anywhere", fx + 46, fy + 26, t.muted);
+        boolean isSkins = cosmeticSubTab == 1;
+        GuiUtil.small(ctx,
+                isSkins ? "Cracked & custom PNG skins or Ely.by — renders in-game"
+                        : "Your local & custom capes — drag PNG or GIF anywhere",
+                fx + 46, fy + 26, t.muted);
 
-        String badge = CapeManager.enabled() ? "Cape Active" : "No Cape";
+        boolean anyActive = isSkins ? SkinManager.enabled() : CapeManager.enabled();
+        String badge = isSkins
+                ? (SkinManager.enabled() ? "Skin Active" : "Default Skin")
+                : (CapeManager.enabled() ? "Cape Active" : "No Cape");
         GuiUtil.small(ctx, badge, fx + fw - 16 - GuiUtil.smallWidth(badge), fy + 20,
-                CapeManager.enabled() ? t.success : t.muted);
+                anyActive ? t.success : t.muted);
 
         int innerY = fy + 48;
         int innerH = fh - 62;
@@ -739,7 +756,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         int leftX = fx + 16;
 
         drawFrostedBox(ctx, t, leftX, innerY, leftW, innerH, 10, t.light ? 195 : 108, 0x36FFFFFF);
-        BufferedImage prev = CapeManager.previewFrame();
+        BufferedImage prev = isSkins ? SkinManager.previewFrame() : CapeManager.previewFrame();
         if (prev != null) {
             drawPreviewImage(ctx, prev, leftX + 12, innerY + 12, leftW - 24, innerH - 36);
         } else {
@@ -747,21 +764,38 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.drawRoundedBorder(ctx, leftX + leftW / 2 - 24, innerY + innerH / 2 - 42, 48, 72, 6, 0x42FFFFFF);
             GuiUtil.drawLogo(ctx, leftX + leftW / 2 - 12, innerY + innerH / 2 - 18, 24, physicalScale, accent);
         }
-        GuiUtil.centeredSmall(ctx, GuiUtil.trim(CapeManager.status(), leftW - 14),
+        String previewStatus = isSkins ? SkinManager.status() : CapeManager.status();
+        GuiUtil.centeredSmall(ctx, GuiUtil.trim(previewStatus, leftW - 14),
                 leftX + leftW / 2, innerY + innerH - 16, t.muted);
 
         int rightX = leftX + leftW + 14;
         int rightW = fw - leftW - 46;
 
-        drawQuickPill(ctx, t, rightX, innerY, 54, 18, "Capes", true, false);
-        String[] fits = {"Fit", "Fill", "Stretch"};
-        int pillX = rightX + 62;
-        for (int i = 0; i < 3; i++) {
-            int pw = GuiUtil.smallWidth(fits[i]) + 16;
-            boolean active = CapeManager.fitMode() == i;
-            boolean hov = GuiUtil.hover(mx, my, pillX, innerY, pw, 18);
-            drawQuickPill(ctx, t, pillX, innerY, pw, 18, fits[i], active, hov);
-            pillX += pw + 5;
+        boolean capeTabHov = GuiUtil.hover(mx, my, rightX, innerY, 50, 18);
+        boolean skinTabHov = GuiUtil.hover(mx, my, rightX + 54, innerY, 50, 18);
+        drawQuickPill(ctx, t, rightX, innerY, 50, 18, "Capes", !isSkins, capeTabHov);
+        drawQuickPill(ctx, t, rightX + 54, innerY, 50, 18, "Skins", isSkins, skinTabHov);
+
+        if (isSkins) {
+            String[] models = {"Classic", "Slim"};
+            int pillX = rightX + 112;
+            for (int i = 0; i < 2; i++) {
+                int pw = GuiUtil.smallWidth(models[i]) + 16;
+                boolean active = (i == 1) == SkinManager.isSlim();
+                boolean hov = GuiUtil.hover(mx, my, pillX, innerY, pw, 18);
+                drawQuickPill(ctx, t, pillX, innerY, pw, 18, models[i], active, hov);
+                pillX += pw + 5;
+            }
+        } else {
+            String[] fits = {"Fit", "Fill", "Stretch"};
+            int pillX = rightX + 112;
+            for (int i = 0; i < 3; i++) {
+                int pw = GuiUtil.smallWidth(fits[i]) + 16;
+                boolean active = CapeManager.fitMode() == i;
+                boolean hov = GuiUtil.hover(mx, my, pillX, innerY, pw, 18);
+                drawQuickPill(ctx, t, pillX, innerY, pw, 18, fits[i], active, hov);
+                pillX += pw + 5;
+            }
         }
 
         int gridY = innerY + 26;
@@ -772,13 +806,21 @@ public class ClickGuiScreen extends LowCoreScreen {
         int tileH = Math.min(72, Math.max(50, (gridH - gap * 2) / 3));
         boolean isPro = LauncherGuard.isPremium();
 
-        String[][] tiles = {
-                {"Custom Cape", CapeManager.enabled() ? "Equipped" : "Disabled", "toggle"},
-                {"Browse PNG / GIF", "Local image · Free", "browse"},
-                {"Import URL", isPro ? "From clipboard · PRO" : "Requires LowCore PRO", "url"},
-                {"Capes Folder", "Open local directory", "folder"},
-                {"Clear Cape", "Remove active cape", "clear"}
-        };
+        String[][] tiles = isSkins
+                ? new String[][]{
+                        {"Custom Skin", SkinManager.enabled() ? "Equipped" : "Disabled", "toggle"},
+                        {"Browse Skin PNG", "64x64 or 64x32 · Free", "browse"},
+                        {"Sync Launcher", "Reload skin from LowCore", "launcher"},
+                        {"Skins Folder", "Open local directory", "folder"},
+                        {"Clear Skin", "Revert to default", "clear"}
+                }
+                : new String[][]{
+                        {"Custom Cape", CapeManager.enabled() ? "Equipped" : "Disabled", "toggle"},
+                        {"Browse Custom Cape", isPro ? "Local PNG or GIF · PRO" : "Local PNG (GIF = PRO)", "browse"},
+                        {"Import URL", isPro ? "From clipboard · PRO" : "Requires LowCore PRO", "url"},
+                        {"Capes Folder", "Open local directory", "folder"},
+                        {"Clear Cape", "Remove active cape", "clear"}
+                };
 
         for (int i = 0; i < tiles.length; i++) {
             int tx = rightX + (i % cols) * (tileW + gap);
@@ -787,7 +829,7 @@ public class ClickGuiScreen extends LowCoreScreen {
 
             boolean hov = GuiUtil.hover(mx, my, tx, ty, tileW, tileH);
             boolean isDanger = "clear".equals(tiles[i][2]);
-            boolean isProLocked = "url".equals(tiles[i][2]) && !isPro;
+            boolean isProLocked = !isSkins && "url".equals(tiles[i][2]) && !isPro;
 
             int rim = hov ? (isDanger ? t.danger : (isProLocked ? t.warning : 0x7AFFFFFF)) : 0x3CFFFFFF;
             drawFrostedBox(ctx, t, tx, ty, tileW, tileH, 9, hov ? (t.light ? 226 : 158) : (t.light ? 200 : 124), rim);
@@ -796,13 +838,15 @@ public class ClickGuiScreen extends LowCoreScreen {
             int bandFill = isDanger ? GuiUtil.alpha(t.danger, 36) : (t.light ? 0x16000000 : 0x26FFFFFF);
             GuiUtil.fillRounded(ctx, tx + 6, ty + 6, tileW - 12, bandH, 6, bandFill);
             String badgeTxt = switch (tiles[i][2]) {
-                case "toggle" -> CapeManager.enabled() ? "ACTIVE" : "OFF";
-                case "browse" -> "PNG / GIF";
+                case "toggle" -> (isSkins ? SkinManager.enabled() : CapeManager.enabled()) ? "ACTIVE" : "OFF";
+                case "browse" -> isSkins ? "PNG SKIN" : (isPro ? "PNG / GIF" : "PNG FREE");
+                case "launcher" -> "LAUNCHER";
                 case "url" -> isPro ? "HTTP URL" : "PRO";
                 case "folder" -> "OPEN DIR";
                 default -> "CLEAR";
             };
-            int bCol = isDanger ? t.danger : (isProLocked ? t.warning : (CapeManager.enabled() && i == 0 ? t.success : t.text));
+            boolean toggleOn = isSkins ? SkinManager.enabled() : CapeManager.enabled();
+            int bCol = isDanger ? t.danger : (isProLocked ? t.warning : (toggleOn && i == 0 ? t.success : t.text));
             GuiUtil.centeredSmall(ctx, badgeTxt, tx + tileW / 2, ty + 6 + (bandH - 7) / 2, bCol);
 
             GuiUtil.heading(ctx, GuiUtil.trimHeading(tiles[i][0], tileW - 44), tx + 8, ty + tileH - 21, t.text);
@@ -810,9 +854,124 @@ public class ClickGuiScreen extends LowCoreScreen {
                     isProLocked ? t.warning : t.muted);
 
             if ("toggle".equals(tiles[i][2])) {
-                drawFrostedToggle(ctx, t, tx + tileW - 34, ty + tileH - 19, CapeManager.enabled() ? 1f : 0f);
+                drawFrostedToggle(ctx, t, tx + tileW - 34, ty + tileH - 19, toggleOn ? 1f : 0f);
             }
         }
+    }
+
+    private void renderReplaysFrame(DrawContext ctx, Theme t, Layout l, int mx, int my) {
+        int fw = Math.min(l.contentW, 640);
+        int fh = Math.min(l.dockY - 26, 350);
+        int fx = (l.vw - fw) / 2;
+        int fy = Math.max(12, (l.dockY - fh) / 2);
+        int accent = Theme.effectiveAccent(t, 0L);
+
+        drawFrostedBox(ctx, t, fx, fy, fw, fh, 14, t.light ? 215 : 138,
+                t.light ? GuiUtil.alpha(t.border, 190) : 0x4EFFFFFF);
+
+        boolean backHover = GuiUtil.hover(mx, my, fx + 14, fy + 14, 22, 22);
+        GuiUtil.fillRounded(ctx, fx + 14, fy + 14, 22, 22, 11, backHover ? 0x38FFFFFF : 0x20FFFFFF);
+        GuiUtil.drawRoundedBorder(ctx, fx + 14, fy + 14, 22, 22, 11, 0x42FFFFFF);
+        GuiUtil.centeredSmall(ctx, "<", fx + 25, fy + 21, t.text);
+
+        GuiUtil.heading(ctx, "Zero-Lag Replay Studio", fx + 46, fy + 14, t.text);
+        GuiUtil.small(ctx, "Lock-free binary .lcr capture — 100% Free for everyone", fx + 46, fy + 26, t.muted);
+
+        String freeBadge = "FREE FOR ALL";
+        GuiUtil.small(ctx, freeBadge, fx + fw - 16 - GuiUtil.smallWidth(freeBadge), fy + 20, t.success);
+
+        int barX = fx + 16;
+        int barY = fy + 48;
+        int barW = fw - 32;
+        int barH = 52;
+        drawFrostedBox(ctx, t, barX, barY, barW, barH, 10, t.light ? 195 : 108,
+                ReplayEngine.isRecording() ? GuiUtil.alpha(t.danger, 140) : 0x36FFFFFF);
+
+        boolean rec = ReplayEngine.isRecording();
+        if (rec) {
+            GuiUtil.fillCircle(ctx, barX + 14, barY + 16, 4, t.danger);
+            String line1 = "REC " + formatReplayDur(ReplayEngine.elapsedMs()) + "  ·  " + ReplayEngine.recordedFrames() + " frames";
+            GuiUtil.heading(ctx, line1, barX + 24, barY + 12, t.text);
+            String line2 = String.format(Locale.ROOT, "Overhead: %d us/tick · Kills: %d · Pops: %d · Marks: %d",
+                    ReplayEngine.avgOverheadUs(), ReplayEngine.recordedKills(), ReplayEngine.recordedPops(), ReplayEngine.recordedBookmarks());
+            GuiUtil.small(ctx, GuiUtil.trim(line2, barW - 256), barX + 12, barY + 30, t.muted);
+        } else {
+            GuiUtil.fillCircle(ctx, barX + 14, barY + 16, 4, t.success);
+            GuiUtil.heading(ctx, "STANDBY — Zero Frame Drops", barX + 24, barY + 12, t.text);
+            GuiUtil.small(ctx, GuiUtil.trim("Captures players, PvP hits, kills & totem pops off-thread", barW - 256),
+                    barX + 12, barY + 30, t.muted);
+        }
+
+        int rx = barX + barW - 10;
+        int btnY = barY + 14;
+        int btnH = 24;
+        int openW = 72;
+        int markW = 72;
+        int recW = 76;
+        int openX = rx - openW;
+        int markX = openX - 6 - markW;
+        int recX = markX - 6 - recW;
+
+        cardButton(ctx, recX, btnY, recW, btnH, rec ? "Stop REC" : "Start REC",
+                rec ? GuiUtil.alpha(t.danger, 220) : GuiUtil.alpha(accent, 220),
+                rec ? 0xFFFFFFFF : t.accentText,
+                GuiUtil.hover(mx, my, recX, btnY, recW, btnH));
+        cardButton(ctx, markX, btnY, markW, btnH, "+ Bookmark",
+                rec ? GuiUtil.alpha(t.warning, 55) : glassPillBg(t),
+                rec ? t.warning : t.muted,
+                GuiUtil.hover(mx, my, markX, btnY, markW, btnH));
+        cardButton(ctx, openX, btnY, openW, btnH, "Open Folder",
+                glassPillBg(t), t.text,
+                GuiUtil.hover(mx, my, openX, btnY, openW, btnH));
+
+        Path replayDir = ReplayEngine.replayDirectory(FabricLoader.getInstance().getGameDir());
+        List<ReplayEngine.ReplaySummary> clips = ReplayEngine.listReplays(replayDir);
+
+        int listX = fx + 16;
+        int listY = barY + barH + 10;
+        int listW = fw - 32;
+        GuiUtil.small(ctx, "SAVED CLIPS (" + clips.size() + ") — Open LowCore Launcher -> Replays tab to play & inspect",
+                listX, listY, t.muted);
+
+        int scrollY = listY + 13;
+        int scrollH = Math.max(40, (fy + fh - 12) - scrollY);
+        int rowH = 38;
+        int gap = 6;
+        int totalH = clips.size() * (rowH + gap);
+        maxReplayScroll = Math.max(0, totalH - scrollH);
+        replayScroll = MathHelper.clamp(replayScroll, 0, maxReplayScroll);
+
+        GuiUtil.enableScissor(ctx, listX - 2, scrollY, listX + listW + 2, scrollY + scrollH);
+        if (clips.isEmpty()) {
+            GuiUtil.centeredSmall(ctx, "No .lcr clips yet. Click Start REC or enable Zero-Lag Replay in Utility.",
+                    listX + listW / 2, scrollY + scrollH / 2 - 4, t.muted);
+        } else {
+            for (int i = 0; i < clips.size(); i++) {
+                ReplayEngine.ReplaySummary r = clips.get(i);
+                int ry = scrollY + i * (rowH + gap) - replayScroll;
+                if (ry + rowH < scrollY || ry > scrollY + scrollH) continue;
+
+                int cardW = listW - 10;
+                boolean rowHov = GuiUtil.hover(mx, my, listX, ry, cardW, rowH);
+                drawFrostedBox(ctx, t, listX, ry, cardW, rowH, 8,
+                        rowHov ? (t.light ? 222 : 148) : (t.light ? 196 : 114),
+                        rowHov ? 0x5EFFFFFF : 0x2EFFFFFF);
+
+                String title = r.world + "  ·  " + formatReplayDur(r.durationMs) + "  ·  " + r.file;
+                GuiUtil.heading(ctx, GuiUtil.trimHeading(title, cardW - 72), listX + 10, ry + 8, t.text);
+                String meta = String.format(Locale.ROOT, "%d frames · %d kills · %d pops · %d marks · %s · %d us",
+                        r.frames, r.kills, r.pops, r.bookmarks, formatReplaySize(r.sizeBytes), r.overheadUs);
+                GuiUtil.small(ctx, GuiUtil.trim(meta, cardW - 72), listX + 10, ry + 22, t.muted);
+
+                int delX = listX + cardW - 54;
+                int delY = ry + 9;
+                cardButton(ctx, delX, delY, 46, 20, "Delete",
+                        GuiUtil.alpha(t.danger, 50), t.danger,
+                        GuiUtil.hover(mx, my, delX, delY, 46, 20));
+            }
+        }
+        GuiUtil.disableScissor(ctx);
+        GuiUtil.drawScrollbar(ctx, t, listX + listW - 5, scrollY, scrollH, replayScroll, totalH, scrollH);
     }
 
     private void renderThemesView(DrawContext ctx, Theme t, Layout l, int mx, int my) {
@@ -1171,7 +1330,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             return true;
         }
 
-        boolean drawerVisible = inspectorOpen && activeTab != Tab.THEMES && activeTab != Tab.COSMETICS && selectedModule != null;
+        boolean drawerVisible = inspectorOpen && activeTab != Tab.THEMES && activeTab != Tab.COSMETICS && activeTab != Tab.REPLAYS && selectedModule != null;
         Layout l = new Layout(vw, vh, drawerVisible);
 
         if (clickBottomDock(l, mx, my)) {
@@ -1180,6 +1339,10 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         if (activeTab == Tab.COSMETICS) {
             if (clickCosmeticsFrame(l, mx, my)) return true;
+            return super.onMouseClicked(rawMx, rawMy, btn);
+        }
+        if (activeTab == Tab.REPLAYS) {
+            if (clickReplaysFrame(l, mx, my)) return true;
             return super.onMouseClicked(rawMx, rawMy, btn);
         }
 
@@ -1298,7 +1461,8 @@ public class ClickGuiScreen extends LowCoreScreen {
                 } else {
                     activeTab = item.tab;
                     gridScroll = 0;
-                    if (activeTab == Tab.THEMES || activeTab == Tab.COSMETICS) {
+                    replayScroll = 0;
+                    if (activeTab == Tab.THEMES || activeTab == Tab.COSMETICS || activeTab == Tab.REPLAYS) {
                         inspectorOpen = false;
                     }
                 }
@@ -1402,15 +1566,40 @@ public class ClickGuiScreen extends LowCoreScreen {
         int rightX = leftX + leftW + 14;
         int rightW = fw - leftW - 46;
 
-        String[] fits = {"Fit", "Fill", "Stretch"};
-        int pillX = rightX + 62;
-        for (int i = 0; i < 3; i++) {
-            int pw = GuiUtil.smallWidth(fits[i]) + 16;
-            if (GuiUtil.hover(mx, my, pillX, innerY, pw, 18)) {
-                CapeManager.setFitMode(i);
-                return true;
+        if (GuiUtil.hover(mx, my, rightX, innerY, 50, 18)) {
+            cosmeticSubTab = 0;
+            lastPreviewRef = null;
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, rightX + 54, innerY, 50, 18)) {
+            cosmeticSubTab = 1;
+            lastPreviewRef = null;
+            return true;
+        }
+
+        boolean isSkins = cosmeticSubTab == 1;
+        if (isSkins) {
+            String[] models = {"Classic", "Slim"};
+            int pillX = rightX + 112;
+            for (int i = 0; i < 2; i++) {
+                int pw = GuiUtil.smallWidth(models[i]) + 16;
+                if (GuiUtil.hover(mx, my, pillX, innerY, pw, 18)) {
+                    SkinManager.setSlim(i == 1);
+                    return true;
+                }
+                pillX += pw + 5;
             }
-            pillX += pw + 5;
+        } else {
+            String[] fits = {"Fit", "Fill", "Stretch"};
+            int pillX = rightX + 112;
+            for (int i = 0; i < 3; i++) {
+                int pw = GuiUtil.smallWidth(fits[i]) + 16;
+                if (GuiUtil.hover(mx, my, pillX, innerY, pw, 18)) {
+                    CapeManager.setFitMode(i);
+                    return true;
+                }
+                pillX += pw + 5;
+            }
         }
 
         int gridY = innerY + 26;
@@ -1424,24 +1613,143 @@ public class ClickGuiScreen extends LowCoreScreen {
             int tx = rightX + (i % cols) * (tileW + gap);
             int ty = gridY + (i / cols) * (tileH + gap);
             if (!GuiUtil.hover(mx, my, tx, ty, tileW, tileH)) continue;
-            switch (i) {
-                case 0 -> CapeManager.setEnabled(!CapeManager.enabled());
-                case 1 -> CapeManager.browseAndImport();
-                case 2 -> {
-                    if (!LauncherGuard.isPremium()) {
-                        showToast("URL cape import requires LowCore PRO");
-                        return true;
+            if (isSkins) {
+                switch (i) {
+                    case 0 -> SkinManager.setEnabled(!SkinManager.enabled());
+                    case 1 -> SkinManager.browseAndImport();
+                    case 2 -> {
+                        SkinManager.syncFromLauncher();
+                        showToast("Synced skin & cape from LowCore Launcher");
                     }
-                    var kb = MinecraftClient.getInstance().keyboard;
-                    String clip = kb != null ? kb.getClipboard() : "";
-                    CapeManager.importFromUrl(clip);
+                    case 3 -> SkinManager.openFolder();
+                    case 4 -> SkinManager.clear();
                 }
-                case 3 -> CapeManager.openFolder();
-                case 4 -> CapeManager.clear();
+            } else {
+                switch (i) {
+                    case 0 -> CapeManager.setEnabled(!CapeManager.enabled());
+                    case 1 -> CapeManager.browseAndImport();
+                    case 2 -> {
+                        if (!LauncherGuard.isPremium()) {
+                            showToast("URL cape import requires LowCore PRO");
+                            return true;
+                        }
+                        var kb = MinecraftClient.getInstance().keyboard;
+                        String clip = kb != null ? kb.getClipboard() : "";
+                        CapeManager.importFromUrl(clip);
+                    }
+                    case 3 -> CapeManager.openFolder();
+                    case 4 -> CapeManager.clear();
+                }
             }
             return true;
         }
         return false;
+    }
+
+    private boolean clickReplaysFrame(Layout l, double mx, double my) {
+        int fw = Math.min(l.contentW, 640);
+        int fh = Math.min(l.dockY - 26, 350);
+        int fx = (l.vw - fw) / 2;
+        int fy = Math.max(12, (l.dockY - fh) / 2);
+
+        if (GuiUtil.hover(mx, my, fx + 14, fy + 14, 22, 22)) {
+            activeTab = Tab.ALL;
+            return true;
+        }
+
+        int barX = fx + 16;
+        int barY = fy + 48;
+        int barW = fw - 32;
+        int barH = 52;
+        int rx = barX + barW - 10;
+        int btnY = barY + 14;
+        int btnH = 24;
+        int openW = 72;
+        int markW = 72;
+        int recW = 76;
+        int openX = rx - openW;
+        int markX = openX - 6 - markW;
+        int recX = markX - 6 - recW;
+
+        if (GuiUtil.hover(mx, my, recX, btnY, recW, btnH)) {
+            if (ReplayEngine.isRecording()) {
+                ReplayEngine.stopRecording();
+                showToast("Replay saved to lowcore_replays");
+            } else {
+                boolean ok = ClientState.startReplaySession(MinecraftClient.getInstance(), true);
+                showToast(ok ? "Recording started (zero-lag .lcr)" : "Join a world to start recording");
+            }
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, markX, btnY, markW, btnH)) {
+            if (ReplayEngine.bookmark("Clip Bookmark #" + (ReplayEngine.recordedBookmarks() + 1))) {
+                showToast("Bookmark dropped at " + formatReplayDur(ReplayEngine.elapsedMs()));
+            } else {
+                showToast("Start recording first to drop a bookmark");
+            }
+            return true;
+        }
+        Path replayDir = ReplayEngine.replayDirectory(FabricLoader.getInstance().getGameDir());
+        if (GuiUtil.hover(mx, my, openX, btnY, openW, btnH)) {
+            openReplayFolder(replayDir);
+            showToast("Opened lowcore_replays folder");
+            return true;
+        }
+
+        int listX = fx + 16;
+        int listY = barY + barH + 10;
+        int listW = fw - 32;
+        int scrollY = listY + 13;
+        int scrollH = Math.max(40, (fy + fh - 12) - scrollY);
+        if (GuiUtil.hover(mx, my, listX, scrollY, listW, scrollH)) {
+            List<ReplayEngine.ReplaySummary> clips = ReplayEngine.listReplays(replayDir);
+            int rowH = 38;
+            int gap = 6;
+            int cardW = listW - 10;
+            for (int i = 0; i < clips.size(); i++) {
+                int ry = scrollY + i * (rowH + gap) - replayScroll;
+                if (ry + rowH < scrollY || ry > scrollY + scrollH) continue;
+                int delX = listX + cardW - 54;
+                int delY = ry + 9;
+                if (GuiUtil.hover(mx, my, delX, delY, 46, 20)) {
+                    String fn = clips.get(i).file;
+                    if (ReplayEngine.deleteReplay(replayDir, fn)) {
+                        showToast("Deleted " + fn);
+                    }
+                    return true;
+                }
+            }
+        }
+        return GuiUtil.hover(mx, my, fx, fy, fw, fh);
+    }
+
+    private static void openReplayFolder(Path dir) {
+        try {
+            java.nio.file.Files.createDirectories(dir);
+            String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+            String abs = dir.toAbsolutePath().toString();
+            if (os.contains("win")) {
+                new ProcessBuilder("explorer.exe", abs).start();
+            } else if (os.contains("mac") || os.contains("darwin")) {
+                new ProcessBuilder("open", abs).start();
+            } else {
+                new ProcessBuilder("xdg-open", abs).start();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String formatReplayDur(long ms) {
+        long sec = Math.max(0L, ms / 1000L);
+        long min = sec / 60L;
+        long rem = sec % 60L;
+        return String.format(Locale.ROOT, "%02d:%02d", min, rem);
+    }
+
+    private static String formatReplaySize(long bytes) {
+        if (bytes < 1024L) return bytes + " B";
+        if (bytes < 1024L * 1024L) return String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0);
+        return String.format(Locale.ROOT, "%.2f MB", bytes / (1024.0 * 1024.0));
     }
 
     private boolean clickInspectorDrawer(Layout l, Module m, double mx, double my, int btn) {
@@ -1716,7 +2024,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         float uiScale = computeUiScale();
         double mx = rawMx / uiScale;
         double my = rawMy / uiScale;
-        boolean drawerVisible = inspectorOpen && activeTab != Tab.THEMES && activeTab != Tab.COSMETICS && selectedModule != null;
+        boolean drawerVisible = inspectorOpen && activeTab != Tab.THEMES && activeTab != Tab.COSMETICS && activeTab != Tab.REPLAYS && selectedModule != null;
         Layout l = new Layout(virtualW(uiScale), virtualH(uiScale), drawerVisible);
         int delta = (int) Math.round(-vertical * 22);
         if (l.showDrawer && GuiUtil.hover(mx, my, l.drawerX, l.contentY, l.drawerW, l.contentH)) {
@@ -1725,6 +2033,10 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
         if (activeTab == Tab.THEMES) {
             themeScroll = MathHelper.clamp(themeScroll + delta, 0, maxThemeScroll);
+            return true;
+        }
+        if (activeTab == Tab.REPLAYS) {
+            replayScroll = MathHelper.clamp(replayScroll + delta, 0, maxReplayScroll);
             return true;
         }
         gridScroll = MathHelper.clamp(gridScroll + delta, 0, maxGridScroll);
@@ -1868,6 +2180,12 @@ public class ClickGuiScreen extends LowCoreScreen {
         for (Path p : paths) {
             File f = p.toFile();
             String name = f.getName().toLowerCase(Locale.ROOT);
+            if (cosmeticSubTab == 1 && name.endsWith(".png")) {
+                SkinManager.importFile(f);
+                activeTab = Tab.COSMETICS;
+                inspectorOpen = false;
+                return true;
+            }
             if (name.endsWith(".png") || name.endsWith(".gif") || name.endsWith(".jpg") || name.endsWith(".jpeg")) {
                 CapeManager.importFile(f);
                 activeTab = Tab.COSMETICS;

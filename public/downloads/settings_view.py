@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -59,6 +60,21 @@ try:
     from core.license import LicenseManager
 except Exception:
     LicenseManager = None
+
+
+def _st(key: str, fallback: str) -> str:
+    if I18n is not None:
+        try:
+            val = I18n.t(key)
+            if val and val != key:
+                return val
+        except Exception:
+            pass
+    return fallback
+
+
+def _bt(text: str) -> str:
+    return str(text).replace("&", "&&")
 
 RAM_PRESETS = [
     ("Auto-Detect (Recommended)", 0),
@@ -300,7 +316,12 @@ class BuiltInSettingsView(QWidget):
     scan_risky_requested = pyqtSignal()
     toast_requested = pyqtSignal(str)
     theme_preview_requested = pyqtSignal(str)
+    language_preview_requested = pyqtSignal(str)
     open_premium_requested = pyqtSignal()
+    check_updates_requested = pyqtSignal()
+    apply_update_requested = pyqtSignal()
+    review_tos_requested = pyqtSignal()
+    disable_lowcore_warn_requested = pyqtSignal()
     dirty_changed = pyqtSignal(bool)
     _avatar_ready_sig = pyqtSignal()
 
@@ -332,7 +353,9 @@ class BuiltInSettingsView(QWidget):
         self._syncing = False
         self._dirty = False
         self._saved_theme_name = "Dark Mode"
-        self._avatar_ready_sig.connect(self._refresh_accounts_ui)
+        self._saved_lang = "en"
+        self._applied_theme_sig = None
+        self._avatar_ready_sig.connect(lambda: self._refresh_accounts_ui(force=True))
 
         self.setObjectName("settingsRoot")
 
@@ -414,6 +437,7 @@ class BuiltInSettingsView(QWidget):
         self._connect_dirty_signals()
         self.set_theme(self._theme)
         self.sync_from_config()
+        self.apply_language()
         self.select_section("general", animate=False)
 
     def _wrap_scroll(self, widget: QWidget) -> QScrollArea:
@@ -438,12 +462,15 @@ class BuiltInSettingsView(QWidget):
         t_lbl.setFont(_sfont(13, 800))
         t_lbl.setObjectName("cardTitle")
         lay.addWidget(t_lbl)
+        s_lbl = None
         if subtitle:
             s_lbl = QLabel(subtitle)
             s_lbl.setFont(_sfont(9, 500))
             s_lbl.setObjectName("cardSub")
             s_lbl.setWordWrap(True)
             lay.addWidget(s_lbl)
+        card._title_lbl = t_lbl
+        card._sub_lbl = s_lbl
         return card, lay
 
     def _make_dropdown(self) -> AnimatedDropdown:
@@ -527,6 +554,8 @@ class BuiltInSettingsView(QWidget):
         self.sync_from_config()
         if self._saved_theme_name:
             self.theme_preview_requested.emit(self._saved_theme_name)
+        if self._saved_lang:
+            self.language_preview_requested.emit(self._saved_lang)
 
     def save_all(self) -> None:
         self._save_all()
@@ -538,12 +567,13 @@ class BuiltInSettingsView(QWidget):
         lay.setContentsMargins(0, 4, 4, 16)
         lay.setSpacing(14)
 
-        card, cl = self._make_card(
+        self._gen_card, cl = self._make_card(
             "General Preferences",
             "Choose your theme, memory behavior, language, and Minecraft data directory.",
         )
 
-        cl.addWidget(self._field_lbl("Color Theme"))
+        self._lbl_color_theme = self._field_lbl("Color Theme")
+        cl.addWidget(self._lbl_color_theme)
         self.theme_cb = self._make_dropdown()
         for name in ThemeManager.THEMES.keys():
             if name == "LowCore Obsidian":
@@ -551,13 +581,15 @@ class BuiltInSettingsView(QWidget):
             self.theme_cb.addItem(name, name)
         cl.addWidget(self.theme_cb)
 
-        cl.addWidget(self._field_lbl("Memory Release on Game Launch"))
+        self._lbl_mem_release = self._field_lbl("Memory Release on Game Launch")
+        cl.addWidget(self._lbl_mem_release)
         self.mem_cb = self._make_dropdown()
         for lbl, key in MEM_MODES:
             self.mem_cb.addItem(lbl, key)
         cl.addWidget(self.mem_cb)
 
-        cl.addWidget(self._field_lbl("Close Button (X) Behavior"))
+        self._lbl_close_mode = self._field_lbl("Close Button (X) Behavior")
+        cl.addWidget(self._lbl_close_mode)
         self.close_cb = self._make_dropdown()
         for lbl, key in CLOSE_MODES:
             self.close_cb.addItem(lbl, key)
@@ -569,26 +601,28 @@ class BuiltInSettingsView(QWidget):
         )
         cl.addWidget(self.chk_auto_console)
 
-        cl.addWidget(self._field_lbl("Language"))
+        self._lbl_language = self._field_lbl("Language")
+        cl.addWidget(self._lbl_language)
         self.lang_cb = self._make_dropdown()
         for lbl, code in LANG_OPTIONS:
             self.lang_cb.addItem(lbl, code)
         cl.addWidget(self.lang_cb)
 
-        cl.addWidget(self._field_lbl("Minecraft Game Directory"))
+        self._lbl_game_dir = self._field_lbl("Minecraft Game Directory")
+        cl.addWidget(self._lbl_game_dir)
         dir_row = QHBoxLayout()
         dir_row.setSpacing(8)
         self.dir_in = QLineEdit()
         self.dir_in.setFixedHeight(38)
         dir_row.addWidget(self.dir_in, 1)
-        btn_br = QPushButton("Browse...")
-        btn_br.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_br.setFixedHeight(38)
-        btn_br.clicked.connect(self._browse_dir)
-        dir_row.addWidget(btn_br)
+        self._btn_browse_dir = QPushButton("Browse...")
+        self._btn_browse_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_browse_dir.setFixedHeight(38)
+        self._btn_browse_dir.clicked.connect(self._browse_dir)
+        dir_row.addWidget(self._btn_browse_dir)
         cl.addLayout(dir_row)
 
-        lay.addWidget(card)
+        lay.addWidget(self._gen_card)
         lay.addStretch(1)
         return w
 
@@ -601,13 +635,14 @@ class BuiltInSettingsView(QWidget):
         lay.setContentsMargins(0, 4, 4, 16)
         lay.setSpacing(14)
 
-        card, cl = self._make_card(
+        self._lang_card, cl = self._make_card(
             "Interface Language",
             "Choose your preferred language for LowCore Client. Click any language below and press Save Settings to apply.",
         )
 
         grid_box = QWidget()
-        grid_box.setStyleSheet("background: transparent;")
+        grid_box.setObjectName("langGridBox")
+        grid_box.setStyleSheet("QWidget#langGridBox { background: transparent; }")
         grid = QGridLayout(grid_box)
         grid.setContentsMargins(0, 4, 0, 4)
         grid.setHorizontalSpacing(12)
@@ -655,7 +690,7 @@ class BuiltInSettingsView(QWidget):
             grid.addWidget(btn, idx // 2, idx % 2)
 
         cl.addWidget(grid_box)
-        lay.addWidget(card)
+        lay.addWidget(self._lang_card)
         lay.addStretch(1)
         return w
 
@@ -666,6 +701,7 @@ class BuiltInSettingsView(QWidget):
         self._selected_lang = code
         self._refresh_language_cards()
         self._mark_dirty()
+        self.language_preview_requested.emit(code)
 
     def _select_language_code(self, code: str) -> None:
         self._selected_lang = code
@@ -678,10 +714,16 @@ class BuiltInSettingsView(QWidget):
             self._syncing = False
         self._refresh_language_cards()
         self._mark_dirty()
+        self.language_preview_requested.emit(code)
 
     def _refresh_language_cards(self) -> None:
         t = self._theme
         ac = t["accent"]
+        lang = str(getattr(I18n, "_current_lang", "en")) if I18n is not None else "en"
+        sig = (self._selected_lang, ac, t["border"], t["pill_hover"], t["input_bg"], lang)
+        if getattr(self, "_last_lang_cards_sig", None) == sig:
+            return
+        self._last_lang_cards_sig = sig
         for code, btn in self._lang_cards.items():
             active = (code == self._selected_lang)
             if active:
@@ -713,12 +755,13 @@ class BuiltInSettingsView(QWidget):
         lay.setContentsMargins(0, 4, 4, 16)
         lay.setSpacing(14)
 
-        card, cl = self._make_card(
+        self._perf_card, cl = self._make_card(
             "Performance & JVM Tuning",
             "Configure allocated RAM presets, garbage collector, CPU threads, and launch resolution.",
         )
 
-        cl.addWidget(self._field_lbl("Allocated Memory (RAM)"))
+        self._lbl_alloc_ram = self._field_lbl("Allocated Memory (RAM)")
+        cl.addWidget(self._lbl_alloc_ram)
         self.ram_cb = self._make_dropdown()
         for lbl, mb in RAM_PRESETS:
             self.ram_cb.addItem(lbl, mb)
@@ -731,7 +774,8 @@ class BuiltInSettingsView(QWidget):
         gc_row.setSpacing(14)
         gc_col = QVBoxLayout()
         gc_col.setSpacing(6)
-        gc_col.addWidget(self._field_lbl("Garbage Collector (GC Mode)"))
+        self._lbl_gc_mode = self._field_lbl("Garbage Collector (GC Mode)")
+        gc_col.addWidget(self._lbl_gc_mode)
         self.gc_cb = self._make_dropdown()
         for lbl, val in (
             ("Auto (Best for Java Version)", "auto"),
@@ -745,7 +789,8 @@ class BuiltInSettingsView(QWidget):
 
         core_col = QVBoxLayout()
         core_col.setSpacing(6)
-        core_col.addWidget(self._field_lbl("CPU Threads (0 = Auto)"))
+        self._lbl_cpu_threads = self._field_lbl("CPU Threads (0 = Auto)")
+        core_col.addWidget(self._lbl_cpu_threads)
         self.cores_spin = QSpinBox()
         self.cores_spin.setRange(0, 64)
         self.cores_spin.setFixedHeight(38)
@@ -753,7 +798,8 @@ class BuiltInSettingsView(QWidget):
         gc_row.addLayout(core_col, 1)
         cl.addLayout(gc_row)
 
-        cl.addWidget(self._field_lbl("Custom Game Resolution"))
+        self._lbl_custom_res = self._field_lbl("Custom Game Resolution")
+        cl.addWidget(self._lbl_custom_res)
         res_row = QHBoxLayout()
         res_row.setSpacing(12)
         self.chk_res = self._make_toggle("Override Window Size", 9, 600)
@@ -774,9 +820,70 @@ class BuiltInSettingsView(QWidget):
         res_row.addStretch(1)
         cl.addLayout(res_row)
 
-        lay.addWidget(card)
+        lay.addWidget(self._perf_card)
+
+        # ---- Bundled lowcore.jar Mod Control & Warnings ----
+        self._lowcore_mod_card, lcl = self._make_card(
+            "LowCore In-Game Client Mod (lowcore.jar)",
+            "Controls whether LowCore injects its bundled lowcore.jar mod on launch for FPS optimizations and the R-Shift Mod Menu.",
+        )
+        self.chk_disable_lowcore = self._make_toggle("Disable bundled lowcore.jar mod on launch", 9, 700)
+        self.chk_disable_lowcore.toggled.connect(self._on_disable_lowcore_toggled)
+        lcl.addWidget(self.chk_disable_lowcore)
+
+        self._lowcore_warn_frame = QFrame()
+        self._lowcore_warn_frame.setObjectName("lowcoreWarnBox")
+        wfl = QVBoxLayout(self._lowcore_warn_frame)
+        wfl.setContentsMargins(14, 10, 14, 10)
+        wfl.setSpacing(4)
+        self._lowcore_warn_lbl = QLabel(
+            "Warning: Disabling lowcore.jar will decrease your FPS/render optimizations and remove the "
+            "in-game R-Shift Mod Menu, R-Ctrl HUD Editor, Totem/Crystal HUDs, and LowCore modules."
+        )
+        self._lowcore_warn_lbl.setFont(_sfont(9, 600))
+        self._lowcore_warn_lbl.setWordWrap(True)
+        wfl.addWidget(self._lowcore_warn_lbl)
+        lcl.addWidget(self._lowcore_warn_frame)
+
+        lay.addWidget(self._lowcore_mod_card)
         lay.addStretch(1)
         return w
+
+    def _on_disable_lowcore_toggled(self, checked: bool) -> None:
+        self._refresh_lowcore_warn_style(checked)
+        if self._syncing:
+            return
+        self._mark_dirty()
+        if checked:
+            self.disable_lowcore_warn_requested.emit()
+
+    def revert_disable_lowcore(self) -> None:
+        self._syncing = True
+        try:
+            self.chk_disable_lowcore.setChecked(False)
+            self._refresh_lowcore_warn_style(False)
+        finally:
+            self._syncing = False
+        if bool(self.cfg.get("disable_lowcore_mod", False)):
+            self._mark_dirty()
+
+    def _refresh_lowcore_warn_style(self, disabled_on: bool) -> None:
+        if not hasattr(self, "_lowcore_warn_frame"):
+            return
+        if disabled_on:
+            self._lowcore_warn_frame.setStyleSheet(
+                "QFrame#lowcoreWarnBox { background: rgba(239, 68, 68, 0.14); "
+                "border: 1.2px solid rgba(239, 68, 68, 0.55); border-radius: 10px; }"
+            )
+            self._lowcore_warn_lbl.setStyleSheet("color: #FCA5A5; background: transparent;")
+        else:
+            self._lowcore_warn_frame.setStyleSheet(
+                "QFrame#lowcoreWarnBox { background: rgba(245, 158, 11, 0.11); "
+                "border: 1px solid rgba(245, 158, 11, 0.42); border-radius: 10px; }"
+            )
+            self._lowcore_warn_lbl.setStyleSheet(
+                f"color: {'#B45309' if self._theme.get('is_light') else '#FCD34D'}; background: transparent;"
+            )
 
     # ---- 2. Accounts (Modern Cards with Real Minecraft 2D Skin Heads!) ----
     def _build_accounts_page(self) -> QWidget:
@@ -785,9 +892,9 @@ class BuiltInSettingsView(QWidget):
         lay.setContentsMargins(0, 4, 4, 16)
         lay.setSpacing(14)
 
-        acc_card, acl = self._make_card(
+        self._acc_card, acl = self._make_card(
             "Player Accounts",
-            "Switch between Microsoft & Offline Minecraft accounts with live 2D skin avatars.",
+            "Switch between Microsoft & Cracked Minecraft accounts with live 2D skin avatars.",
         )
         self.acc_cards_box = QWidget()
         self.acc_cards_box.setObjectName("accCardsBox")
@@ -796,12 +903,12 @@ class BuiltInSettingsView(QWidget):
         self.acc_cards_lay.setContentsMargins(0, 0, 0, 0)
         self.acc_cards_lay.setSpacing(8)
         acl.addWidget(self.acc_cards_box)
-        lay.addWidget(acc_card)
+        lay.addWidget(self._acc_card)
 
         add_row = QHBoxLayout()
         add_row.setSpacing(14)
 
-        ms_card, msl = self._make_card(
+        self._ms_card, msl = self._make_card(
             "Sign in with Microsoft",
             "Official Microsoft OAuth Device Code sign-in — code copies to clipboard automatically.",
         )
@@ -820,11 +927,11 @@ class BuiltInSettingsView(QWidget):
         self.ms_code_lbl.setFont(_sfont(11, 800))
         self.ms_code_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         mcr.addWidget(self.ms_code_lbl, 1)
-        btn_cp = QPushButton("Copy Code")
-        btn_cp.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_cp.setFixedHeight(28)
-        btn_cp.clicked.connect(lambda: (QApplication.clipboard().setText(self._last_ms_code), self.toast_requested.emit("Device code copied!")))
-        mcr.addWidget(btn_cp)
+        self._btn_copy_code = QPushButton("Copy Code")
+        self._btn_copy_code.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_copy_code.setFixedHeight(28)
+        self._btn_copy_code.clicked.connect(lambda: (QApplication.clipboard().setText(self._last_ms_code), self.toast_requested.emit("Device code copied!")))
+        mcr.addWidget(self._btn_copy_code)
         self.ms_code_row.hide()
         msl.addWidget(self.ms_code_row)
 
@@ -835,27 +942,28 @@ class BuiltInSettingsView(QWidget):
         self.ms_status.setWordWrap(True)
         msl.addWidget(self.ms_status)
         msl.addStretch(1)
-        add_row.addWidget(ms_card, 1)
+        add_row.addWidget(self._ms_card, 1)
 
-        off_card, ofl = self._make_card(
-            "Add Offline Profile",
-            "Play singleplayer or offline LAN worlds without a Microsoft account.",
+        self._off_card, ofl = self._make_card(
+            "Add Cracked Profile",
+            "Play singleplayer or cracked / LAN servers without a Microsoft account.",
         )
         self.off_input = QLineEdit()
-        self.off_input.setPlaceholderText("Offline username (3–16: letters, numbers, _)...")
+        self.off_input.setPlaceholderText("Cracked username (3–16: letters, numbers, _)...")
         self.off_input.setMaxLength(16)
         self.off_input.setValidator(
             QRegularExpressionValidator(QRegularExpression(r"^[A-Za-z0-9_]{0,16}$"), self.off_input)
         )
         self.off_input.setFixedHeight(38)
+        self.off_input.returnPressed.connect(self._add_offline)
         ofl.addWidget(self.off_input)
-        btn_off = QPushButton("Add Offline Account")
-        btn_off.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_off.setFixedHeight(38)
-        btn_off.clicked.connect(self._add_offline)
-        ofl.addWidget(btn_off)
+        self._btn_add_cracked = QPushButton("Add Cracked Account")
+        self._btn_add_cracked.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_add_cracked.setFixedHeight(38)
+        self._btn_add_cracked.clicked.connect(self._add_offline)
+        ofl.addWidget(self._btn_add_cracked)
         ofl.addStretch(1)
-        add_row.addWidget(off_card, 1)
+        add_row.addWidget(self._off_card, 1)
 
         lay.addLayout(add_row)
         lay.addStretch(1)
@@ -868,73 +976,40 @@ class BuiltInSettingsView(QWidget):
         lay.setContentsMargins(0, 4, 4, 16)
         lay.setSpacing(14)
 
-        card, cl = self._make_card(
-            "Discord Rich Presence & Privacy  •  Premium Feature",
-            "Available exclusively for LowCore Premium members. Customize what LowCore displays on your Discord profile.",
+        self._rpc_card, cl = self._make_card(
+            "Discord Rich Presence & Privacy",
+            "Display your live Minecraft activity on your Discord profile. Normal Discord Rich Presence is free for every LowCore user.",
         )
 
-        # Premium-only gate banner (shown automatically when user does not have LowCore Premium)
-        self.rpc_premium_banner = QFrame()
-        self.rpc_premium_banner.setObjectName("codePillBox")
-        pb_l = QHBoxLayout(self.rpc_premium_banner)
-        pb_l.setContentsMargins(14, 10, 12, 10)
-        pb_l.setSpacing(12)
-        pb_badge = QLabel("PREMIUM ONLY")
-        pb_badge.setFont(_sfont(7, 800))
-        pb_badge.setStyleSheet(
-            "background: rgba(245, 158, 11, 0.22); color: #FBBF24; "
-            "border: 1px solid rgba(245, 158, 11, 0.55); border-radius: 6px; padding: 3px 8px;"
-        )
-        pb_l.addWidget(pb_badge)
-        pb_txt = QLabel("Discord Rich Presence & Spotify RPC are exclusive to LowCore Premium users. Unlock Premium to enable live Discord & Spotify status.")
-        pb_txt.setFont(_sfont(9, 600))
-        pb_txt.setWordWrap(True)
-        pb_txt.setObjectName("cardTitle")
-        pb_l.addWidget(pb_txt, 1)
-        self.btn_unlock_rpc_pro = QPushButton("Unlock Premium")
-        self.btn_unlock_rpc_pro.setObjectName("settingsPrimaryBtn")
-        self.btn_unlock_rpc_pro.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_unlock_rpc_pro.setFixedHeight(32)
-        self.btn_unlock_rpc_pro.clicked.connect(self.open_premium_requested.emit)
-        pb_l.addWidget(self.btn_unlock_rpc_pro)
-        cl.addWidget(self.rpc_premium_banner)
-
-        self.chk_rpc = self._make_toggle("Enable Discord Rich Presence (Premium)", 10, 700)
+        self.chk_rpc = self._make_toggle("Enable Discord Rich Presence", 10, 700)
         cl.addWidget(self.chk_rpc)
 
         self.chk_rpc_skin = self._make_toggle("Show Minecraft skin head icon", 9, 600)
         self.chk_rpc_username = self._make_toggle("Show Minecraft username", 9, 600)
-        self.chk_rpc_version = self._make_toggle("Show Minecraft version && mod loader", 9, 600)
+        self.chk_rpc_version = self._make_toggle("Show Minecraft version & mod loader", 9, 600)
         self.chk_rpc_inst = self._make_toggle("Show active instance name", 9, 600)
         self.chk_rpc_timer = self._make_toggle("Show elapsed play session timer", 9, 600)
-        self._rpc_sub_widgets = [
+        self._rpc_free_sub_widgets = [
             self.chk_rpc_skin,
             self.chk_rpc_username,
             self.chk_rpc_version,
             self.chk_rpc_inst,
             self.chk_rpc_timer,
         ]
-        for tg in self._rpc_sub_widgets:
+        for tg in self._rpc_free_sub_widgets:
             cl.addWidget(tg)
 
+        # Live Discord Activity Preview Card (Available for all users!)
         cl.addSpacing(4)
-        cl.addWidget(self._field_lbl("Custom Discord Status Text (Optional)"))
-        self.rpc_custom_in = QLineEdit()
-        self.rpc_custom_in.setPlaceholderText("e.g. Grinding BedWars on LowCore Client...")
-        self.rpc_custom_in.setMaxLength(120)
-        self.rpc_custom_in.setFixedHeight(38)
-        cl.addWidget(self.rpc_custom_in)
-
-        # Live Discord Activity Preview Card
         self.rpc_preview_card = QFrame()
         self.rpc_preview_card.setObjectName("codePillBox")
         pv_l = QVBoxLayout(self.rpc_preview_card)
         pv_l.setContentsMargins(14, 12, 14, 12)
         pv_l.setSpacing(4)
-        pv_hdr = QLabel("LIVE DISCORD ACTIVITY PREVIEW")
-        pv_hdr.setFont(_sfont(7, 800))
-        pv_hdr.setObjectName("cardSub")
-        pv_l.addWidget(pv_hdr)
+        self._pv_hdr = QLabel("LIVE DISCORD ACTIVITY PREVIEW")
+        self._pv_hdr.setFont(_sfont(7, 800))
+        self._pv_hdr.setObjectName("cardSub")
+        pv_l.addWidget(self._pv_hdr)
         self.rpc_preview_title = QLabel("LowCore Client")
         self.rpc_preview_title.setFont(_sfont(10, 800))
         self.rpc_preview_title.setObjectName("cardTitle")
@@ -950,19 +1025,55 @@ class BuiltInSettingsView(QWidget):
         self.rpc_preview_meta.setWordWrap(True)
         pv_l.addWidget(self.rpc_preview_meta)
         cl.addWidget(self.rpc_preview_card)
-        lay.addWidget(card)
+        lay.addWidget(self._rpc_card)
 
-        # Card 2: Spotify Now Playing Indicator & Discord RPC Sync (Premium Only)
-        sp_card, spl = self._make_card(
-            "Spotify RPC & Now Playing (Premium)",
-            "Exclusive to LowCore Premium: displays the spinning vinyl card on Home and syncs your Spotify track to Discord.",
+        # Card 2: Custom Discord Status & Spotify RPC (Premium Only)
+        self._sp_card, spl = self._make_card(
+            "Custom Discord Status & Spotify RPC (Premium)",
+            "Exclusive to LowCore Premium: set a custom Discord status line, display the spinning Spotify vinyl card on Home, and sync your Spotify track to Discord.",
         )
+
+        # Premium-only gate banner (shown automatically when user does not have LowCore Premium)
+        self.rpc_premium_banner = QFrame()
+        self.rpc_premium_banner.setObjectName("codePillBox")
+        pb_l = QHBoxLayout(self.rpc_premium_banner)
+        pb_l.setContentsMargins(14, 10, 12, 10)
+        pb_l.setSpacing(12)
+        self._pb_badge = QLabel("PREMIUM ONLY")
+        self._pb_badge.setFont(_sfont(7, 800))
+        self._pb_badge.setStyleSheet(
+            "background: rgba(245, 158, 11, 0.22); color: #FBBF24; "
+            "border: 1px solid rgba(245, 158, 11, 0.55); border-radius: 6px; padding: 3px 8px;"
+        )
+        pb_l.addWidget(self._pb_badge)
+        self._pb_txt = QLabel("Custom Discord Status & Spotify RPC are exclusive to LowCore Premium users. Normal Discord Rich Presence above is free for everyone.")
+        self._pb_txt.setFont(_sfont(9, 600))
+        self._pb_txt.setWordWrap(True)
+        self._pb_txt.setObjectName("cardTitle")
+        pb_l.addWidget(self._pb_txt, 1)
+        self.btn_unlock_rpc_pro = QPushButton("Unlock Premium")
+        self.btn_unlock_rpc_pro.setObjectName("settingsPrimaryBtn")
+        self.btn_unlock_rpc_pro.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_unlock_rpc_pro.setFixedHeight(32)
+        self.btn_unlock_rpc_pro.clicked.connect(self.open_premium_requested.emit)
+        pb_l.addWidget(self.btn_unlock_rpc_pro)
+        spl.addWidget(self.rpc_premium_banner)
+
+        self._lbl_rpc_custom = self._field_lbl("Custom Discord Status Text (Premium)")
+        spl.addWidget(self._lbl_rpc_custom)
+        self.rpc_custom_in = QLineEdit()
+        self.rpc_custom_in.setPlaceholderText("e.g. Grinding BedWars on LowCore Client...")
+        self.rpc_custom_in.setMaxLength(120)
+        self.rpc_custom_in.setFixedHeight(38)
+        spl.addWidget(self.rpc_custom_in)
+
+        spl.addSpacing(4)
         self.chk_spotify_bar = self._make_toggle("Show Spotify Spinning Vinyl Card on Home launch screen (Premium)", 9, 700)
         spl.addWidget(self.chk_spotify_bar)
         self.chk_rpc_spotify = self._make_toggle("Show current Spotify track in Discord Rich Presence (Premium)", 9, 600)
         spl.addWidget(self.chk_rpc_spotify)
-        self._rpc_sub_widgets.append(self.chk_rpc_spotify)
-        lay.addWidget(sp_card)
+        self._rpc_sub_widgets = list(self._rpc_free_sub_widgets) + [self.chk_rpc_spotify]
+        lay.addWidget(self._sp_card)
 
         lay.addStretch(1)
         return w
@@ -987,49 +1098,47 @@ class BuiltInSettingsView(QWidget):
         if hasattr(self, "rpc_premium_banner"):
             self.rpc_premium_banner.setVisible(not is_pro)
         if hasattr(self, "chk_rpc"):
-            self.chk_rpc.setEnabled(is_pro)
+            self.chk_rpc.setEnabled(True)
+        for w in getattr(self, "_rpc_free_sub_widgets", []):
+            w.setEnabled(bool(enabled))
         if hasattr(self, "chk_spotify_bar"):
             self.chk_spotify_bar.setEnabled(is_pro)
-        eff = bool(is_pro and enabled)
-        for w in getattr(self, "_rpc_sub_widgets", []):
-            w.setEnabled(eff)
+        pro_rpc_eff = bool(is_pro and enabled)
+        if hasattr(self, "chk_rpc_spotify"):
+            self.chk_rpc_spotify.setEnabled(pro_rpc_eff)
         if hasattr(self, "rpc_custom_in"):
-            self.rpc_custom_in.setEnabled(eff)
+            self.rpc_custom_in.setEnabled(pro_rpc_eff)
 
     def _refresh_rpc_preview(self) -> None:
         if not hasattr(self, "rpc_preview_details"):
-            return
-        if not self._is_premium_user():
-            self.rpc_preview_title.setText("Discord & Spotify RPC — Premium Only")
-            self.rpc_preview_details.setText("Activate LowCore Premium to enable Discord Rich Presence and Spotify Now Playing.")
-            self.rpc_preview_meta.setText("Click 'Unlock Premium' above or open the Premium & Donations tab.")
             return
         if not self.chk_rpc.isChecked():
             self.rpc_preview_title.setText("Discord Rich Presence Disabled")
             self.rpc_preview_details.setText("LowCore will not display your activity on Discord.")
             self.rpc_preview_meta.setText("Toggle Enable Discord Rich Presence above to share your status.")
             return
+        is_pro = self._is_premium_user()
         active = self._helpers["get_active"](self.cfg) or {}
         uname = str(active.get("name") or "Player")
-        custom = self.rpc_custom_in.text().strip()
+        custom = self.rpc_custom_in.text().strip() if is_pro else ""
         show_ver = self.chk_rpc_version.isChecked()
         show_inst = self.chk_rpc_inst.isChecked()
         show_skin = self.chk_rpc_skin.isChecked()
         show_user = self.chk_rpc_username.isChecked()
         show_timer = self.chk_rpc_timer.isChecked()
-        show_spot = self.chk_rpc_spotify.isChecked()
+        show_spot = self.chk_rpc_spotify.isChecked() if is_pro else False
 
-        ver_txt = "Minecraft 1.21.4 (Fabric)" if show_ver else "Playing Minecraft"
-        if custom:
+        ver_txt = "Minecraft 1.21.11 (Fabric)" if show_ver else "Playing Minecraft"
+        if show_spot:
+            state_txt = "Listening to Spotify track (when playing) / " + (custom or ("Playing Active Instance" if show_inst else "In Game"))
+        elif custom:
             state_txt = custom
-        elif show_spot:
-            state_txt = "Listening to Spotify track (when playing) / Playing Survival"
         elif show_inst:
             state_txt = "Playing Active Instance"
         else:
             state_txt = "In Game"
 
-        self.rpc_preview_title.setText("Playing LowCore Client")
+        self.rpc_preview_title.setText("Playing LowCore Client PRO" if is_pro else "Playing LowCore Client")
         self.rpc_preview_details.setText(f"{ver_txt}  •  {state_txt}")
         meta_parts = []
         if show_skin and show_user:
@@ -1050,7 +1159,7 @@ class BuiltInSettingsView(QWidget):
         lay.setContentsMargins(0, 4, 4, 16)
         lay.setSpacing(14)
 
-        card, cl = self._make_card(
+        self._proxy_card, cl = self._make_card(
             "Network Proxy",
             "Optional HTTP or SOCKS5 proxy for Modrinth downloads, skin sync, and Minecraft auth.",
         )
@@ -1078,7 +1187,7 @@ class BuiltInSettingsView(QWidget):
         row.addWidget(self.proxy_port)
         cl.addLayout(row)
 
-        lay.addWidget(card)
+        lay.addWidget(self._proxy_card)
         lay.addStretch(1)
         return w
 
@@ -1089,11 +1198,11 @@ class BuiltInSettingsView(QWidget):
         lay.setContentsMargins(0, 4, 4, 16)
         lay.setSpacing(14)
 
-        upd_card, ucl = self._make_card(
+        self._upd_card, ucl = self._make_card(
             f"LowCore Updates (Current: v{APP_VERSION})",
-            "Check for the latest LowCore Client release or review v1.3.3 changes.",
+            "LowCore automatically checks for new releases on every launch and in the background.",
         )
-        self.upd_status = QLabel("Click Check for Updates to query the latest release.")
+        self.upd_status = QLabel("Automatic update checks are active. Click Check for Updates to check right now.")
         self.upd_status.setFont(_sfont(9, 600))
         self.upd_status.setObjectName("cardSub")
         self.upd_status.setWordWrap(True)
@@ -1114,28 +1223,68 @@ class BuiltInSettingsView(QWidget):
         self.btn_apply_upd.hide()
         self.btn_apply_upd.clicked.connect(self._apply_update)
         u_btns.addWidget(self.btn_apply_upd)
+
         u_btns.addStretch(1)
         ucl.addLayout(u_btns)
+
+        self.upd_progress_bar = QProgressBar()
+        self.upd_progress_bar.setFixedHeight(8)
+        self.upd_progress_bar.setTextVisible(False)
+        self.upd_progress_bar.setRange(0, 100)
+        self.upd_progress_bar.setValue(0)
+        self.upd_progress_bar.hide()
+        ucl.addWidget(self.upd_progress_bar)
 
         cl_lbl = QLabel(self._changelog.strip())
         cl_lbl.setWordWrap(True)
         cl_lbl.setFont(_sfont(9, 500))
         cl_lbl.setObjectName("codePillBox")
         ucl.addWidget(cl_lbl)
-        lay.addWidget(upd_card)
+        lay.addWidget(self._upd_card)
 
-        safe_card, scl = self._make_card(
+        self._safe_card, scl = self._make_card(
             "Multiplayer Ban-Risk Mod Scanner",
             "Scan all LowCore instances for optimization mods (BadOptimizations, Debugify, Krypton, etc.) that strict anticheats may flag.",
         )
-        btn_scan = QPushButton("Scan Instances for Risky Mods")
-        btn_scan.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_scan.setFixedHeight(38)
-        btn_scan.clicked.connect(self.scan_risky_requested.emit)
-        scl.addWidget(btn_scan, 0, Qt.AlignmentFlag.AlignLeft)
-        lay.addWidget(safe_card)
+        self._btn_scan_risky = QPushButton("Scan Instances for Risky Mods")
+        self._btn_scan_risky.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_scan_risky.setFixedHeight(38)
+        self._btn_scan_risky.clicked.connect(self.scan_risky_requested.emit)
+        scl.addWidget(self._btn_scan_risky, 0, Qt.AlignmentFlag.AlignLeft)
+        lay.addWidget(self._safe_card)
+
+        self._tos_card, tcl = self._make_card(
+            "TERMS OF SERVICE & LOWCORE.JAR DISCLAIMER",
+            "Bundled lowcore.jar mods require official LowCore Client verification on launch. Supported versions: 1.21.1 – 26.3 (Fabric).",
+        )
+        self._tos_status_lbl = QLabel("Terms of Service v1.2: Accepted")
+        self._tos_status_lbl.setFont(_sfont(9, 700))
+        self._tos_status_lbl.setObjectName("cardSub")
+        tcl.addWidget(self._tos_status_lbl)
+
+        self._btn_review_tos = QPushButton("Terms & Disclaimer")
+        self._btn_review_tos.setObjectName("settingsPrimaryBtn")
+        self._btn_review_tos.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_review_tos.setFixedHeight(38)
+        self._btn_review_tos.clicked.connect(self.review_tos_requested.emit)
+        tcl.addWidget(self._btn_review_tos, 0, Qt.AlignmentFlag.AlignLeft)
+        lay.addWidget(self._tos_card)
         lay.addStretch(1)
         return w
+
+    def refresh_tos_status(self) -> None:
+        if not hasattr(self, "_tos_status_lbl"):
+            return
+        ver = "1.2"
+        accepted = bool(self.cfg.get("tos_accepted", False)) and (self.cfg.get("tos_version", "") == ver)
+        if accepted:
+            txt = _st("tos_accepted", f"Terms of Service v{ver}: Accepted").format(ver=ver)
+            col = self._theme.get("accent", "#10B981")
+        else:
+            txt = _st("tos_pending", "Terms of Service: Pending acceptance")
+            col = "#FBBF24"
+        self._tos_status_lbl.setText(txt)
+        self._tos_status_lbl.setStyleSheet(f"color: {col}; background: transparent;")
 
     # ---- Navigation & Theming ----
     def select_section(self, key: str, animate: bool = True) -> None:
@@ -1152,8 +1301,131 @@ class BuiltInSettingsView(QWidget):
         if key == "accounts":
             self._refresh_accounts_ui()
 
+    def apply_language(self) -> None:
+        self.btn_back.setText("  " + _bt(_st("ui_back", "Back")))
+        self._title_lbl.setText(_st("ui_settings_title", "Settings"))
+        self._unsaved_pill.setText(_st("ui_unsaved_changes", "Unsaved Changes"))
+        self.btn_save.setText(_bt(_st("ui_save_settings", "Save Settings")))
+
+        sec_keys = {
+            "general": ("ui_sec_general", "General"),
+            "language": ("ui_sec_language", "Language"),
+            "performance": ("ui_sec_performance", "Performance"),
+            "accounts": ("ui_sec_accounts", "Accounts"),
+            "discord": ("ui_sec_discord", "Discord & Privacy"),
+            "proxy": ("ui_sec_proxy", "Proxy"),
+            "updates": ("ui_sec_updates", "Updates & Safety"),
+        }
+        for k, (tkey, fb) in sec_keys.items():
+            if k in self._nav_btns:
+                self._nav_btns[k].setText(_bt(_st(tkey, fb)))
+        QTimer.singleShot(0, self.tab_bar_card._snap_to_active)
+
+        # General
+        self._gen_card._title_lbl.setText(_st("ui_gen_title", "General Preferences"))
+        self._gen_card._sub_lbl.setText(_st("ui_gen_sub", "Choose your theme, memory behavior, language, and Minecraft data directory."))
+        self._lbl_color_theme.setText(_st("ui_color_theme", "Color Theme"))
+        self._lbl_mem_release.setText(_st("ui_mem_release", "Memory Release on Game Launch"))
+        self._lbl_close_mode.setText(_st("ui_close_behavior", "Close Button (X) Behavior"))
+        self.chk_auto_console.setText(_st("ui_auto_console", "Auto-redirect to Console tab when game assets finish loading"))
+        self._lbl_language.setText(_st("ui_language", "Language"))
+        self._lbl_game_dir.setText(_st("ui_game_dir", "Minecraft Game Directory"))
+        self._btn_browse_dir.setText(_bt(_st("ui_browse", "Browse...")))
+
+        # Language
+        self._lang_card._title_lbl.setText(_st("ui_lang_title", "Interface Language"))
+        self._lang_card._sub_lbl.setText(_st("ui_lang_sub", "Choose your preferred language for LowCore Client. Click any language below and press Save Settings to apply."))
+        active_txt = _st("ui_active", "ACTIVE")
+        for btn in self._lang_cards.values():
+            btn._status_lbl.setText(active_txt)
+
+        # Performance
+        self._perf_card._title_lbl.setText(_st("ui_perf_title", "Performance & JVM Tuning"))
+        self._perf_card._sub_lbl.setText(_st("ui_perf_sub", "Configure allocated RAM presets, garbage collector, CPU threads, and launch resolution."))
+        self._lbl_alloc_ram.setText(_st("ui_alloc_ram", "Allocated Memory (RAM)"))
+        self.chk_multicore.setText(_st("ui_multicore", "Enable Multicore CPU Optimization"))
+        self._lbl_gc_mode.setText(_st("ui_gc_mode", "Garbage Collector (GC Mode)"))
+        self._lbl_cpu_threads.setText(_st("ui_cpu_threads", "CPU Threads (0 = Auto)"))
+        self._lbl_custom_res.setText(_st("ui_custom_res", "Custom Game Resolution"))
+        self.chk_res.setText(_st("ui_override_res", "Override Window Size"))
+        self._lowcore_mod_card._title_lbl.setText(_st("ui_disable_lowcore_title", "LowCore In-Game Client Mod (lowcore.jar)"))
+        self._lowcore_mod_card._sub_lbl.setText(_st("ui_disable_lowcore_sub", "Controls whether LowCore injects its bundled lowcore.jar mod on launch for FPS optimizations and the R-Shift Mod Menu."))
+        self.chk_disable_lowcore.setText(_st("ui_disable_lowcore_toggle", "Disable bundled lowcore.jar mod on launch"))
+        self._lowcore_warn_lbl.setText(_st("ui_disable_lowcore_warn", "Warning: Disabling lowcore.jar will decrease your FPS/render optimizations and remove the in-game R-Shift Mod Menu, R-Ctrl HUD Editor, Totem/Crystal HUDs, and LowCore modules."))
+
+        # Accounts
+        self._acc_card._title_lbl.setText(_st("ui_acc_title", "Player Accounts"))
+        self._acc_card._sub_lbl.setText(_st("ui_acc_sub", "Switch between Microsoft & Cracked Minecraft accounts with live 2D skin avatars."))
+        self._ms_card._title_lbl.setText(_st("ui_ms_signin_title", "Sign in with Microsoft"))
+        self._ms_card._sub_lbl.setText(_st("ui_ms_signin_sub", "Official Microsoft OAuth Device Code sign-in — code copies to clipboard automatically."))
+        self.btn_ms_login.setText(_bt(_st("ui_ms_signin_btn", "Sign in with Microsoft")))
+        self._btn_copy_code.setText(_bt(_st("ui_copy_code", "Copy Code")))
+        self._off_card._title_lbl.setText(_st("ui_cracked_title", "Add Cracked Profile"))
+        self._off_card._sub_lbl.setText(_st("ui_cracked_sub", "Play singleplayer or cracked / LAN servers without a Microsoft account."))
+        self.off_input.setPlaceholderText(_st("ui_cracked_ph", "Cracked username (3–16: letters, numbers, _)..."))
+        self._btn_add_cracked.setText(_bt(_st("ui_add_cracked_btn", "Add Cracked Account")))
+
+        # Discord & Privacy
+        self._rpc_card._title_lbl.setText(_st("ui_rpc_title", "Discord Rich Presence & Privacy"))
+        self._rpc_card._sub_lbl.setText(_st("ui_rpc_sub", "Display your live Minecraft activity on your Discord profile. Normal Discord Rich Presence is free for every LowCore user."))
+        self.chk_rpc.setText(_st("ui_rpc_enable", "Enable Discord Rich Presence"))
+        self.chk_rpc_skin.setText(_st("ui_rpc_skin", "Show Minecraft skin head icon"))
+        self.chk_rpc_username.setText(_st("ui_rpc_user", "Show Minecraft username"))
+        self.chk_rpc_version.setText(_st("ui_rpc_ver", "Show Minecraft version & mod loader"))
+        self.chk_rpc_inst.setText(_st("ui_rpc_inst", "Show active instance name"))
+        self.chk_rpc_timer.setText(_st("ui_rpc_timer", "Show elapsed play session timer"))
+        self._pv_hdr.setText(_st("ui_rpc_preview_hdr", "LIVE DISCORD ACTIVITY PREVIEW"))
+        self._sp_card._title_lbl.setText(_st("ui_rpc_pro_title", "Custom Discord Status & Spotify RPC (Premium)"))
+        self._sp_card._sub_lbl.setText(_st("ui_rpc_pro_sub", "Exclusive to LowCore Premium: set a custom Discord status line, display the spinning Spotify vinyl card on Home, and sync your Spotify track to Discord."))
+        self._pb_badge.setText(_st("ui_prem_only", "PREMIUM ONLY"))
+        self._pb_txt.setText(_st("ui_rpc_pro_banner", "Custom Discord Status & Spotify RPC are exclusive to LowCore Premium users. Normal Discord Rich Presence above is free for everyone."))
+        self.btn_unlock_rpc_pro.setText(_bt(_st("ui_unlock_premium", "Unlock Premium")))
+        self._lbl_rpc_custom.setText(_st("ui_rpc_custom_lbl", "Custom Discord Status Text (Premium)"))
+        self.rpc_custom_in.setPlaceholderText(_st("ui_prorpc_ph", "Custom Discord Status (e.g. Grinding BedWars on LowCore Client...)"))
+        self.chk_spotify_bar.setText(_st("ui_spotify_bar_toggle", "Show Spotify Spinning Vinyl Card on Home screen"))
+        self.chk_rpc_spotify.setText(_st("ui_spotify_rpc_toggle", "Show current Spotify track in Discord Rich Presence"))
+
+        # Proxy
+        self._proxy_card._title_lbl.setText(_st("ui_proxy_title", "Network Proxy"))
+        self._proxy_card._sub_lbl.setText(_st("ui_proxy_sub", "Optional HTTP or SOCKS5 proxy for Modrinth downloads, skin sync, and Minecraft auth."))
+        self.chk_proxy.setText(_st("ui_proxy_enable", "Enable Custom Network Proxy"))
+        self.proxy_host.setPlaceholderText(_st("ui_proxy_host_ph", "Proxy host (e.g. 127.0.0.1)"))
+
+        # Updates & Safety
+        upd_tpl = _st("ui_upd_title", "LowCore Updates (Current: v{ver})")
+        try:
+            self._upd_card._title_lbl.setText(upd_tpl.format(ver=APP_VERSION))
+        except Exception:
+            self._upd_card._title_lbl.setText(f"LowCore Updates (Current: v{APP_VERSION})")
+        self._upd_card._sub_lbl.setText(_st("ui_upd_sub", "LowCore automatically checks for new releases on every launch and in the background."))
+        self.btn_chk_upd.setText(_bt(_st("ui_chk_upd_btn", "Check for Updates")))
+        self.btn_apply_upd.setText(_bt(_st("ui_dl_upd_btn", "Download & Install Update")))
+        self._safe_card._title_lbl.setText(_st("ui_safe_title", "Multiplayer Ban-Risk Mod Scanner"))
+        self._safe_card._sub_lbl.setText(_st("ui_safe_sub", "Scan all LowCore instances for optimization mods (BadOptimizations, Debugify, Krypton, etc.) that strict anticheats may flag."))
+        self._btn_scan_risky.setText(_bt(_st("ui_scan_risky_btn", "Scan Instances for Risky Mods")))
+        self._tos_card._title_lbl.setText(_st("tos_card_header", "TERMS OF SERVICE & LOWCORE.JAR DISCLAIMER"))
+        tos_note_tpl = _st(
+            "tos_card_note",
+            "Bundled lowcore.jar mods require official LowCore Client verification on launch. Supported versions: {versions} (Fabric).",
+        )
+        try:
+            self._tos_card._sub_lbl.setText(tos_note_tpl.format(versions="1.21.1 – 26.3"))
+        except Exception:
+            self._tos_card._sub_lbl.setText(tos_note_tpl)
+        self._btn_review_tos.setText(_bt(_st("tos_disclaimer_btn", "Terms & Disclaimer")))
+        self.refresh_tos_status()
+        self._refresh_accounts_ui()
+
     def set_theme(self, theme: Dict[str, Any]) -> None:
-        self._theme = _merge_theme(theme)
+        merged = _merge_theme(theme)
+        sig = (
+            merged["accent"], merged["bg"], merged["card_bg"], merged["border"],
+            merged["text"], merged["text_sub"], merged["input_bg"], merged["pill_bg"],
+        )
+        if sig == self._applied_theme_sig:
+            return
+        self._applied_theme_sig = sig
+        self._theme = merged
         t = self._theme
         ac = t["accent"]
         ink = t["accent_text"]
@@ -1176,6 +1448,7 @@ class BuiltInSettingsView(QWidget):
         for k, btn in self._nav_btns.items():
             btn.set_state(k == self._current_section, t)
 
+        btn_outline = "rgba(15, 23, 42, 0.28)" if t.get("is_light") else "rgba(255, 255, 255, 0.34)"
         self.setStyleSheet(
             f"QWidget#settingsRoot {{ background: transparent; }}"
             f"QFrame#settingsTabBar {{ background: {_rgba(t['card_bg'], 0.84)}; border: 1px solid {t['border']}; border-radius: 14px; }}"
@@ -1189,13 +1462,15 @@ class BuiltInSettingsView(QWidget):
             f"QLineEdit:focus, QSpinBox:focus {{ border-color: {ac}; }}"
             f"QPushButton {{ background: {t['pill_bg']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 0 15px; font-weight: 700; }}"
             f"QPushButton:hover {{ background: {t['pill_hover']}; border-color: {_rgba(ac, 0.45)}; }}"
-            f"QPushButton#ghostBtn {{ background: transparent; color: {t['text_sub']}; border: none; padding: 0 8px; }}"
-            f"QPushButton#ghostBtn:hover {{ color: {t['text']}; }}"
-            f"QPushButton#settingsPrimaryBtn {{ background: {ac}; color: {ink}; border: none; font-weight: 800; padding: 0 18px; }}"
-            f"QPushButton#settingsPrimaryBtn:hover {{ background: {t['accent_hover']}; }}"
+            f"QPushButton#ghostBtn {{ background: transparent; color: {t['text_sub']}; border: 1px solid {_rgba(t['text_sub'], 0.22)}; padding: 0 10px; }}"
+            f"QPushButton#ghostBtn:hover {{ color: {t['text']}; border-color: {_rgba(ac, 0.50)}; }}"
+            f"QPushButton#settingsPrimaryBtn {{ background: {ac}; color: {ink}; border: 1.5px solid {btn_outline}; font-weight: 800; padding: 0 18px; }}"
+            f"QPushButton#settingsPrimaryBtn:hover {{ background: {t['accent_hover']}; border-color: {ink}; }}"
             f"QPushButton#dangerBtn {{ background: rgba(239,68,68,0.14); color: #FCA5A5; border: 1px solid rgba(239,68,68,0.42); font-weight: 700; padding: 0 12px; }}"
             f"QPushButton#dangerBtn:hover {{ background: rgba(239,68,68,0.26); color: #FFFFFF; }}"
         )
+        self._refresh_lowcore_warn_style(self.chk_disable_lowcore.isChecked() if hasattr(self, "chk_disable_lowcore") else False)
+        self.refresh_tos_status()
         self._refresh_language_cards()
         self._refresh_accounts_ui()
 
@@ -1224,6 +1499,7 @@ class BuiltInSettingsView(QWidget):
             self.chk_auto_console.setChecked(bool(self.cfg.get("auto_open_console_on_launch", True)))
 
             lang = str(self.cfg.get("language", "en"))
+            self._saved_lang = lang
             self._selected_lang = lang
             li = self.lang_cb.findData(lang)
             self.lang_cb.setCurrentIndex(li if li >= 0 else 0)
@@ -1247,6 +1523,11 @@ class BuiltInSettingsView(QWidget):
             self.chk_res.setChecked(bool(self.cfg.get("custom_resolution_enabled", False)))
             self.res_w.setValue(int(self.cfg.get("custom_res_width", 1280) or 1280))
             self.res_h.setValue(int(self.cfg.get("custom_res_height", 720) or 720))
+
+            dis_lc = bool(self.cfg.get("disable_lowcore_mod", False))
+            self.chk_disable_lowcore.setChecked(dis_lc)
+            self._refresh_lowcore_warn_style(dis_lc)
+            self.refresh_tos_status()
 
             priv = self.cfg.get("rpc_privacy") or {}
             rpc_on = bool(self.cfg.get("rpc_enabled", self.cfg.get("discord_rpc_enabled", True)))
@@ -1290,6 +1571,7 @@ class BuiltInSettingsView(QWidget):
         self.cfg.set("close_button_behavior", str(self.close_cb.currentData() or "tray"))
         self.cfg.set("auto_open_console_on_launch", self.chk_auto_console.isChecked())
         chosen_lang = str(self._selected_lang or self.lang_cb.currentData() or "en")
+        self._saved_lang = chosen_lang
         self.cfg.set("language", chosen_lang)
         if I18n is not None:
             try:
@@ -1307,6 +1589,7 @@ class BuiltInSettingsView(QWidget):
         self.cfg.set("custom_resolution_enabled", self.chk_res.isChecked())
         self.cfg.set("custom_res_width", int(self.res_w.value()))
         self.cfg.set("custom_res_height", int(self.res_h.value()))
+        self.cfg.set("disable_lowcore_mod", self.chk_disable_lowcore.isChecked())
 
         rpc_on = self.chk_rpc.isChecked()
         show_skin = self.chk_rpc_skin.isChecked()
@@ -1351,20 +1634,33 @@ class BuiltInSettingsView(QWidget):
         self.settings_saved.emit()
 
     # ---- Accounts Cards (With Live Minecraft 2D Skin Heads!) ----
-    def _refresh_accounts_ui(self) -> None:
-        while self.acc_cards_lay.count():
-            it = self.acc_cards_lay.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
-
+    def _refresh_accounts_ui(self, force: bool = False) -> None:
         t = self._theme
         ac = t["accent"]
         accounts = self._helpers["get_accounts"](self.cfg)
         active = self._helpers["get_active"](self.cfg)
         active_name = (active or {}).get("name", "")
+        lang = str(getattr(I18n, "_current_lang", "en")) if I18n is not None else "en"
+        acc_sig = (
+            tuple((str(k), str(v.get("name", "")), str(v.get("type", ""))) for k, v in accounts.items()),
+            active_name,
+            ac,
+            t["border"],
+            t["pill_bg"],
+            t["text"],
+            lang,
+        )
+        if not force and getattr(self, "_last_accounts_sig", None) == acc_sig:
+            return
+        self._last_accounts_sig = acc_sig
+
+        while self.acc_cards_lay.count():
+            it = self.acc_cards_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
 
         if not accounts:
-            empty = QLabel("No accounts added yet. Sign in with Microsoft or add an Offline profile below.")
+            empty = QLabel("No accounts added yet. Sign in with Microsoft or add a Cracked profile below.")
             empty.setFont(_sfont(9, 600))
             empty.setObjectName("cardSub")
             self.acc_cards_lay.addWidget(empty)
@@ -1372,7 +1668,7 @@ class BuiltInSettingsView(QWidget):
 
         for key, acc in accounts.items():
             name = str(acc.get("name", key))
-            atype = "Microsoft" if acc.get("type") in ("ms", "microsoft") else "Offline"
+            atype = "Microsoft" if acc.get("type") in ("ms", "microsoft") else "Cracked"
             is_act = (name == active_name)
 
             row = QFrame()
@@ -1422,21 +1718,21 @@ class BuiltInSettingsView(QWidget):
             name_row.addStretch(1)
             info.addLayout(name_row)
 
-            sub_lbl = QLabel("Authenticated Mojang / Xbox Live Profile" if atype == "Microsoft" else "Offline Local Minecraft Profile")
+            sub_lbl = QLabel("Authenticated Mojang / Xbox Live Profile" if atype == "Microsoft" else "Cracked Local Minecraft Profile")
             sub_lbl.setFont(_sfont(8, 500))
             sub_lbl.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
             info.addWidget(sub_lbl)
             rl.addLayout(info, 1)
 
             if not is_act:
-                btn_use = QPushButton("Use Account")
+                btn_use = QPushButton(_bt(_st("ui_use_account", "Use Account")))
                 btn_use.setObjectName("settingsPrimaryBtn")
                 btn_use.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn_use.setFixedHeight(32)
                 btn_use.clicked.connect(lambda _c=False, k=key: self._set_active_account(k))
                 rl.addWidget(btn_use)
 
-            btn_rm = QPushButton("Remove")
+            btn_rm = QPushButton(_bt(_st("ui_remove", "Remove")))
             btn_rm.setObjectName("dangerBtn")
             btn_rm.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_rm.setFixedHeight(32)
@@ -1448,13 +1744,13 @@ class BuiltInSettingsView(QWidget):
     def _set_active_account(self, key: str) -> None:
         self.cfg.set("active_account", key)
         self._helpers["save_cfg"](self.cfg)
-        self._refresh_accounts_ui()
+        self._refresh_accounts_ui(force=True)
         self.accounts_changed.emit()
         self.toast_requested.emit(f"Switched active account to {key}.")
 
     def _remove_account(self, key: str) -> None:
         self._helpers["remove_account"](self.cfg, key)
-        self._refresh_accounts_ui()
+        self._refresh_accounts_ui(force=True)
         self.accounts_changed.emit()
         self.toast_requested.emit(f"Removed account {key}.")
 
@@ -1463,84 +1759,159 @@ class BuiltInSettingsView(QWidget):
         if not re.fullmatch(r"[A-Za-z0-9_]{3,16}", name):
             self.toast_requested.emit("Username must be 3–16 characters (letters, numbers, or _ only).")
             return
-        import uuid
-        acc = {
-            "name": name,
-            "type": "offline",
-            "id": uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{name}").hex,
-        }
-        self._helpers["put_account"](self.cfg, acc, make_active=True)
+        try:
+            from core.auth_service import AuthService
+            acc = AuthService.create_offline_account(name)
+        except Exception:
+            import uuid
+            acc = {
+                "name": name,
+                "type": "offline",
+                "id": str(uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{name}")),
+                "access_token": "0",
+                "refresh_token": "",
+            }
+        self._helpers["put_account"](self.cfg, acc, set_active=True)
         self.off_input.clear()
-        self._refresh_accounts_ui()
+        self._refresh_accounts_ui(force=True)
         self.accounts_changed.emit()
-        self.toast_requested.emit(f"Added offline account {name}.")
+        self.toast_requested.emit(f"Added cracked account {name}.")
 
     def _start_ms_login(self) -> None:
         w_cls = self._workers.get("device_login")
         if not w_cls:
+            self.ms_status.setText("Microsoft sign-in worker is unavailable.")
             return
+        if self._login_worker is not None:
+            try:
+                if self._login_worker.isRunning():
+                    return
+            except RuntimeError:
+                self._login_worker = None
         self.btn_ms_login.setEnabled(False)
+        self.ms_code_row.hide()
         self.ms_status.setText("Contacting Microsoft OAuth...")
-        self._login_worker = w_cls(self)
-        self._login_worker.code_ready.connect(self._on_ms_code)
-        self._login_worker.status_update.connect(lambda m: self.ms_status.setText(m))
-        self._login_worker.finished_login.connect(self._on_ms_done)
-        self._login_worker.failed.connect(self._on_ms_fail)
-        self._login_worker.start()
+        w = w_cls(self)
+        self._login_worker = w
+        self._ms_login_terminal = False
+
+        def _cleanup(worker=w) -> None:
+            if not getattr(self, "_ms_login_terminal", True):
+                self.btn_ms_login.setEnabled(True)
+            if self._login_worker is worker:
+                self._login_worker = None
+            worker.deleteLater()
+
+        try:
+            w.code_ready.connect(self._on_ms_code)
+            sig_status = getattr(w, "status", None) or getattr(w, "status_update", None)
+            if sig_status is not None:
+                sig_status.connect(lambda m: self.ms_status.setText(str(m)))
+            sig_done = getattr(w, "succeeded", None) or getattr(w, "finished_login", None)
+            if sig_done is not None:
+                sig_done.connect(self._on_ms_done)
+            w.failed.connect(self._on_ms_fail)
+            w.finished.connect(_cleanup)
+            w.start()
+        except Exception as exc:
+            self._ms_login_terminal = True
+            self.btn_ms_login.setEnabled(True)
+            if self._login_worker is w:
+                self._login_worker = None
+            self.ms_status.setText(f"Sign-in failed to start: {exc}")
+            self.toast_requested.emit("Microsoft sign-in failed to start.")
 
     def _on_ms_code(self, code: str, url: str) -> None:
         self._last_ms_code = code
-        QApplication.clipboard().setText(code)
+        try:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(code)
+        except Exception:
+            pass
         self.ms_code_lbl.setText(f"Code:  {code}")
         self.ms_code_row.show()
         self.ms_status.setText(f"Copied code {code} to clipboard! Paste it at {url} in your browser.")
-        import webbrowser
-        webbrowser.open(url)
+        try:
+            import webbrowser
+            webbrowser.open(url)
+        except Exception:
+            pass
 
     def _on_ms_done(self, acc: dict) -> None:
+        self._ms_login_terminal = True
         self.btn_ms_login.setEnabled(True)
         self.ms_code_row.hide()
-        self._helpers["put_account"](self.cfg, acc, make_active=True)
+        self._helpers["put_account"](self.cfg, acc, set_active=True)
         self.ms_status.setText(f"Signed in as {acc.get('name', 'Player')}!")
-        self._refresh_accounts_ui()
+        self._refresh_accounts_ui(force=True)
         self.accounts_changed.emit()
         self.toast_requested.emit(f"Signed in as {acc.get('name', 'Player')}!")
 
     def _on_ms_fail(self, err: str) -> None:
+        self._ms_login_terminal = True
         self.btn_ms_login.setEnabled(True)
+        self.ms_code_row.hide()
         self.ms_status.setText(f"Sign-in failed: {err}")
         self.toast_requested.emit("Microsoft sign-in failed.")
 
     # ---- Updates ----
     def _check_updates(self) -> None:
-        w_cls = self._workers.get("update_check")
-        if not w_cls:
-            return
-        self.btn_chk_upd.setEnabled(False)
-        self.upd_status.setText("Checking GitHub releases...")
-        self._upd_worker = w_cls(self)
-        self._upd_worker.done.connect(self._on_upd_checked)
-        self._upd_worker.start()
+        self.set_update_checking()
+        self.check_updates_requested.emit()
 
-    def _on_upd_checked(self, info: dict) -> None:
+    def set_update_checking(self) -> None:
+        self.btn_chk_upd.setEnabled(False)
+        self.upd_progress_bar.hide()
+        self.upd_status.setText("Checking GitHub releases for the latest LowCore update...")
+
+    def set_update_result(self, info: Optional[dict], error: str = "") -> None:
         self.btn_chk_upd.setEnabled(True)
+        self.upd_progress_bar.hide()
+        if error:
+            self.upd_status.setText(f"Update check failed: {error}")
+            self.btn_apply_upd.hide()
+            return
+        info = info or {}
         self._pending_update = info
-        if info.get("update_available"):
-            ver = info.get("latest_version", "New")
+        is_avail = bool(info.get("available") or info.get("update_available"))
+        if is_avail:
+            ver = info.get("latest") or info.get("latest_version") or "New"
             self.upd_status.setText(f"Update available: LowCore v{ver} is ready to install!")
+            self.btn_apply_upd.setText("Download && Install Update")
+            self.btn_apply_upd.setEnabled(True)
             self.btn_apply_upd.show()
         else:
             self.upd_status.setText(f"You are on the latest release (LowCore v{APP_VERSION}).")
             self.btn_apply_upd.hide()
 
+    def set_update_progress(self, msg: str, pct: int = -1) -> None:
+        self.upd_status.setText(str(msg))
+        self.upd_progress_bar.show()
+        if pct < 0:
+            self.upd_progress_bar.setRange(0, 0)
+        else:
+            if self.upd_progress_bar.maximum() == 0:
+                self.upd_progress_bar.setRange(0, 100)
+            self.upd_progress_bar.setValue(max(0, min(100, pct)))
+
+    def set_update_staged(self, ver: str, btn_label: str = "Restart Now to Apply") -> None:
+        self.upd_progress_bar.setRange(0, 100)
+        self.upd_progress_bar.setValue(100)
+        self.upd_progress_bar.show()
+        self.upd_status.setText(f"LowCore v{ver} is ready! Click '{btn_label}' to finish updating.")
+        self.btn_apply_upd.setText(str(btn_label).replace("&", "&&"))
+        self.btn_apply_upd.setEnabled(True)
+        self.btn_apply_upd.show()
+
+    def set_update_error(self, err: str) -> None:
+        self.upd_progress_bar.hide()
+        self.upd_status.setText(f"Update failed: {err}")
+        self.btn_apply_upd.setText("Download && Install Update")
+        self.btn_apply_upd.setEnabled(True)
+        self.btn_apply_upd.show()
+
     def _apply_update(self) -> None:
-        w_cls = self._workers.get("update_apply")
-        info = getattr(self, "_pending_update", None)
-        if not w_cls or not info:
-            return
         self.btn_apply_upd.setEnabled(False)
-        self.upd_status.setText("Downloading update...")
-        self._apply_worker = w_cls(info, self)
-        self._apply_worker.progress.connect(lambda m: self.upd_status.setText(m))
-        self._apply_worker.done.connect(lambda ok, m: (self.btn_apply_upd.setEnabled(True), self.upd_status.setText(m), self.toast_requested.emit(m)))
-        self._apply_worker.start()
+        self.upd_status.setText("Preparing LowCore update...")
+        self.apply_update_requested.emit()

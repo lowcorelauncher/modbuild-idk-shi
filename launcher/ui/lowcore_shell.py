@@ -371,7 +371,9 @@ def _cfg_save(cfg: ConfigManager) -> None:
         cfg.save()
 
 
-def _cfg_put_account(cfg: ConfigManager, acc: dict, set_active: bool = True) -> None:
+def _cfg_put_account(cfg: ConfigManager, acc: dict, set_active: bool = True, **kwargs) -> None:
+    if "make_active" in kwargs and kwargs["make_active"] is not None:
+        set_active = bool(kwargs["make_active"])
     accounts = _cfg_get_accounts_dict(cfg)
     acc_copy = dict(acc)
     if acc_copy.get("type") == "microsoft":
@@ -380,6 +382,8 @@ def _cfg_put_account(cfg: ConfigManager, acc: dict, set_active: bool = True) -> 
     if not aid:
         return
     acc_copy["id"] = aid
+    if acc_copy.get("type") == "offline" and not acc_copy.get("access_token"):
+        acc_copy["access_token"] = "0"
     accounts[aid] = acc_copy
     cfg.data["accounts"] = accounts
     if set_active:
@@ -823,6 +827,18 @@ def make_vector_pixmap(kind: str, color: str = "#E2E8F0", size: int = 18) -> QPi
         p.drawRoundedRect(QRectF(3.6 * m, 10.2 * m, 2.6 * m, 4.6 * m), 0.8 * m, 0.8 * m)
         p.drawRoundedRect(QRectF(7.7 * m, 7.0 * m, 2.6 * m, 7.8 * m), 0.8 * m, 0.8 * m)
         p.drawRoundedRect(QRectF(11.8 * m, 3.8 * m, 2.6 * m, 11.0 * m), 0.8 * m, 0.8 * m)
+
+    elif kind == "replays":
+        # Film reel / replay camera icon with play triangle
+        p.drawRoundedRect(QRectF(2.5 * m, 3.6 * m, 13.0 * m, 10.8 * m), 2.0 * m, 2.0 * m)
+        p.drawLine(QPointF(5.5 * m, 3.6 * m), QPointF(5.5 * m, 14.4 * m))
+        p.drawLine(QPointF(12.5 * m, 3.6 * m), QPointF(12.5 * m, 14.4 * m))
+        tri = QPolygonF([
+            QPointF(7.6 * m, 6.8 * m),
+            QPointF(11.1 * m, 9.0 * m),
+            QPointF(7.6 * m, 11.2 * m),
+        ])
+        p.drawPolygon(tri)
 
     elif kind == "discord":
         # Authentic Discord Clyde silhouette with crisp eye cutouts
@@ -1829,7 +1845,9 @@ class ModProjectDetailWorker(QThread):
 class DeviceCodeLoginWorker(QThread):
     code_ready = pyqtSignal(str, str)
     status = pyqtSignal(str)
+    status_update = pyqtSignal(str)
     succeeded = pyqtSignal(dict)
+    finished_login = pyqtSignal(dict)
     failed = pyqtSignal(str)
 
     def __init__(self, parent: Optional[QWidget] = None):
@@ -1839,21 +1857,27 @@ class DeviceCodeLoginWorker(QThread):
     def cancel(self) -> None:
         self._cancel.set()
 
+    def _emit_status(self, msg: str) -> None:
+        text = str(msg)
+        self.status.emit(text)
+        self.status_update.emit(text)
+
     def run(self) -> None:
         try:
             from core.auth_service import AuthService
-            self.status.emit("Requesting Microsoft sign-in code...")
+            self._emit_status("Requesting Microsoft sign-in code...")
             flow = AuthService.start_device_code_flow()
             self.code_ready.emit(flow.get("user_code", ""), flow.get("verification_uri", "https://www.microsoft.com/link"))
             account = AuthService.poll_for_login(
                 flow["device_code"],
                 int(flow.get("interval", 5)),
                 int(flow.get("expires_in", 900)),
-                status_cb=lambda msg: self.status.emit(str(msg)),
+                status_cb=self._emit_status,
                 cancel_event=self._cancel,
             )
             if account:
                 self.succeeded.emit(account)
+                self.finished_login.emit(account)
         except Exception as exc:
             if not self._cancel.is_set():
                 self.failed.emit(str(exc))
@@ -1904,7 +1928,9 @@ class UpdateApplyWorker(QThread):
             res = upd.apply_in_place_update(
                 self.info,
                 self.app_dir,
-                progress_cb=lambda msg, cur, tot: self.progress.emit(str(msg), int((cur / max(1, tot)) * 100)),
+                progress_cb=lambda msg, cur, tot: self.progress.emit(
+                    str(msg), int((cur / tot) * 100) if tot and tot > 0 else -1
+                ),
             )
             self.done.emit(res or {})
         except Exception as exc:
@@ -4459,8 +4485,11 @@ class MiniBarChart(QWidget):
 # ---------------------------------------------------------------------------
 
 class LowCoreShellWindow(QMainWindow):
+    _profile_avatar_ready = pyqtSignal()
+
     def __init__(self, config_mgr: Optional[ConfigManager] = None):
         super().__init__()
+        self._profile_avatar_ready.connect(self._refresh_profile_chip)
         self.cfg = config_mgr or ConfigManager()
         _apply_proxy_env(self.cfg)
         self.base_dir = self.cfg.get("game_dir") or os.path.join(os.path.expanduser("~"), ".lowcoreclient")
@@ -4484,6 +4513,7 @@ class LowCoreShellWindow(QMainWindow):
         self.detail_page: Any = None
         self.console_page: Any = None
         self.wardrobe_page: Any = None
+        self.replay_page: Any = None
         self.premium_page: Any = None
         self.settings_page: Any = None
         self.onboarding: Any = None
@@ -4711,9 +4741,28 @@ class LowCoreShellWindow(QMainWindow):
             except Exception:
                 pass
 
+    def _release_single_instance_socket(self) -> None:
+        app = QApplication.instance()
+        if app is None:
+            return
+        srv = getattr(app, "_lowcore_instance_server", None)
+        key = getattr(app, "_lowcore_instance_key", "")
+        if srv is not None:
+            try:
+                srv.close()
+            except Exception:
+                pass
+        if key:
+            try:
+                from PyQt6.QtNetwork import QLocalServer
+                QLocalServer.removeServer(key)
+            except Exception:
+                pass
+
     def _quit_application(self) -> None:
         """Fully shuts down LowCore (invoked from Tray → Quit LowCore, Exit close mode, or Auto-Updater)."""
         self._force_quit = True
+        self._release_single_instance_socket()
         if self._pending_relaunch_script:
             script = self._pending_relaunch_script
             self._pending_relaunch_script = ""
@@ -4903,6 +4952,13 @@ class LowCoreShellWindow(QMainWindow):
             safe = re.sub(r"[^A-Za-z0-9._-]", "_", raw_id) or "default"
             cdir = os.path.join(os.path.expanduser("~"), ".lowcorelauncher", "wardrobe_cache", safe)
             skin_fp = os.path.join(cdir, "skin.png")
+            if not os.path.isfile(skin_fp) and account.get("type") not in ("ms", "microsoft"):
+                off_map = self.cfg.data.get("offline_skins") if isinstance(getattr(self.cfg, "data", None), dict) else None
+                entry = off_map.get(raw_id) if isinstance(off_map, dict) else None
+                cand_fp = str((entry or {}).get("path") or self.cfg.data.get("offline_skin_path") or "")
+                if cand_fp and os.path.isfile(cand_fp):
+                    skin_fp = cand_fp
+                    variant = str((entry or {}).get("variant") or variant).lower()
             if os.path.isfile(skin_fp):
                 img = QImage(skin_fp)
                 if not img.isNull():
@@ -4956,7 +5012,16 @@ class LowCoreShellWindow(QMainWindow):
                 pw = prewarm_wardrobe_cache(acc, self)
                 self._wardrobe_prewarm = pw
                 if pw is not None:
-                    def _on_pw_loaded(_d: Any) -> None:
+                    def _on_pw_loaded(d: Any) -> None:
+                        if isinstance(d, dict) and d.get("skin_bytes"):
+                            try:
+                                from core.avatar_service import AvatarService
+                                AvatarService.invalidate_avatar(acc)
+                            except Exception:
+                                pass
+                            self._refresh_profile_chip()
+                            if self.settings_page is not None:
+                                self.settings_page._refresh_accounts_ui(force=True)
                         if self.wardrobe_page is not None:
                             self.wardrobe_page._hydrate_from_disk_cache()
                         self._hydrate_home_character_from_cache()
@@ -5102,7 +5167,40 @@ class LowCoreShellWindow(QMainWindow):
             ],
         )
 
+    def _apply_staged_update(self) -> None:
+        upd = _get_updater()
+        installer_path = str(self._pending_installer_path or "")
+        relaunch_script = str(self._pending_relaunch_script or "")
+        if installer_path and os.path.isfile(installer_path) and upd:
+            try:
+                self._pending_installer_path = ""
+                self._pending_relaunch_script = ""
+                self._release_single_instance_socket()
+                upd.launch_installer(installer_path)
+            except Exception as exc:
+                self._pending_installer_path = installer_path
+                self.modal.show_message("Installer Launch Failed", str(exc), icon_kind="shield", tone="danger")
+                return
+            self._quit_application()
+            return
+        if upd:
+            try:
+                self._pending_relaunch_script = ""
+                self._release_single_instance_socket()
+                upd.spawn_relaunch(relaunch_script, no_relaunch=False)
+            except Exception as exc:
+                self._pending_relaunch_script = relaunch_script
+                self.modal.show_message("Relaunch Failed", str(exc), icon_kind="shield", tone="danger")
+                return
+        self._quit_application()
+
     def _start_update_now(self) -> None:
+        if self._pending_relaunch_script or (
+            self._pending_installer_path and os.path.isfile(self._pending_installer_path)
+        ):
+            self._apply_staged_update()
+            return
+
         info = self._pending_update_info
         upd = _get_updater()
         if not info or not upd:
@@ -5117,6 +5215,8 @@ class LowCoreShellWindow(QMainWindow):
             if rel_url:
                 import webbrowser
                 webbrowser.open(rel_url)
+            if self.settings_page is not None:
+                self.settings_page.set_update_result(info)
             self.modal.show_message(
                 f"Download LowCore v{ver}",
                 "Your install folder requires manual download. We opened the GitHub Releases page in your browser so you can install the latest version.",
@@ -5135,7 +5235,8 @@ class LowCoreShellWindow(QMainWindow):
         self.launch_status_lbl.setText(f"Downloading LowCore v{ver}...")
         self._show_toast(f"Downloading LowCore v{ver}...")
         if self.settings_page is not None:
-            self.settings_page.set_update_progress(f"Downloading LowCore v{ver}...")
+            self.settings_page.btn_apply_upd.setEnabled(False)
+            self.settings_page.set_update_progress(f"Downloading LowCore v{ver}...", 8)
 
         w = UpdateApplyWorker(info, app_dir, parent=self)
         self._update_apply_worker = w
@@ -5143,9 +5244,13 @@ class LowCoreShellWindow(QMainWindow):
         def _on_prog(m: str, pct: int) -> None:
             self.launch_status_lbl.setText(m)
             self.launch_bar.setStageText(m)
-            self.launch_bar.setValue(max(0, min(100, pct)))
+            if pct >= 0:
+                self.launch_bar.setValue(max(0, min(100, pct)))
+            else:
+                cur_val = self.launch_bar.value() if hasattr(self.launch_bar, "value") else 25
+                self.launch_bar.setValue(min(88, max(12, cur_val + 2)))
             if self.settings_page is not None:
-                self.settings_page.set_update_progress(m)
+                self.settings_page.set_update_progress(m, pct)
 
         w.progress.connect(_on_prog)
 
@@ -5161,31 +5266,10 @@ class LowCoreShellWindow(QMainWindow):
             self._pending_relaunch_script = relaunch_script
             self._pending_installer_path = installer_path
 
-            if self.settings_page is not None:
-                self.settings_page.set_update_progress(f"LowCore v{ver} is ready! Restart to finish updating.")
-
-            def _apply_and_restart() -> None:
-                u = _get_updater()
-                if res_mode == "installer_exec" and installer_path and u:
-                    try:
-                        self._pending_relaunch_script = ""
-                        u.launch_installer(installer_path)
-                    except Exception as exc:
-                        self.modal.show_message("Installer Launch Failed", str(exc), icon_kind="shield", tone="danger")
-                        return
-                    self._quit_application()
-                    return
-                if u:
-                    try:
-                        script = self._pending_relaunch_script
-                        self._pending_relaunch_script = ""
-                        u.spawn_relaunch(script, no_relaunch=False)
-                    except Exception as exc:
-                        self.modal.show_message("Relaunch Failed", str(exc), icon_kind="shield", tone="danger")
-                        return
-                self._quit_application()
-
             btn_label = "Run Installer & Restart" if res_mode == "installer_exec" else "Restart Now"
+            if self.settings_page is not None:
+                self.settings_page.set_update_staged(ver, btn_label)
+
             body_msg = (
                 f"LowCore v{ver} installer has been downloaded. Click '{btn_label}' to install and relaunch LowCore."
                 if res_mode == "installer_exec"
@@ -5198,15 +5282,14 @@ class LowCoreShellWindow(QMainWindow):
                 tone="accent",
                 buttons=[
                     ("Later", "secondary", lambda: None),
-                    (btn_label, "primary", _apply_and_restart),
+                    (btn_label, "primary", self._apply_staged_update),
                 ],
             )
 
         def _on_upd_err(err: str) -> None:
             self.launch_progress_wrap.hide()
             if self.settings_page is not None:
-                self.settings_page.set_update_progress(f"Update failed: {err}")
-                self.settings_page.btn_apply_upd.setEnabled(True)
+                self.settings_page.set_update_error(str(err))
             self.modal.show_message("Update Failed", str(err), icon_kind="shield", tone="danger")
 
         def _cleanup_u(worker=w) -> None:
@@ -5272,8 +5355,9 @@ class LowCoreShellWindow(QMainWindow):
         self._console_slot = self._make_lazy_slot()
         self._premium_slot = self._make_lazy_slot()
         self._settings_slot = self._make_lazy_slot()
+        self._replay_slot = self._make_lazy_slot()
 
-        # Indices: 0=Home, 1=Instances, 2=Mod Hub, 3=Wardrobe, 4=Stats, 5=Console, 6=Premium & Donations, 7=Settings
+        # Indices: 0=Home, 1=Instances, 2=Mod Hub, 3=Wardrobe, 4=Stats, 5=Console, 6=Premium & Donations, 7=Settings, 8=Replays
         self.stack.addWidget(self.home_page)
         self.stack.addWidget(self._instances_slot)
         self.stack.addWidget(self._modhub_slot)
@@ -5282,6 +5366,7 @@ class LowCoreShellWindow(QMainWindow):
         self.stack.addWidget(self._console_slot)
         self.stack.addWidget(self._premium_slot)
         self.stack.addWidget(self._settings_slot)
+        self.stack.addWidget(self._replay_slot)
         outer.addWidget(self.stack, 1)
 
         # Configure floating Launch-screen Spotify Spinning Vinyl Card visibility & RPC state (Premium-only!)
@@ -5369,11 +5454,28 @@ class LowCoreShellWindow(QMainWindow):
             page.toast_requested.connect(self._show_toast)
             page.account_refreshed.connect(lambda acc: _cfg_put_account(self.cfg, acc, set_active=True))
             page.character_visual_changed.connect(self._on_character_visual_changed)
+            if hasattr(page, "skin_changed"):
+                page.skin_changed.connect(self._on_wardrobe_skin_changed)
             page.set_theme(self._theme)
             self._wardrobe_slot.layout().addWidget(page)
             self.wardrobe_page = page
             page.apply_language()
         return self.wardrobe_page
+
+    def _ensure_replay_page(self) -> Any:
+        if self.replay_page is None:
+            from ui.replay_vault_view import ReplayVaultView
+            page = ReplayVaultView(
+                get_instances=lambda: self._instances,
+                get_active_instance=self._current_instance,
+                theme=self._theme,
+                icon_fn=make_vector_pixmap,
+            )
+            page.toast_requested.connect(self._show_toast)
+            self._replay_slot.layout().addWidget(page)
+            self.replay_page = page
+            page.apply_language()
+        return self.replay_page
 
     def _ensure_premium_page(self) -> Any:
         if self.premium_page is None:
@@ -5496,12 +5598,15 @@ class LowCoreShellWindow(QMainWindow):
             ("Mod Hub", "modhub"),
             ("Wardrobe", "wardrobe"),
             ("Stats", "stats"),
+            ("Replays", "replays"),
             ("Console", "terminal"),
             ("Premium & Donations", "crown"),
         )
+        self._nav_stack_indices = [0, 1, 2, 3, 4, 8, 5, 6]
         for idx, (label, icon_kind) in enumerate(nav_items):
+            stack_idx = self._nav_stack_indices[idx]
             tab = SmoothNavTab(label, self._accent, icon_kind=icon_kind)
-            tab.clicked.connect(lambda _chk=False, i=idx: self._switch_tab(i))
+            tab.clicked.connect(lambda _chk=False, i=stack_idx: self._switch_tab(i))
             self.nav_tabs.append(tab)
             nav_l.addWidget(tab)
 
@@ -5883,6 +5988,11 @@ class LowCoreShellWindow(QMainWindow):
             cape if isinstance(cape, QImage) else None,
             variant or "classic",
         )
+
+    def _on_wardrobe_skin_changed(self) -> None:
+        self._refresh_profile_chip()
+        if self.settings_page is not None:
+            self.settings_page._refresh_accounts_ui(force=True)
 
     # ------------------------------------------------------------------ B. Instances View
 
@@ -6723,6 +6833,8 @@ class LowCoreShellWindow(QMainWindow):
 
         if self.wardrobe_page is not None:
             self.wardrobe_page.set_theme(t)
+        if self.replay_page is not None:
+            self.replay_page.set_theme(t)
         if self.console_page is not None:
             self.console_page.set_theme(t)
         if self.premium_page is not None:
@@ -7087,11 +7199,15 @@ class LowCoreShellWindow(QMainWindow):
             self._ensure_premium_page()
         elif index == 7:
             self._ensure_settings_page()
+        elif index == 8:
+            self._ensure_replay_page()
 
-        if 0 <= index < len(self.nav_tabs):
+        nav_map = getattr(self, "_nav_stack_indices", list(range(len(self.nav_tabs))))
+        if index in nav_map:
             self._prev_tab_before_settings = index
         for i, tab in enumerate(self.nav_tabs):
-            tab.set_active(i == index)
+            tab_stack_idx = nav_map[i] if i < len(nav_map) else i
+            tab.set_active(tab_stack_idx == index)
 
         self.stack.setCurrentIndex(index, animate=animate)
         self.hero_canvas.set_ambient_active(index == 0 and self.isActiveWindow() and not self.isMinimized())
@@ -7134,6 +7250,8 @@ class LowCoreShellWindow(QMainWindow):
             self._ensure_premium_page().sync_from_config()
         elif index == 7:
             self._ensure_settings_page().sync_from_config()
+        elif index == 8:
+            self._ensure_replay_page().refresh(reload_instances=True)
 
     def _open_instance_detail(self, idx: int) -> None:
         self._selected_idx = max(0, min(idx, len(self._instances) - 1))
@@ -7169,6 +7287,8 @@ class LowCoreShellWindow(QMainWindow):
             self._render_mod_hits()
         elif cur == 4:
             self._refresh_detail_view()
+        elif cur == 8 and self.replay_page is not None:
+            self.replay_page.refresh(reload_instances=True)
         self._sync_discord_menu_rpc()
 
     def _refresh_profile_chip(self) -> None:
@@ -7198,7 +7318,12 @@ class LowCoreShellWindow(QMainWindow):
 
         try:
             from core.avatar_service import AvatarService
-            pm = AvatarService.get_avatar(acc, size=24, on_ready=_on_avatar, blocking=False)
+            pm = AvatarService.get_avatar(
+                acc,
+                size=24,
+                on_ready=self._profile_avatar_ready.emit,
+                blocking=False,
+            )
             if pm and not pm.isNull():
                 _on_avatar(pm)
         except Exception:
@@ -7261,9 +7386,12 @@ class LowCoreShellWindow(QMainWindow):
         elif cur == 4 and self.detail_page is not None:
             self.det_launch_btn.set_colors(c1, c2)
 
-        if 0 <= cur < len(self.nav_tabs):
-            t = self._theme
-            self.nav_tabs[cur].set_theme_accent(c1, t.get("text", "#F8FAFC"), t.get("text_sub", "#94A3B8"))
+        nav_map = getattr(self, "_nav_stack_indices", list(range(len(self.nav_tabs))))
+        if cur in nav_map:
+            nav_i = nav_map.index(cur)
+            if 0 <= nav_i < len(self.nav_tabs):
+                t = self._theme
+                self.nav_tabs[nav_i].set_theme_accent(c1, t.get("text", "#F8FAFC"), t.get("text_sub", "#94A3B8"))
 
     def _refresh_home(self, animate_hero: bool = True) -> None:
         inst = self._current_instance()
@@ -9013,7 +9141,8 @@ class LowCoreShellWindow(QMainWindow):
             elif sys.platform == "darwin":
                 subprocess.Popen(["open", path])
             else:
-                subprocess.Popen(["xdg-open", path])
+                from core.optimization import OptimizationEngine
+                subprocess.Popen(["xdg-open", path], env=OptimizationEngine.clean_subprocess_env())
         except Exception as exc:
             self._show_toast(f"Could not open folder: {exc}")
 
@@ -9046,10 +9175,12 @@ class LowCoreShellWindow(QMainWindow):
         self._switch_tab(7)
 
     def _on_accounts_updated(self) -> None:
-        self._refresh_profile_chip()
-        self._hydrate_home_character_from_cache()
         if self.wardrobe_page is not None:
             self.wardrobe_page.refresh_profile(force=True)
+        self._refresh_profile_chip()
+        self._hydrate_home_character_from_cache()
+        if self.settings_page is not None:
+            self.settings_page._refresh_accounts_ui(force=True)
         self._sync_discord_menu_rpc()
 
     def _preview_language(self, lang_code: str) -> None:
@@ -9221,6 +9352,7 @@ class LowCoreShellWindow(QMainWindow):
                 self._tr("ui_nav_modhub", "Mod Hub"),
                 self._tr("ui_nav_wardrobe", "Wardrobe"),
                 self._tr("ui_nav_stats", "Stats"),
+                self._tr("ui_nav_replays", "Replays"),
                 self._tr("ui_nav_console", "Console"),
                 self._tr("ui_nav_premium", "Premium & Donations"),
             ]
@@ -9274,6 +9406,8 @@ class LowCoreShellWindow(QMainWindow):
                 self.console_page.apply_language()
             if self.wardrobe_page is not None:
                 self.wardrobe_page.apply_language()
+            if self.replay_page is not None:
+                self.replay_page.apply_language()
             if self.premium_page is not None:
                 self.premium_page.apply_language()
             if self.settings_page is not None:
@@ -9307,6 +9441,11 @@ class LowCoreShellWindow(QMainWindow):
             self.settings_page.sync_from_config()
         if self.premium_page is not None and cur_tab != 6:
             self.premium_page.sync_from_config()
+        if self.wardrobe_page is not None:
+            if hasattr(self.wardrobe_page, "_reload_cape_presets"):
+                self.wardrobe_page._reload_cape_presets()
+            if hasattr(self.wardrobe_page, "_reload_pro_cosmetics_ui"):
+                self.wardrobe_page._reload_pro_cosmetics_ui()
         _trim_process_memory()
 
     def _show_notifications(self) -> None:

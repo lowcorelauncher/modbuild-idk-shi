@@ -56,7 +56,7 @@ public final class ModuleIcons {
         if (id == null) return "default";
         return switch (id) {
             case "fps_booster", "multi_core", "chunk_optimizer", "frame_pacer" -> "bolt";
-            case "render_optimizer", "crystal_supply", "world_tint" -> "spark";
+            case "render_optimizer", "crystal_supply", "world_tint", "pro_cosmetics" -> "spark";
             case "memory_optimizer", "memory" -> "ram";
             case "fps", "fps_graph", "speedometer" -> "gauge";
             case "coordinates", "biome_hud" -> "pin";
@@ -70,7 +70,7 @@ public final class ModuleIcons {
             case "time_changer", "clock", "session_timer", "day_counter", "combat_timer", "pearl_cooldown" -> "clock";
             case "zoom", "freelook", "static_fov", "clear_overlays" -> "eye";
             case "fullbright", "no_weather", "low_fire" -> "sun";
-            case "no_hurt_cam", "view_bobbing_mod", "screenshot_utility" -> "camera";
+            case "no_hurt_cam", "view_bobbing_mod", "screenshot_utility", "replay_recorder" -> "camera";
             case "nametag_prefix", "pack_display" -> "tag";
             case "armor_status", "armor_bar", "armor_warning", "low_shield" -> "shield";
             case "crosshair" -> "crosshair";

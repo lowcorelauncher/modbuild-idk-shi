@@ -57,11 +57,96 @@ export interface AccountProfile {
   avatar: string;
 }
 
+export interface StorePackEntry {
+  id: string;
+  eyebrow: string;
+  title: string;
+  delivery: string;
+  description: string;
+  accent: string;
+  icon: 'crown' | 'sparkles' | 'shield' | 'heart';
+  highlights: string[];
+  orderTemplate: string;
+}
+
+export const LOWCORE_STORE_PACKS: StorePackEntry[] = [
+  {
+    id: 'pro_lifetime',
+    eyebrow: 'FLAGSHIP PASS',
+    title: 'LowCore PRO Lifetime Pass',
+    delivery: '1-Use LCX Key',
+    description:
+      'Permanent full-client unlock for 1 PC covering In-Game Cosmetics Studio, 3D interactive villages, animated .GIF capes, PRO glass themes, Horizon, and Auto-Tune.',
+    accent: '#F59E0B',
+    icon: 'crown',
+    highlights: [
+      'In-Game Cosmetics Studio: Elytra Sync, Halo/Crown/Wings & Pop FX',
+      '6 Interactive 3D Villages + standing player on Home',
+      'All 6 PRO Glass Themes + live Chroma RGB accents',
+      '1-Click Quick-Play Auto-Join + Hardware Auto-Tune',
+    ],
+    orderTemplate:
+      '[LowCore Store] Request: LowCore PRO Lifetime Pass (1x LCX Access Key) — #paid-donations.',
+  },
+  {
+    id: 'cloak_drop',
+    eyebrow: 'COSMETICS STUDIO',
+    title: 'In-Game Cosmetics Studio + .GIF Capes',
+    delivery: 'Included w/ PRO',
+    description:
+      'Unlock Animated Elytra Cape Sync, 3D Halo/Crown/Wings/Shoulder Companion, Kill & Totem Pop FX, Custom Hit Tint, Chroma Enchant Glint, and custom .GIF capes (Zero-Lag Replay & static .PNG capes stay Free!).',
+    accent: '#EC4899',
+    icon: 'sparkles',
+    highlights: [
+      'Animated Elytra Cape Sync + live 3D Wardrobe accessory preview',
+      'Halo, Royal Crown, Dragon/Angel Wings & Shoulder Companion + RGB tint',
+      'Kill & Totem Pop FX, Custom Hurt Flash Tint & Chroma Enchant Glint',
+    ],
+    orderTemplate:
+      '[LowCore Store] Request: LowCore PRO Key for In-Game Cosmetics Studio & Animated .GIF Capes — #paid-donations.',
+  },
+  {
+    id: 'sovereign_badge',
+    eyebrow: 'MULTIPLAYER FLAIR',
+    title: 'Sovereign In-Game Badge & [★ TAG]',
+    delivery: 'Included w/ PRO',
+    description:
+      'Customize your nametag prefix, [TAG] badge text, Crown Star, and Golden Nameplate directly inside the launcher and sync straight in-game.',
+    accent: '#10B981',
+    icon: 'shield',
+    highlights: [
+      'Custom up-to-10-character [TAG] broadcast to LowCore peers',
+      'Auto Gold PRO, Crimson, or Chroma Halo badge styling',
+      'Visible on world nametags, Tab list, and client menus',
+    ],
+    orderTemplate:
+      '[LowCore Store] Request: LowCore PRO Key for Sovereign In-Game Badge & Custom [TAG] — #paid-donations.',
+  },
+  {
+    id: 'duo_bundle',
+    eyebrow: 'SQUAD BUNDLE',
+    title: 'PRO Duo Gift Bundle (2× Keys)',
+    delivery: '2× LCX Keys',
+    description:
+      'Order two single-use LCX keys together via Discord #paid-donations so both you and a teammate get full PRO access on Windows or Linux.',
+    accent: '#06B6D4',
+    icon: 'heart',
+    highlights: [
+      '2 independent LCX keys valid on Windows & Linux',
+      'Full Wardrobe skin & PRO In-Game Cosmetics Studio for both players',
+      'Ideal for Cracked or Microsoft co-op squads',
+    ],
+    orderTemplate:
+      '[LowCore Store] Request: PRO Duo Gift Bundle (2x LCX Access Keys for me + friend) — #paid-donations.',
+  },
+];
+
 export const LOWCORE_CHANGELOG: string[] = [
+  'Zero-Lag Replay Mod [FREE] & PRO In-Game Cosmetics Studio: Added lock-free binary .lcr replay capture + launcher Replay Vault free for every user, plus PRO-only Elytra Cape Sync, 3D Halo/Crown/Wings, Kill & Totem Pop FX, Hit Tint & Chroma Glint.',
   'Ultra-Low RAM & Lag-Free Engine: Cut idle memory under ~40 MB, lazy-mounted secondary tabs, eliminated 1-minute lag spikes, and sped up boot time.',
   'Smooth Resizing & Wardrobe: Throttled window resize and Wardrobe repaints so dragging or resizing the client stays smooth.',
   'Old PC & Linux Compatibility: Built Linux on Ubuntu 22.04 (GLIBC 2.35) with strict x86-64-v1 baseline + PyQt6 6.7.1 (runs on Intel Pentium B950, Core 2 Duo & older CPUs), Intel HD 2000 Qt GUI safeguards, and full Qt6 XCB installer + crash dialog.',
-  'Reliable Auto-Updater: Always checks for updates on launch & in the background, always prompts when a newer release is available, and automatically applies Windows/Linux updates with clean relaunch.',
+  'Reliable Auto-Updater: Locale-proof Windows PID swap & retry loops, GitHub rate-limit web release fallback, clean single-instance socket release before relaunch, and visible indeterminate download progress.',
   'Cracked Accounts: Offline profiles are now labeled as Cracked accounts across onboarding, account switcher, and settings.',
   'Mod Hub Upgrades: Added Read More project details with real icons & crisp globe link button, Installed-mod detection badges, and a Mod Hub instance selector dropdown.',
   'Home Scene & Premium Features: Added 1.21-style 3D Plains Village (Premium) & Instance Cover Art (Free), mouse-tracking idle character pose, free Discord Rich Presence, Premium Custom Discord Status & Spotify RPC with vinyl bar, full-surface RGB themes, and fixed Mojang cape preservation.',

@@ -91,6 +91,22 @@ public final class ConfigManager {
     private static String capePath = "";
     private static boolean capeEnabled = false;
     private static int capeFit = 0;
+    private static String skinPath = "";
+    private static boolean skinEnabled = false;
+    private static boolean skinSlim = false;
+    private static boolean skinElyFallback = false;
+    private static String cosmeticsSyncId = "";
+    private static boolean launcherCosmeticsSynced = false;
+
+    private static boolean proElytraSync = false;
+    private static int proCosmetic3d = 0; // 0=None, 1=Halo, 2=Royal Crown, 3=Dragon Wings, 4=Angel Wings, 5=Shoulder Companion
+    private static int proCosmeticColor = 0xFFFFD447;
+    private static int proPopEffect = 0; // 0=None, 1=Lightning Strike, 2=Firework Burst, 3=Ember Vortex, 4=Chroma Confetti
+    private static boolean proHitColorEnabled = false;
+    private static int proHitColor = 0x9EFF3B5C;
+    private static boolean proGlintEnabled = false;
+    private static int proGlintColor = 0xFFA855F7;
+    private static boolean proGlintChroma = false;
 
     private static boolean loading;
     private static boolean dirty;
@@ -161,6 +177,346 @@ public final class ConfigManager {
         save();
     }
 
+    public static String skinPath() {
+        return skinPath;
+    }
+
+    public static boolean isSkinEnabled() {
+        return skinEnabled;
+    }
+
+    public static boolean isSkinSlim() {
+        return skinSlim;
+    }
+
+    public static boolean isSkinElyFallback() {
+        return skinElyFallback;
+    }
+
+    public static void setSkinConfig(String path, boolean enabled, boolean slim, boolean elyFallback) {
+        skinPath = path == null ? "" : path;
+        skinEnabled = enabled;
+        skinSlim = slim;
+        skinElyFallback = elyFallback;
+        save();
+    }
+
+    public static void setSkinSlim(boolean slim) {
+        skinSlim = slim;
+        save();
+    }
+
+    public static void setSkinElyFallback(boolean elyFallback) {
+        skinElyFallback = elyFallback;
+        save();
+    }
+
+    public static boolean isProElytraSync() {
+        return proElytraSync && LauncherGuard.isPremium();
+    }
+
+    public static int proCosmetic3d() {
+        return LauncherGuard.isPremium() ? proCosmetic3d : 0;
+    }
+
+    public static int proCosmeticColor() {
+        return proCosmeticColor;
+    }
+
+    public static int proPopEffect() {
+        return LauncherGuard.isPremium() ? proPopEffect : 0;
+    }
+
+    public static boolean isProHitColorEnabled() {
+        return proHitColorEnabled && LauncherGuard.isPremium();
+    }
+
+    public static int proHitColor() {
+        return proHitColor;
+    }
+
+    public static boolean isProGlintEnabled() {
+        return proGlintEnabled && LauncherGuard.isPremium();
+    }
+
+    public static int proGlintColor() {
+        return proGlintColor;
+    }
+
+    public static boolean isProGlintChroma() {
+        return proGlintChroma && LauncherGuard.isPremium();
+    }
+
+    public static void setProCosmetics(boolean elytraSync, int cosmetic3d, int cosmeticColor,
+                                       int popEffect, boolean hitColorEnabled, int hitColor,
+                                       boolean glintEnabled, int glintColor, boolean glintChroma) {
+        if (!LauncherGuard.isPremium()) {
+            resetProCosmetics();
+            return;
+        }
+        proElytraSync = elytraSync;
+        proCosmetic3d = Math.max(0, Math.min(5, cosmetic3d));
+        proCosmeticColor = cosmeticColor;
+        proPopEffect = Math.max(0, Math.min(4, popEffect));
+        proHitColorEnabled = hitColorEnabled;
+        proHitColor = hitColor;
+        proGlintEnabled = glintEnabled;
+        proGlintColor = glintColor;
+        proGlintChroma = glintChroma;
+        save();
+    }
+
+    public static void applyProCosmeticsFromModule(Module m) {
+        if (m == null) return;
+        if (!LauncherGuard.isPremium() || !m.enabled) {
+            proElytraSync = false;
+            proCosmetic3d = 0;
+            proPopEffect = 0;
+            proHitColorEnabled = false;
+            proGlintEnabled = false;
+            proGlintChroma = false;
+            if (!loading) save();
+            return;
+        }
+        Setting sEly = m.setting("elytraSync");
+        Setting s3d = m.setting("cosmetic3d");
+        Setting sCol = m.setting("cosmeticColor");
+        Setting sPop = m.setting("popEffect");
+        Setting sHit = m.setting("hitColorEnabled");
+        Setting sHitCol = m.setting("hitColor");
+        Setting sGlint = m.setting("glintEnabled");
+        Setting sGlintCol = m.setting("glintColor");
+        Setting sChroma = m.setting("glintChroma");
+        proElytraSync = sEly != null && sEly.getBool();
+        proCosmetic3d = s3d != null ? Math.max(0, Math.min(5, s3d.getInt())) : 0;
+        if (sCol != null) proCosmeticColor = sCol.getInt();
+        proPopEffect = sPop != null ? Math.max(0, Math.min(4, sPop.getInt())) : 0;
+        proHitColorEnabled = sHit != null && sHit.getBool();
+        if (sHitCol != null) proHitColor = sHitCol.getInt();
+        proGlintEnabled = sGlint != null && sGlint.getBool();
+        if (sGlintCol != null) proGlintColor = sGlintCol.getInt();
+        proGlintChroma = sChroma != null && sChroma.getBool();
+        if (!loading) save();
+    }
+
+    private static void resetProCosmetics() {
+        proElytraSync = false;
+        proCosmetic3d = 0;
+        proPopEffect = 0;
+        proHitColorEnabled = false;
+        proGlintEnabled = false;
+        proGlintChroma = false;
+    }
+
+    public static void syncLauncherCosmeticsOnce() {
+        syncLauncherCosmetics(false);
+    }
+
+    public static void syncLauncherCosmetics(boolean force) {
+        if (!force && launcherCosmeticsSynced) return;
+        launcherCosmeticsSynced = true;
+        try {
+            Path rootConfigDir = FabricLoader.getInstance().getConfigDir();
+            Path cosmeticsFile = rootConfigDir.resolve("lowcore_cosmetics.json");
+            if (!Files.isRegularFile(cosmeticsFile)) {
+                return;
+            }
+            String raw = Files.readString(cosmeticsFile, StandardCharsets.UTF_8);
+            JsonObject root = JsonParser.parseString(raw).getAsJsonObject();
+
+            String syncId = root.has("sync_id") && root.get("sync_id").isJsonPrimitive()
+                    ? root.get("sync_id").getAsString().trim()
+                    : "";
+            if (syncId.isEmpty()) {
+                long capMtime = 0L;
+                long skinMtime = 0L;
+                Path capFallback = Files.isRegularFile(rootConfigDir.resolve("lowcore_cape.gif"))
+                        ? rootConfigDir.resolve("lowcore_cape.gif")
+                        : rootConfigDir.resolve("lowcore_cape.png");
+                Path skinFallback = rootConfigDir.resolve("lowcore_skin.png");
+                if (Files.isRegularFile(capFallback)) capMtime = Files.getLastModifiedTime(capFallback).toMillis();
+                if (Files.isRegularFile(skinFallback)) skinMtime = Files.getLastModifiedTime(skinFallback).toMillis();
+                String ntHash = root.has("nametag") && root.get("nametag").isJsonObject()
+                        ? root.get("nametag").toString()
+                        : "";
+                String proHash = root.has("pro_cosmetics") && root.get("pro_cosmetics").isJsonObject()
+                        ? root.get("pro_cosmetics").toString()
+                        : "";
+                syncId = "auto:"
+                        + (root.has("custom_cape_enabled") && root.get("custom_cape_enabled").getAsBoolean()) + ":" + capMtime + ":"
+                        + (root.has("custom_skin_enabled") && root.get("custom_skin_enabled").getAsBoolean()) + ":" + skinMtime + ":"
+                        + (root.has("custom_skin_variant") ? root.get("custom_skin_variant").getAsString() : "classic") + ":"
+                        + ntHash + ":" + proHash;
+            }
+            if (!force && syncId.equals(cosmeticsSyncId)) {
+                return;
+            }
+
+            if (root.has("custom_cape_enabled") && root.get("custom_cape_enabled").isJsonPrimitive()) {
+                boolean wantCape = root.get("custom_cape_enabled").getAsBoolean();
+                if (wantCape) {
+                    String capeRel = root.has("custom_cape_file") && root.get("custom_cape_file").isJsonPrimitive()
+                            ? root.get("custom_cape_file").getAsString()
+                            : "lowcore_cape.png";
+                    String safeCapeName = Path.of(capeRel).getFileName().toString();
+                    boolean isGif = safeCapeName.toLowerCase(java.util.Locale.ROOT).endsWith(".gif");
+                    Path srcCape = rootConfigDir.resolve(safeCapeName);
+                    if (isGif && !LauncherGuard.isPremium()) {
+                        capePath = "";
+                        capeEnabled = false;
+                    } else if (Files.isRegularFile(srcCape)) {
+                        Path capeDir = CONFIG_DIR.resolve("capes");
+                        Files.createDirectories(capeDir);
+                        String dstName = isGif ? "launcher_cape.gif" : "launcher_cape.png";
+                        String otherName = isGif ? "launcher_cape.png" : "launcher_cape.gif";
+                        Files.deleteIfExists(capeDir.resolve(otherName));
+                        Path dstCape = capeDir.resolve(dstName);
+                        Files.copy(srcCape, dstCape, StandardCopyOption.REPLACE_EXISTING);
+                        capePath = dstName;
+                        capeEnabled = true;
+                    } else {
+                        capePath = "";
+                        capeEnabled = false;
+                    }
+                } else {
+                    capePath = "";
+                    capeEnabled = false;
+                }
+            }
+
+            if (root.has("custom_skin_enabled") || root.has("account_type")) {
+                String acctType = root.has("account_type") && root.get("account_type").isJsonPrimitive()
+                        ? root.get("account_type").getAsString().trim()
+                        : "";
+                boolean wantSkin = root.has("custom_skin_enabled") && root.get("custom_skin_enabled").isJsonPrimitive()
+                        && root.get("custom_skin_enabled").getAsBoolean();
+                boolean wantSlim = root.has("custom_skin_variant") && root.get("custom_skin_variant").isJsonPrimitive()
+                        && "slim".equalsIgnoreCase(root.get("custom_skin_variant").getAsString().trim());
+                boolean wantEly = root.has("ely_fallback_enabled") && root.get("ely_fallback_enabled").isJsonPrimitive()
+                        ? root.get("ely_fallback_enabled").getAsBoolean()
+                        : false;
+
+                if (wantSkin) {
+                    String skinRel = root.has("custom_skin_file") && root.get("custom_skin_file").isJsonPrimitive()
+                            ? root.get("custom_skin_file").getAsString()
+                            : "lowcore_skin.png";
+                    String safeSkinName = Path.of(skinRel).getFileName().toString();
+                    Path srcSkin = rootConfigDir.resolve(safeSkinName);
+                    if (Files.isRegularFile(srcSkin)) {
+                        Path skinDir = CONFIG_DIR.resolve("skins");
+                        Files.createDirectories(skinDir);
+                        Path dstSkin = skinDir.resolve("launcher_skin.png");
+                        Files.copy(srcSkin, dstSkin, StandardCopyOption.REPLACE_EXISTING);
+                        skinPath = "launcher_skin.png";
+                        skinEnabled = true;
+                        skinSlim = wantSlim;
+                        skinElyFallback = wantEly;
+                    } else {
+                        skinPath = "";
+                        skinEnabled = false;
+                        skinSlim = wantSlim;
+                        skinElyFallback = wantEly;
+                    }
+                } else if ("microsoft".equalsIgnoreCase(acctType)) {
+                    skinPath = "";
+                    skinEnabled = false;
+                    skinSlim = wantSlim;
+                    skinElyFallback = false;
+                } else {
+                    skinPath = "";
+                    skinEnabled = false;
+                    skinSlim = wantSlim;
+                    skinElyFallback = wantEly;
+                }
+            }
+
+            if (LauncherGuard.isPremium() && root.has("nametag") && root.get("nametag").isJsonObject()) {
+                JsonObject nt = root.getAsJsonObject("nametag");
+                boolean customized = nt.has("customized") && nt.get("customized").isJsonPrimitive()
+                        && nt.get("customized").getAsBoolean();
+                if (customized) {
+                    Module ntMod = ModuleManager.get("nametag_prefix");
+                    if (ntMod != null) {
+                        ntMod.setEnabled(true);
+                        if (nt.has("iconStyle") && nt.get("iconStyle").isJsonPrimitive()) {
+                            Setting s = ntMod.setting("iconStyle");
+                            if (s != null) s.setValue(nt.get("iconStyle").getAsString());
+                        }
+                        if (nt.has("tag") && nt.get("tag").isJsonPrimitive()) {
+                            String rawTag = nt.get("tag").getAsString().trim();
+                            if (rawTag.length() > 10) rawTag = rawTag.substring(0, 10);
+                            if (!rawTag.isEmpty()) {
+                                Setting s = ntMod.setting("tag");
+                                if (s != null) s.setValue(rawTag);
+                            }
+                        }
+                        if (nt.has("showTextTag") && nt.get("showTextTag").isJsonPrimitive()) {
+                            Setting s = ntMod.setting("showTextTag");
+                            if (s != null) s.setValue(nt.get("showTextTag").getAsBoolean());
+                        }
+                        if (nt.has("crown") && nt.get("crown").isJsonPrimitive()) {
+                            Setting s = ntMod.setting("crown");
+                            if (s != null) s.setValue(nt.get("crown").getAsBoolean());
+                        }
+                        if (nt.has("goldName") && nt.get("goldName").isJsonPrimitive()) {
+                            Setting s = ntMod.setting("goldName");
+                            if (s != null) s.setValue(nt.get("goldName").getAsBoolean());
+                        }
+                        if (nt.has("chroma") && nt.get("chroma").isJsonPrimitive()) {
+                            Setting s = ntMod.setting("chroma");
+                            if (s != null) s.setValue(nt.get("chroma").getAsBoolean());
+                        }
+                    }
+                }
+            }
+
+            if (LauncherGuard.isPremium() && root.has("pro_cosmetics") && root.get("pro_cosmetics").isJsonObject()) {
+                JsonObject pc = root.getAsJsonObject("pro_cosmetics");
+                proElytraSync = pc.has("elytra_sync") && pc.get("elytra_sync").getAsBoolean();
+                proCosmetic3d = pc.has("cosmetic_3d") ? Math.max(0, Math.min(5, pc.get("cosmetic_3d").getAsInt())) : 0;
+                if (pc.has("cosmetic_color")) proCosmeticColor = pc.get("cosmetic_color").getAsInt();
+                proPopEffect = pc.has("pop_effect") ? Math.max(0, Math.min(4, pc.get("pop_effect").getAsInt())) : 0;
+                proHitColorEnabled = pc.has("hit_color_enabled") && pc.get("hit_color_enabled").getAsBoolean();
+                if (pc.has("hit_color")) proHitColor = pc.get("hit_color").getAsInt();
+                proGlintEnabled = pc.has("glint_enabled") && pc.get("glint_enabled").getAsBoolean();
+                if (pc.has("glint_color")) proGlintColor = pc.get("glint_color").getAsInt();
+                proGlintChroma = pc.has("glint_chroma") && pc.get("glint_chroma").getAsBoolean();
+
+                Module pcMod = ModuleManager.get("pro_cosmetics");
+                if (pcMod != null) {
+                    boolean anyActive = proElytraSync || proCosmetic3d > 0 || proPopEffect > 0 || proHitColorEnabled || proGlintEnabled;
+                    Setting sEly = pcMod.setting("elytraSync");
+                    if (sEly != null) sEly.setValue(proElytraSync);
+                    Setting s3d = pcMod.setting("cosmetic3d");
+                    if (s3d != null) s3d.setValue(proCosmetic3d);
+                    Setting sCol = pcMod.setting("cosmeticColor");
+                    if (sCol != null) sCol.setValue(proCosmeticColor);
+                    Setting sPop = pcMod.setting("popEffect");
+                    if (sPop != null) sPop.setValue(proPopEffect);
+                    Setting sHit = pcMod.setting("hitColorEnabled");
+                    if (sHit != null) sHit.setValue(proHitColorEnabled);
+                    Setting sHitCol = pcMod.setting("hitColor");
+                    if (sHitCol != null) sHitCol.setValue(proHitColor);
+                    Setting sGlint = pcMod.setting("glintEnabled");
+                    if (sGlint != null) sGlint.setValue(proGlintEnabled);
+                    Setting sGlintCol = pcMod.setting("glintColor");
+                    if (sGlintCol != null) sGlintCol.setValue(proGlintColor);
+                    Setting sChroma = pcMod.setting("glintChroma");
+                    if (sChroma != null) sChroma.setValue(proGlintChroma);
+                    if (anyActive) pcMod.setEnabled(true);
+                }
+            } else if (!LauncherGuard.isPremium()) {
+                resetProCosmetics();
+                Module pcMod = ModuleManager.get("pro_cosmetics");
+                if (pcMod != null) pcMod.setEnabled(false);
+            }
+
+            cosmeticsSyncId = syncId;
+            save();
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void load() {
         if (!Files.exists(CONFIG_FILE)) return;
         loading = true;
@@ -186,6 +542,32 @@ public final class ConfigManager {
                 if (c.has("path")) capePath = c.get("path").getAsString();
                 if (c.has("enabled")) capeEnabled = c.get("enabled").getAsBoolean();
                 if (c.has("fit")) capeFit = Math.max(0, Math.min(2, c.get("fit").getAsInt()));
+            }
+            if (root.has("skin") && root.get("skin").isJsonObject()) {
+                JsonObject sk = root.getAsJsonObject("skin");
+                if (sk.has("path")) skinPath = sk.get("path").getAsString();
+                if (sk.has("enabled")) skinEnabled = sk.get("enabled").getAsBoolean();
+                if (sk.has("slim")) skinSlim = sk.get("slim").getAsBoolean();
+                if (sk.has("elyFallback")) skinElyFallback = sk.get("elyFallback").getAsBoolean();
+            }
+            if (root.has("proCosmetics") && root.get("proCosmetics").isJsonObject()) {
+                if (LauncherGuard.isPremium()) {
+                    JsonObject pc = root.getAsJsonObject("proCosmetics");
+                    if (pc.has("elytraSync")) proElytraSync = pc.get("elytraSync").getAsBoolean();
+                    if (pc.has("cosmetic3d")) proCosmetic3d = Math.max(0, Math.min(5, pc.get("cosmetic3d").getAsInt()));
+                    if (pc.has("cosmeticColor")) proCosmeticColor = pc.get("cosmeticColor").getAsInt();
+                    if (pc.has("popEffect")) proPopEffect = Math.max(0, Math.min(4, pc.get("popEffect").getAsInt()));
+                    if (pc.has("hitColorEnabled")) proHitColorEnabled = pc.get("hitColorEnabled").getAsBoolean();
+                    if (pc.has("hitColor")) proHitColor = pc.get("hitColor").getAsInt();
+                    if (pc.has("glintEnabled")) proGlintEnabled = pc.get("glintEnabled").getAsBoolean();
+                    if (pc.has("glintColor")) proGlintColor = pc.get("glintColor").getAsInt();
+                    if (pc.has("glintChroma")) proGlintChroma = pc.get("glintChroma").getAsBoolean();
+                } else {
+                    resetProCosmetics();
+                }
+            }
+            if (root.has("cosmeticsSyncId") && root.get("cosmeticsSyncId").isJsonPrimitive()) {
+                cosmeticsSyncId = root.get("cosmeticsSyncId").getAsString();
             }
             if (root.has("modules") && root.get("modules").isJsonObject()) {
                 JsonObject mods = root.getAsJsonObject("modules");
@@ -311,6 +693,26 @@ public final class ConfigManager {
             cape.addProperty("enabled", capeEnabled);
             cape.addProperty("fit", capeFit);
             root.add("cape", cape);
+
+            JsonObject skin = new JsonObject();
+            skin.addProperty("path", skinPath);
+            skin.addProperty("enabled", skinEnabled);
+            skin.addProperty("slim", skinSlim);
+            skin.addProperty("elyFallback", skinElyFallback);
+            root.add("skin", skin);
+
+            JsonObject pc = new JsonObject();
+            pc.addProperty("elytraSync", LauncherGuard.isPremium() && proElytraSync);
+            pc.addProperty("cosmetic3d", LauncherGuard.isPremium() ? proCosmetic3d : 0);
+            pc.addProperty("cosmeticColor", proCosmeticColor);
+            pc.addProperty("popEffect", LauncherGuard.isPremium() ? proPopEffect : 0);
+            pc.addProperty("hitColorEnabled", LauncherGuard.isPremium() && proHitColorEnabled);
+            pc.addProperty("hitColor", proHitColor);
+            pc.addProperty("glintEnabled", LauncherGuard.isPremium() && proGlintEnabled);
+            pc.addProperty("glintColor", proGlintColor);
+            pc.addProperty("glintChroma", LauncherGuard.isPremium() && proGlintChroma);
+            root.add("proCosmetics", pc);
+            root.addProperty("cosmeticsSyncId", cosmeticsSyncId);
 
             JsonObject mods = new JsonObject();
             for (Module m : ModuleManager.modules()) {

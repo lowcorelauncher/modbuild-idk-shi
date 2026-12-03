@@ -843,12 +843,18 @@ class FirstRunOnboardingOverlay(QWidget):
             self.offline_err_lbl.show()
             return
         self.offline_err_lbl.hide()
-        acc = {
-            "name": raw,
-            "type": "offline",
-            "id": f"offline-{raw.lower()}",
-            "access_token": "0",
-        }
+        try:
+            from core.auth_service import AuthService
+            acc = AuthService.create_offline_account(raw)
+        except Exception:
+            import uuid
+            acc = {
+                "name": raw,
+                "type": "offline",
+                "id": str(uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{raw}")),
+                "access_token": "0",
+                "refresh_token": "",
+            }
         self.account_created.emit(acc)
         self._mark_account_ready(raw, "Cracked")
 

@@ -22,5 +22,8 @@
     public static ** valueOf(java.lang.String);
 }
 
+# Keep Zero-Lag Replay engine structs intact
+-keep class dev.lowcore.replay.** { *; }
+
 -dontnote **
 -dontwarn **

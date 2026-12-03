@@ -27,7 +27,7 @@ public final class CapeManager {
                 "capes",
                 "Cape",
                 "No image",
-                "Select a valid PNG, JPG, or GIF image",
+                "Select a valid PNG/JPG image (GIF = PRO)",
                 "cape",
                 (w, h) -> w > 0 && h > 0
         );
@@ -40,6 +40,7 @@ public final class CapeManager {
     }
 
     public static void init() {
+        ConfigManager.syncLauncherCosmeticsOnce();
         loadConfigured();
     }
 
@@ -108,7 +109,13 @@ public final class CapeManager {
     }
 
     public static void loadConfigured() {
-        TEXTURE.loadConfigured(ConfigManager.capePath());
+        String p = ConfigManager.capePath();
+        if (p != null && p.toLowerCase(Locale.ROOT).endsWith(".gif") && !LauncherGuard.isPremium()) {
+            TEXTURE.clear();
+            TEXTURE.setStatus("Animated GIF capes require LowCore PRO");
+            return;
+        }
+        TEXTURE.loadConfigured(p);
     }
 
     public static void browseAndImport() {
@@ -116,9 +123,24 @@ public final class CapeManager {
         if (chosen != null) importFile(chosen);
     }
 
+    private static boolean isGifFile(File file) {
+        if (file == null) return false;
+        if (file.getName().toLowerCase(Locale.ROOT).endsWith(".gif")) return true;
+        try (InputStream in = Files.newInputStream(file.toPath())) {
+            byte[] hdr = in.readNBytes(6);
+            return hdr.length >= 6 && hdr[0] == 'G' && hdr[1] == 'I' && hdr[2] == 'F';
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static void importFile(File file) {
         if (file == null || !file.isFile()) return;
         try {
+            if (isGifFile(file) && !LauncherGuard.isPremium()) {
+                TEXTURE.setStatus("Animated GIF capes require LowCore PRO");
+                return;
+            }
             File copied = TEXTURE.copyIntoFolder(file, file.getName());
             ConfigManager.setCapeConfig(copied.getName(), true, ConfigManager.capeFit());
             TEXTURE.load(copied);

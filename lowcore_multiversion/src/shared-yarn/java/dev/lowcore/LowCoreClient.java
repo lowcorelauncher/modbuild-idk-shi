@@ -8,9 +8,11 @@ import dev.lowcore.core.LowCorePresence;
 import dev.lowcore.core.Module;
 import dev.lowcore.core.ModuleManager;
 import dev.lowcore.cosmetic.CapeManager;
+import dev.lowcore.cosmetic.SkinManager;
 import dev.lowcore.gui.ClickGuiScreen;
 import dev.lowcore.gui.GuiUtil;
 import dev.lowcore.gui.RoundedCornerLut;
+import dev.lowcore.replay.ReplayEngine;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -41,9 +43,12 @@ public final class LowCoreClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         LauncherGuard.verifyOrThrow();
-        CapeManager.setBackend(new VersionTextureBackend());
+        VersionTextureBackend texBackend = new VersionTextureBackend();
+        CapeManager.setBackend(texBackend);
+        SkinManager.setBackend(texBackend);
         ModuleManager.init();
         CapeManager.init();
+        SkinManager.init();
         LowCorePresence.start();
 
         menuKey = KeybindHook.menu();
@@ -82,6 +87,7 @@ public final class LowCoreClient implements ClientModInitializer {
         ClientReceiveMessageEvents.ALLOW_GAME.register((message, overlay) -> allowChat(message));
 
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            ReplayEngine.stopRecording();
             LowCorePresence.shutdown();
             ConfigManager.flushImmediate();
         });

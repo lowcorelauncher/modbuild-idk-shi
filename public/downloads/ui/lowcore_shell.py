@@ -127,6 +127,37 @@ from core.version import APP_VERSION, UPDATE_MANIFEST_URL
 
 THEMES = {k: v for k, v in ThemeManager.THEMES.items() if k != "LowCore Obsidian"}
 
+TOS_VERSION = "1.2"
+LOWCORE_JAR_DISCLAIMER_TEXT = (
+    "IMPORTANT DISCLAIMER FOR LOWCORE.JAR USERS\n"
+    "• Exclusive Launcher Binding (LauncherGuard): Bundled lowcore.jar (lowcore-mc*.jar) builds contain "
+    "runtime verification and will ONLY run when launched from official LowCore Client. Dropping lowcore.jar "
+    "into Prism, Modrinth App, CurseForge, or the Official Minecraft Launcher will intentionally close Minecraft.\n"
+    "• Available Minecraft Versions: 1.21.1, 1.21.4, 1.21.5, 1.21.8, 1.21.11, 26.1.2, 26.2, and 26.3 (Fabric).\n"
+    "• Fair-Play & Server Rules: LowCore provides client-side FPS optimization, HUD elements, and cosmetic capes. "
+    "You are responsible for following the rules of every multiplayer server you join.\n"
+    "• World Safety: Modded clients are provided 'as-is' without warranty. Always back up important worlds."
+)
+LOWCORE_TOS_TEXT = (
+    "LOWCORE CLIENT — TERMS OF SERVICE (Version 1.2)\n\n"
+    "By installing, opening, or using LowCore Client and its bundled lowcore.jar mod builds, you agree to the following terms:\n\n"
+    "1. Authorized Use & Integrity\n"
+    "   LowCore Mod (.jar) packages are built specifically to run inside LowCore Client. You agree not to strip, forge, "
+    "or bypass LauncherGuard verification tokens or redistribute modified/tampered LowCore binaries.\n\n"
+    "2. Multiplayer Compliance\n"
+    "   You are solely responsible for how you configure modules in multiplayer environments. LowCore is not liable for "
+    "server kicks, bans, or third-party moderation actions resulting from your mod configuration.\n\n"
+    "3. Accounts, Privacy & Local Data\n"
+    "   Microsoft sign-in uses Microsoft's official OAuth device flow. Account tokens, instances, settings, and capes "
+    "remain stored locally on your machine; LowCore Client never sells credentials or personal data.\n\n"
+    "4. Third-Party Software & Mods\n"
+    "   Content downloaded via Modrinth (such as Fabric API, Sodium, shaders, or resource packs) and optional external "
+    "tools (such as Horizon) are subject to their respective authors' terms and licenses.\n\n"
+    "5. Disclaimer of Warranty\n"
+    "   LowCore Client and lowcore.jar are provided 'AS IS' without warranties of any kind. Maintain regular backups of "
+    "your worlds and saves before updating Minecraft versions or installing new mods."
+)
+
 try:
     from core.license import LicenseManager
 except Exception:
@@ -190,8 +221,8 @@ V133_CHANGELOG = (
     "• Reliable Auto-Updater: Always checks for updates on launch & in the background, always prompts when a newer release is available, and automatically applies Windows/Linux updates with clean relaunch.\n"
     "• Cracked Accounts: Offline profiles are now clearly labeled as Cracked accounts across onboarding, account switcher, and settings.\n"
     "• Mod Hub Upgrades: Added Read More project details with real icons & crisp globe link button, Installed-mod detection badges, and a Mod Hub instance selector dropdown.\n"
-    "• Home Scene & Premium Features: Added 1.21-style 3D Plains Village (Premium) & clean Instance Cover Art (Free), mouse-tracking idle Minecraft character pose, vinyl-disc Spotify Now Playing bar (Premium), Discord RPC (Premium), full-surface RGB themes, and fixed Mojang cape preservation when removing custom capes.\n"
-    "• Launcher Polish & Safety: Added Settings Language selector, pre-launch idle confirmation + auto-Console redirect toggle, working X-button minimize-to-tray background mode, Safe Multiplayer Mode, and 1-Click Risky Mod Scanner."
+    "• Home Scene & Premium Features: Added 1.21-style 3D Plains Village (Premium) & clean Instance Cover Art (Free), mouse-tracking idle Minecraft character pose, free Discord Rich Presence, Premium Custom Discord Status & Spotify RPC with vinyl bar, full-surface RGB themes, and fixed Mojang cape preservation.\n"
+    "• Instances & Launcher Polish: Added 1-click custom instance images right in the Instances menu & editor, saved active instance selection across restarts, Settings Language selector, pre-launch idle confirmation + auto-Console redirect toggle, working X-button minimize-to-tray background mode, Safe Multiplayer Mode, and 1-Click Risky Mod Scanner."
 )
 
 
@@ -340,7 +371,9 @@ def _cfg_save(cfg: ConfigManager) -> None:
         cfg.save()
 
 
-def _cfg_put_account(cfg: ConfigManager, acc: dict, set_active: bool = True) -> None:
+def _cfg_put_account(cfg: ConfigManager, acc: dict, set_active: bool = True, **kwargs) -> None:
+    if "make_active" in kwargs and kwargs["make_active"] is not None:
+        set_active = bool(kwargs["make_active"])
     accounts = _cfg_get_accounts_dict(cfg)
     acc_copy = dict(acc)
     if acc_copy.get("type") == "microsoft":
@@ -349,6 +382,8 @@ def _cfg_put_account(cfg: ConfigManager, acc: dict, set_active: bool = True) -> 
     if not aid:
         return
     acc_copy["id"] = aid
+    if acc_copy.get("type") == "offline" and not acc_copy.get("access_token"):
+        acc_copy["access_token"] = "0"
     accounts[aid] = acc_copy
     cfg.data["accounts"] = accounts
     if set_active:
@@ -792,6 +827,18 @@ def make_vector_pixmap(kind: str, color: str = "#E2E8F0", size: int = 18) -> QPi
         p.drawRoundedRect(QRectF(3.6 * m, 10.2 * m, 2.6 * m, 4.6 * m), 0.8 * m, 0.8 * m)
         p.drawRoundedRect(QRectF(7.7 * m, 7.0 * m, 2.6 * m, 7.8 * m), 0.8 * m, 0.8 * m)
         p.drawRoundedRect(QRectF(11.8 * m, 3.8 * m, 2.6 * m, 11.0 * m), 0.8 * m, 0.8 * m)
+
+    elif kind == "replays":
+        # Film reel / replay camera icon with play triangle
+        p.drawRoundedRect(QRectF(2.5 * m, 3.6 * m, 13.0 * m, 10.8 * m), 2.0 * m, 2.0 * m)
+        p.drawLine(QPointF(5.5 * m, 3.6 * m), QPointF(5.5 * m, 14.4 * m))
+        p.drawLine(QPointF(12.5 * m, 3.6 * m), QPointF(12.5 * m, 14.4 * m))
+        tri = QPolygonF([
+            QPointF(7.6 * m, 6.8 * m),
+            QPointF(11.1 * m, 9.0 * m),
+            QPointF(7.6 * m, 11.2 * m),
+        ])
+        p.drawPolygon(tri)
 
     elif kind == "discord":
         # Authentic Discord Clyde silhouette with crisp eye cutouts
@@ -1392,6 +1439,7 @@ class LaunchWorker(QThread):
                 cpu_cores=cpu_cores,
                 is_premium=self.is_premium,
                 quickplay_server=qp_server,
+                disable_lowcore_mod=bool(self.config.get("disable_lowcore_mod", False)),
             )
             self._proc = proc
             self.progress.emit("Game Running", 100)
@@ -1435,12 +1483,14 @@ class FullOptimizeWorker(QThread):
         base_dir: str,
         instance: dict,
         include_risky: bool = False,
+        disable_lowcore_mod: bool = False,
         parent: Optional[QWidget] = None,
     ):
         super().__init__(parent)
         self.base_dir = base_dir
         self.instance = dict(instance)
         self.include_risky = include_risky
+        self.disable_lowcore_mod = bool(disable_lowcore_mod)
 
     def run(self) -> None:
         try:
@@ -1457,6 +1507,7 @@ class FullOptimizeWorker(QThread):
                 progress_cb=lambda msg, cur, tot: self.progress.emit(
                     str(msg), int((cur / max(1, tot)) * 100)
                 ),
+                disable_lowcore_mod=self.disable_lowcore_mod,
             )
             self.done.emit(res or {})
         except Exception as exc:
@@ -1794,7 +1845,9 @@ class ModProjectDetailWorker(QThread):
 class DeviceCodeLoginWorker(QThread):
     code_ready = pyqtSignal(str, str)
     status = pyqtSignal(str)
+    status_update = pyqtSignal(str)
     succeeded = pyqtSignal(dict)
+    finished_login = pyqtSignal(dict)
     failed = pyqtSignal(str)
 
     def __init__(self, parent: Optional[QWidget] = None):
@@ -1804,21 +1857,27 @@ class DeviceCodeLoginWorker(QThread):
     def cancel(self) -> None:
         self._cancel.set()
 
+    def _emit_status(self, msg: str) -> None:
+        text = str(msg)
+        self.status.emit(text)
+        self.status_update.emit(text)
+
     def run(self) -> None:
         try:
             from core.auth_service import AuthService
-            self.status.emit("Requesting Microsoft sign-in code...")
+            self._emit_status("Requesting Microsoft sign-in code...")
             flow = AuthService.start_device_code_flow()
             self.code_ready.emit(flow.get("user_code", ""), flow.get("verification_uri", "https://www.microsoft.com/link"))
             account = AuthService.poll_for_login(
                 flow["device_code"],
                 int(flow.get("interval", 5)),
                 int(flow.get("expires_in", 900)),
-                status_cb=lambda msg: self.status.emit(str(msg)),
+                status_cb=self._emit_status,
                 cancel_event=self._cancel,
             )
             if account:
                 self.succeeded.emit(account)
+                self.finished_login.emit(account)
         except Exception as exc:
             if not self._cancel.is_set():
                 self.failed.emit(str(exc))
@@ -1869,7 +1928,9 @@ class UpdateApplyWorker(QThread):
             res = upd.apply_in_place_update(
                 self.info,
                 self.app_dir,
-                progress_cb=lambda msg, cur, tot: self.progress.emit(str(msg), int((cur / max(1, tot)) * 100)),
+                progress_cb=lambda msg, cur, tot: self.progress.emit(
+                    str(msg), int((cur / tot) * 100) if tot and tot > 0 else -1
+                ),
             )
             self.done.emit(res or {})
         except Exception as exc:
@@ -2089,6 +2150,7 @@ class HeroLaunchButton(QPushButton):
         super().__init__(text, parent)
         self._accent = "#10B981"
         self._companion = "#06B6D4"
+        self._idle_label = text
         self._hover_t = 0.0
         self._pressed = False
         self._busy = False
@@ -2106,10 +2168,16 @@ class HeroLaunchButton(QPushButton):
         self._companion = companion
         self.update()
 
+    def set_idle_label(self, label: str) -> None:
+        self._idle_label = label or "Launch"
+        if not self._busy:
+            self.setText(self._idle_label)
+            self.update()
+
     def set_busy(self, busy: bool, label: str = "Launching...") -> None:
         self._busy = busy
         self.setEnabled(not busy)
-        self.setText(label if busy else "Launch")
+        self.setText(label if busy else self._idle_label)
         self.update()
 
     def _on_anim(self, val: Any) -> None:
@@ -2825,6 +2893,8 @@ class SpotifyNowPlayingBar(QFrame):
         self._art_tint = "#1DB954"
         self._track_key = ""
         self._last_track: Optional[Dict[str, str]] = None
+        self._ready_title = "Spotify Ready"
+        self._ready_hint = "Play a song on Spotify"
         self._poll_worker: Optional[SpotifyPollWorker] = None
         self._art_worker: Optional[SpotifyArtWorker] = None
 
@@ -2857,12 +2927,12 @@ class SpotifyNowPlayingBar(QFrame):
         top_row.addStretch(1)
         info_col.addLayout(top_row)
 
-        self._title_lbl = QLabel("Spotify Ready")
+        self._title_lbl = QLabel(self._ready_title)
         self._title_lbl.setFont(_make_font(11, 800))
         self._title_lbl.setFixedHeight(22)
         info_col.addWidget(self._title_lbl)
 
-        self._artist_lbl = QLabel("Play a song on Spotify")
+        self._artist_lbl = QLabel(self._ready_hint)
         self._artist_lbl.setFont(_make_font(9, 500))
         self._artist_lbl.setFixedHeight(18)
         info_col.addWidget(self._artist_lbl)
@@ -3032,8 +3102,8 @@ class SpotifyNowPlayingBar(QFrame):
                 self._track_key = tkey
                 self._fetch_artwork(tkey, raw_artist, raw_title, art_url)
         else:
-            self._title_lbl.setText("Spotify Ready")
-            self._artist_lbl.setText("Play a song on Spotify")
+            self._title_lbl.setText(self._ready_title)
+            self._artist_lbl.setText(self._ready_hint)
             self._live_pill.setText("SPOTIFY")
             self._status_hint.hide()
             self._playing = False
@@ -3050,6 +3120,13 @@ class SpotifyNowPlayingBar(QFrame):
         self._style_pills()
         self._sync_timers()
         self.update()
+
+    def apply_language(self, tr_fn: Any) -> None:
+        self._ready_title = tr_fn("ui_spotify_ready", "Spotify Ready")
+        self._ready_hint = tr_fn("ui_spotify_hint", "Play a song on Spotify")
+        if not self._playing and not self._paused:
+            self._title_lbl.setText(self._ready_title)
+            self._artist_lbl.setText(self._ready_hint)
 
     def _sync_timers(self) -> None:
         can_run = self.isVisible() and self._window_active and not self._resizing
@@ -3765,6 +3842,8 @@ class HeroBackdropCanvas(QWidget):
 class ArtworkInstanceCard(QWidget):
     clicked = pyqtSignal(int)
     double_clicked = pyqtSignal(int)
+    custom_image_requested = pyqtSignal(int)
+    reset_image_requested = pyqtSignal(int)
 
     def __init__(
         self,
@@ -3871,6 +3950,23 @@ class ArtworkInstanceCard(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self.double_clicked.emit(self.index)
         super().mouseDoubleClickEvent(event)
+
+    def contextMenuEvent(self, event) -> None:
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            "QMenu { background: #121721; color: #F8FAFC; border: 1px solid #2A3548; border-radius: 10px; padding: 6px; }"
+            "QMenu::item { padding: 7px 14px; border-radius: 6px; }"
+            f"QMenu::item:selected {{ background: {_rgba_css(self._accent, 0.22)}; color: #FFFFFF; }}"
+        )
+        act_set = menu.addAction("Set Custom Image...")
+        act_reset = None
+        if self._custom_image and os.path.isfile(self._custom_image):
+            act_reset = menu.addAction("Reset to Default Art")
+        chosen = menu.exec(event.globalPos())
+        if chosen == act_set:
+            self.custom_image_requested.emit(self.index)
+        elif act_reset is not None and chosen == act_reset:
+            self.reset_image_requested.emit(self.index)
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -4033,14 +4129,47 @@ class AllInstancesTile(QWidget):
 
 
 class ArtworkBannerPreview(QWidget):
-    def __init__(self, cache: LeanPixmapCache, parent: Optional[QWidget] = None):
+    clicked = pyqtSignal()
+
+    def __init__(
+        self,
+        cache: LeanPixmapCache,
+        clickable: bool = False,
+        flexible: bool = False,
+        min_h: int = 72,
+        max_h: int = 152,
+        parent: Optional[QWidget] = None,
+    ):
         super().__init__(parent)
         self._cache = cache
         self._variant = 0
         self._custom_image = ""
         self._mc_version = ""
-        self.setFixedHeight(144)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._clickable = bool(clickable)
+        self._flexible = bool(flexible)
+        self._min_h = int(min_h)
+        self._max_h = int(max_h)
+        self._hovered = False
+        self._change_img_txt = "Change Image..."
+        if self._flexible:
+            self.setMinimumHeight(self._min_h)
+            self.setMaximumHeight(self._max_h)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        else:
+            self.setFixedHeight(144)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        if self._clickable:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setToolTip("Click to choose a custom image for this instance")
+
+    def sizeHint(self) -> QSize:
+        return QSize(360, min(self._max_h, 176) if self._flexible else 144)
+
+    def set_change_label(self, txt: str) -> None:
+        if txt:
+            self._change_img_txt = txt
+            if self._clickable:
+                self.setToolTip(txt)
 
     def set_instance(self, variant_idx: int, custom_image: str = "", mc_version: str = "") -> None:
         self._variant = variant_idx
@@ -4051,6 +4180,23 @@ class ArtworkBannerPreview(QWidget):
     def set_variant(self, variant_idx: int) -> None:
         self._variant = variant_idx
         self.update()
+
+    def enterEvent(self, event) -> None:
+        if self._clickable:
+            self._hovered = True
+            self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if self._clickable:
+            self._hovered = False
+            self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if self._clickable and event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -4065,7 +4211,7 @@ class ArtworkBannerPreview(QWidget):
             "inspector",
             self._variant,
             max(280, int(r.width())),
-            int(r.height()),
+            max(64, int(r.height())),
             custom_path=self._custom_image,
             mc_version=self._mc_version,
         )
@@ -4074,8 +4220,18 @@ class ArtworkBannerPreview(QWidget):
         scrim.setColorAt(0.0, QColor(9, 12, 16, 15))
         scrim.setColorAt(1.0, QColor(9, 12, 16, 155))
         p.fillRect(r, scrim)
+        if self._clickable and self._hovered:
+            p.fillRect(r, QColor(9, 12, 16, 105))
+            pill_w, pill_h = 156.0, 28.0
+            pill_r = QRectF(r.center().x() - pill_w / 2.0, r.center().y() - pill_h / 2.0, pill_w, pill_h)
+            p.setBrush(QColor(15, 23, 42, 220))
+            p.setPen(QPen(QColor(255, 255, 255, 70), 1.0))
+            p.drawRoundedRect(pill_r, 8.0, 8.0)
+            p.setPen(QColor("#F8FAFC"))
+            p.setFont(_make_font(9, 700))
+            p.drawText(pill_r, Qt.AlignmentFlag.AlignCenter, self._change_img_txt)
         p.restore()
-        p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
+        p.setPen(QPen(QColor(255, 255, 255, 48 if self._hovered else 26), 1.0))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(r, 11.0, 11.0)
         p.end()
@@ -4329,15 +4485,25 @@ class MiniBarChart(QWidget):
 # ---------------------------------------------------------------------------
 
 class LowCoreShellWindow(QMainWindow):
+    _profile_avatar_ready = pyqtSignal()
+
     def __init__(self, config_mgr: Optional[ConfigManager] = None):
         super().__init__()
+        self._profile_avatar_ready.connect(self._refresh_profile_chip)
         self.cfg = config_mgr or ConfigManager()
         _apply_proxy_env(self.cfg)
         self.base_dir = self.cfg.get("game_dir") or os.path.join(os.path.expanduser("~"), ".lowcoreclient")
         os.makedirs(self.base_dir, exist_ok=True)
         self.instance_mgr = InstanceManager(self.base_dir)
         self.stats = StatsTracker(self.base_dir)
-        self.pix_cache = LeanPixmapCache(max_entries=12)
+        self.pix_cache = LeanPixmapCache(max_entries=32)
+        self._dir_count_cache: Dict[Tuple[str, str, bool], Tuple[float, int]] = {}
+        self._inst_grid_cards: List[ArtworkInstanceCard] = []
+        self._insp_tag_labels: List[QLabel] = []
+        self._mod_last_render_sig: Optional[Tuple[Any, ...]] = None
+        self._applied_shell_theme_sig: Optional[Tuple[Any, ...]] = None
+        self._home_dirty: bool = True
+        self._preview_lang_override: Optional[str] = None
         self._mod_detail_seq: int = 0
         self._mod_detail_worker: Optional[ModProjectDetailWorker] = None
         self._mod_detail_refs: Optional[Dict[str, Any]] = None
@@ -4347,6 +4513,7 @@ class LowCoreShellWindow(QMainWindow):
         self.detail_page: Any = None
         self.console_page: Any = None
         self.wardrobe_page: Any = None
+        self.replay_page: Any = None
         self.premium_page: Any = None
         self.settings_page: Any = None
         self.onboarding: Any = None
@@ -4473,18 +4640,21 @@ class LowCoreShellWindow(QMainWindow):
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
-        # Old-PC & 720p/768p/150% DPI laptop-safe minimum & initial window dimensions
-        self.setMinimumSize(940, 560)
+        # Old-PC & 720p/768p/150-200% DPI laptop-safe minimum & initial window dimensions
+        min_w, min_h = 940, 560
         init_w, init_h = 1340, 780
         try:
             screen = QApplication.primaryScreen()
             if screen is not None:
                 avail = screen.availableGeometry()
                 if avail.width() > 0 and avail.height() > 0:
-                    init_w = max(940, min(init_w, avail.width() - 48))
-                    init_h = max(560, min(init_h, avail.height() - 48))
+                    min_w = min(min_w, max(680, avail.width() - 24))
+                    min_h = min(min_h, max(440, avail.height() - 24))
+                    init_w = max(min_w, min(init_w, avail.width() - 48))
+                    init_h = max(min_h, min(init_h, avail.height() - 48))
         except Exception:
             pass
+        self.setMinimumSize(min_w, min_h)
         self.resize(init_w, init_h)
         self.setFont(_make_font(10, 500))
         logo_pm = load_lowcore_logo(32)
@@ -4571,9 +4741,28 @@ class LowCoreShellWindow(QMainWindow):
             except Exception:
                 pass
 
+    def _release_single_instance_socket(self) -> None:
+        app = QApplication.instance()
+        if app is None:
+            return
+        srv = getattr(app, "_lowcore_instance_server", None)
+        key = getattr(app, "_lowcore_instance_key", "")
+        if srv is not None:
+            try:
+                srv.close()
+            except Exception:
+                pass
+        if key:
+            try:
+                from PyQt6.QtNetwork import QLocalServer
+                QLocalServer.removeServer(key)
+            except Exception:
+                pass
+
     def _quit_application(self) -> None:
         """Fully shuts down LowCore (invoked from Tray → Quit LowCore, Exit close mode, or Auto-Updater)."""
         self._force_quit = True
+        self._release_single_instance_socket()
         if self._pending_relaunch_script:
             script = self._pending_relaunch_script
             self._pending_relaunch_script = ""
@@ -4593,23 +4782,114 @@ class LowCoreShellWindow(QMainWindow):
         if app is not None:
             app.quit()
 
+    def _save_selected_instance(self) -> None:
+        if not self._instances:
+            return
+        idx = max(0, min(self._selected_idx, len(self._instances) - 1))
+        inst = self._instances[idx]
+        self.cfg.data["selected_instance_path"] = str(inst.get("path") or "")
+        self.cfg.data["selected_instance_name"] = str(inst.get("name") or "")
+        _cfg_save(self.cfg)
+
+    def _restore_selected_instance(self) -> None:
+        if not self._instances:
+            self._selected_idx = 0
+            return
+        saved_path = str(self.cfg.data.get("selected_instance_path") or "").strip()
+        saved_name = str(self.cfg.data.get("selected_instance_name") or "").strip()
+        if saved_path:
+            norm_saved = os.path.normcase(os.path.normpath(saved_path))
+            for i, inst in enumerate(self._instances):
+                p = str(inst.get("path") or "").strip()
+                if p and os.path.normcase(os.path.normpath(p)) == norm_saved:
+                    self._selected_idx = i
+                    return
+        if saved_name:
+            low_saved = saved_name.lower()
+            for i, inst in enumerate(self._instances):
+                if str(inst.get("name") or "").strip().lower() == low_saved:
+                    self._selected_idx = i
+                    return
+        self._selected_idx = max(0, min(self._selected_idx, len(self._instances) - 1))
+
     def _load_instances(self) -> None:
         self._instances = self.instance_mgr.list_instances()
         if not self._instances:
             default_inst = self.instance_mgr.create_instance("1.21.11 Fabric", "1.21.11", "Fabric")
             self._instances = [default_inst]
-        self._selected_idx = max(0, min(self._selected_idx, len(self._instances) - 1))
+        self._restore_selected_instance()
 
     def _current_instance(self) -> Dict[str, Any]:
         if not self._instances:
             self._load_instances()
         return self._instances[max(0, min(self._selected_idx, len(self._instances) - 1))]
 
-    def _count_mods(self, inst: Dict[str, Any]) -> int:
-        mods_dir = os.path.join(inst.get("path", ""), "mods")
-        if not os.path.isdir(mods_dir):
+    def _current_lang_code(self) -> str:
+        return str(self._preview_lang_override or self.cfg.get("language", "en") or "en")
+
+    def _tr(self, key: str, default: str = "", **fmt: Any) -> str:
+        res = ""
+        i18n_mod = _get_i18n_mod()
+        if i18n_mod is not None:
+            try:
+                val = i18n_mod.I18n.t(key, **fmt)
+                if isinstance(val, str) and val and val != key:
+                    res = val
+            except Exception:
+                res = ""
+        if not res:
+            res = default or key
+        if fmt:
+            try:
+                res = res.format(**fmt)
+            except Exception:
+                for fk, fv in fmt.items():
+                    res = res.replace("{" + str(fk) + "}", str(fv))
+        return res
+
+    @staticmethod
+    def _clean_installed_label(txt: str) -> str:
+        s = str(txt or "").strip()
+        if not s:
+            return "✓ Installed"
+        # Prevent double checkmarks like "✓ ✓ Installed"
+        s = re.sub(r"^(?:[✓✔☑]\s*)+", "", s).strip()
+        return f"✓ {s}" if s else "✓ Installed"
+
+    def _count_entries_cached(self, base_dir: str, sub: str = "", *, suffix: str = "", dirs_only: bool = False) -> int:
+        fp = os.path.join(base_dir, sub) if (base_dir and sub) else base_dir
+        if not fp or not os.path.isdir(fp):
             return 0
-        return sum(1 for f in os.listdir(mods_dir) if f.lower().endswith(".jar"))
+        try:
+            mtime = os.path.getmtime(fp)
+        except OSError:
+            return 0
+        ck = (fp, suffix.lower(), bool(dirs_only))
+        hit = self._dir_count_cache.get(ck)
+        if hit is not None and hit[0] == mtime:
+            return hit[1]
+        cnt = 0
+        try:
+            with os.scandir(fp) as it:
+                for entry in it:
+                    nm = entry.name
+                    if nm.startswith("."):
+                        continue
+                    if dirs_only:
+                        if entry.is_dir():
+                            cnt += 1
+                    elif suffix:
+                        if nm.lower().endswith(ck[1]):
+                            cnt += 1
+                    else:
+                        cnt += 1
+        except OSError:
+            return 0
+        self._dir_count_cache[ck] = (mtime, cnt)
+        return cnt
+
+    def _count_mods(self, inst: Dict[str, Any]) -> int:
+        return self._count_entries_cached(str(inst.get("path", "") or ""), "mods", suffix=".jar")
 
     def _is_premium_user(self) -> bool:
         if LicenseManager is None:
@@ -4640,17 +4920,17 @@ class LowCoreShellWindow(QMainWindow):
         if not rpc_cls:
             return
         try:
-            # Discord Rich Presence is strictly Premium-only
-            if not is_pro or not rpc_priv["rpc_enabled"]:
+            # Standard Discord Rich Presence is free for everyone; Custom Status & Spotify RPC are Premium-only
+            if not rpc_priv["rpc_enabled"]:
                 rpc_cls.shutdown()
                 return
             rpc = rpc_cls.get_instance()
             acc = _cfg_get_active_account(self.cfg) or {}
-            custom_txt = str(self.cfg.data.get("custom_rpc_status") or self.cfg.data.get("pro_rpc_text") or "").strip()
-            spotify_on = bool(self.cfg.data.get("pro_spotify_rpc_enabled", self.cfg.data.get("pro_spotify_enabled", True)))
+            custom_txt = str(self.cfg.data.get("custom_rpc_status") or self.cfg.data.get("pro_rpc_text") or "").strip() if is_pro else ""
+            spotify_on = bool(self.cfg.data.get("pro_spotify_rpc_enabled", self.cfg.data.get("pro_spotify_enabled", True))) if is_pro else False
             rpc.set_menu_presence(
                 custom_state=custom_txt,
-                is_premium=True,
+                is_premium=is_pro,
                 spotify_enabled=spotify_on,
                 player_name=acc.get("name", ""),
                 player_uuid=acc.get("id", ""),
@@ -4672,6 +4952,13 @@ class LowCoreShellWindow(QMainWindow):
             safe = re.sub(r"[^A-Za-z0-9._-]", "_", raw_id) or "default"
             cdir = os.path.join(os.path.expanduser("~"), ".lowcorelauncher", "wardrobe_cache", safe)
             skin_fp = os.path.join(cdir, "skin.png")
+            if not os.path.isfile(skin_fp) and account.get("type") not in ("ms", "microsoft"):
+                off_map = self.cfg.data.get("offline_skins") if isinstance(getattr(self.cfg, "data", None), dict) else None
+                entry = off_map.get(raw_id) if isinstance(off_map, dict) else None
+                cand_fp = str((entry or {}).get("path") or self.cfg.data.get("offline_skin_path") or "")
+                if cand_fp and os.path.isfile(cand_fp):
+                    skin_fp = cand_fp
+                    variant = str((entry or {}).get("variant") or variant).lower()
             if os.path.isfile(skin_fp):
                 img = QImage(skin_fp)
                 if not img.isNull():
@@ -4691,13 +4978,6 @@ class LowCoreShellWindow(QMainWindow):
                                 if not cimg.isNull():
                                     cape_img = cimg
                                     break
-            # Override with custom LowCore cape ONLY when explicitly enabled
-            if self.cfg.data.get("custom_cape_enabled", False):
-                custom_cape = str(self.cfg.data.get("custom_cape_path") or "").strip()
-                if custom_cape and os.path.isfile(custom_cape):
-                    cimg = QImage(custom_cape)
-                    if not cimg.isNull():
-                        cape_img = cimg
         except Exception:
             pass
         return (skin_img, cape_img, variant)
@@ -4712,17 +4992,9 @@ class LowCoreShellWindow(QMainWindow):
         self.hero_canvas.set_player_identity(acc.get("name", "Player"))
 
     def _post_startup_checks(self) -> None:
-        # 1. One-time v1.3.3 risky-mod migration prompt if user hasn't dismissed it yet
-        if self.cfg.data.get("v133_risk_checked") != APP_VERSION:
-            self.cfg.data["v133_risk_checked"] = APP_VERSION
-            _cfg_save(self.cfg)
-            try:
-                from core.full_optimizer import scan_instances_for_risky_mods
-                hits = scan_instances_for_risky_mods(self._instances)
-            except Exception:
-                hits = []
-            if hits:
-                self._prompt_risky_mod_cleanup(hits)
+        # 1. One-time v1.3.3 risky-mod migration prompt if user hasn't dismissed it yet (after ToS & onboarding)
+        if self._is_tos_accepted() and not (self.onboarding is not None and self.onboarding.isVisible()):
+            self._maybe_run_risky_mod_startup_check()
 
         # 2. ALWAYS check for updates on every launch & keep checking periodically while open
         self._run_update_check(manual=False)
@@ -4740,7 +5012,16 @@ class LowCoreShellWindow(QMainWindow):
                 pw = prewarm_wardrobe_cache(acc, self)
                 self._wardrobe_prewarm = pw
                 if pw is not None:
-                    def _on_pw_loaded(_d: Any) -> None:
+                    def _on_pw_loaded(d: Any) -> None:
+                        if isinstance(d, dict) and d.get("skin_bytes"):
+                            try:
+                                from core.avatar_service import AvatarService
+                                AvatarService.invalidate_avatar(acc)
+                            except Exception:
+                                pass
+                            self._refresh_profile_chip()
+                            if self.settings_page is not None:
+                                self.settings_page._refresh_accounts_ui(force=True)
                         if self.wardrobe_page is not None:
                             self.wardrobe_page._hydrate_from_disk_cache()
                         self._hydrate_home_character_from_cache()
@@ -4831,7 +5112,9 @@ class LowCoreShellWindow(QMainWindow):
         # Always show the persistent slim top update banner so the user never misses an update
         self._show_update_banner(ver)
 
-        # Defer modal until onboarding closes if onboarding is currently active
+        # Defer modal until Terms of Service & onboarding finish
+        if not self._is_tos_accepted():
+            return
         if self.onboarding is not None and self.onboarding.isVisible():
             return
 
@@ -4884,7 +5167,40 @@ class LowCoreShellWindow(QMainWindow):
             ],
         )
 
+    def _apply_staged_update(self) -> None:
+        upd = _get_updater()
+        installer_path = str(self._pending_installer_path or "")
+        relaunch_script = str(self._pending_relaunch_script or "")
+        if installer_path and os.path.isfile(installer_path) and upd:
+            try:
+                self._pending_installer_path = ""
+                self._pending_relaunch_script = ""
+                self._release_single_instance_socket()
+                upd.launch_installer(installer_path)
+            except Exception as exc:
+                self._pending_installer_path = installer_path
+                self.modal.show_message("Installer Launch Failed", str(exc), icon_kind="shield", tone="danger")
+                return
+            self._quit_application()
+            return
+        if upd:
+            try:
+                self._pending_relaunch_script = ""
+                self._release_single_instance_socket()
+                upd.spawn_relaunch(relaunch_script, no_relaunch=False)
+            except Exception as exc:
+                self._pending_relaunch_script = relaunch_script
+                self.modal.show_message("Relaunch Failed", str(exc), icon_kind="shield", tone="danger")
+                return
+        self._quit_application()
+
     def _start_update_now(self) -> None:
+        if self._pending_relaunch_script or (
+            self._pending_installer_path and os.path.isfile(self._pending_installer_path)
+        ):
+            self._apply_staged_update()
+            return
+
         info = self._pending_update_info
         upd = _get_updater()
         if not info or not upd:
@@ -4899,6 +5215,8 @@ class LowCoreShellWindow(QMainWindow):
             if rel_url:
                 import webbrowser
                 webbrowser.open(rel_url)
+            if self.settings_page is not None:
+                self.settings_page.set_update_result(info)
             self.modal.show_message(
                 f"Download LowCore v{ver}",
                 "Your install folder requires manual download. We opened the GitHub Releases page in your browser so you can install the latest version.",
@@ -4917,7 +5235,8 @@ class LowCoreShellWindow(QMainWindow):
         self.launch_status_lbl.setText(f"Downloading LowCore v{ver}...")
         self._show_toast(f"Downloading LowCore v{ver}...")
         if self.settings_page is not None:
-            self.settings_page.set_update_progress(f"Downloading LowCore v{ver}...")
+            self.settings_page.btn_apply_upd.setEnabled(False)
+            self.settings_page.set_update_progress(f"Downloading LowCore v{ver}...", 8)
 
         w = UpdateApplyWorker(info, app_dir, parent=self)
         self._update_apply_worker = w
@@ -4925,9 +5244,13 @@ class LowCoreShellWindow(QMainWindow):
         def _on_prog(m: str, pct: int) -> None:
             self.launch_status_lbl.setText(m)
             self.launch_bar.setStageText(m)
-            self.launch_bar.setValue(max(0, min(100, pct)))
+            if pct >= 0:
+                self.launch_bar.setValue(max(0, min(100, pct)))
+            else:
+                cur_val = self.launch_bar.value() if hasattr(self.launch_bar, "value") else 25
+                self.launch_bar.setValue(min(88, max(12, cur_val + 2)))
             if self.settings_page is not None:
-                self.settings_page.set_update_progress(m)
+                self.settings_page.set_update_progress(m, pct)
 
         w.progress.connect(_on_prog)
 
@@ -4943,31 +5266,10 @@ class LowCoreShellWindow(QMainWindow):
             self._pending_relaunch_script = relaunch_script
             self._pending_installer_path = installer_path
 
-            if self.settings_page is not None:
-                self.settings_page.set_update_progress(f"LowCore v{ver} is ready! Restart to finish updating.")
-
-            def _apply_and_restart() -> None:
-                u = _get_updater()
-                if res_mode == "installer_exec" and installer_path and u:
-                    try:
-                        self._pending_relaunch_script = ""
-                        u.launch_installer(installer_path)
-                    except Exception as exc:
-                        self.modal.show_message("Installer Launch Failed", str(exc), icon_kind="shield", tone="danger")
-                        return
-                    self._quit_application()
-                    return
-                if u:
-                    try:
-                        script = self._pending_relaunch_script
-                        self._pending_relaunch_script = ""
-                        u.spawn_relaunch(script, no_relaunch=False)
-                    except Exception as exc:
-                        self.modal.show_message("Relaunch Failed", str(exc), icon_kind="shield", tone="danger")
-                        return
-                self._quit_application()
-
             btn_label = "Run Installer & Restart" if res_mode == "installer_exec" else "Restart Now"
+            if self.settings_page is not None:
+                self.settings_page.set_update_staged(ver, btn_label)
+
             body_msg = (
                 f"LowCore v{ver} installer has been downloaded. Click '{btn_label}' to install and relaunch LowCore."
                 if res_mode == "installer_exec"
@@ -4980,15 +5282,14 @@ class LowCoreShellWindow(QMainWindow):
                 tone="accent",
                 buttons=[
                     ("Later", "secondary", lambda: None),
-                    (btn_label, "primary", _apply_and_restart),
+                    (btn_label, "primary", self._apply_staged_update),
                 ],
             )
 
         def _on_upd_err(err: str) -> None:
             self.launch_progress_wrap.hide()
             if self.settings_page is not None:
-                self.settings_page.set_update_progress(f"Update failed: {err}")
-                self.settings_page.btn_apply_upd.setEnabled(True)
+                self.settings_page.set_update_error(str(err))
             self.modal.show_message("Update Failed", str(err), icon_kind="shield", tone="danger")
 
         def _cleanup_u(worker=w) -> None:
@@ -5054,8 +5355,9 @@ class LowCoreShellWindow(QMainWindow):
         self._console_slot = self._make_lazy_slot()
         self._premium_slot = self._make_lazy_slot()
         self._settings_slot = self._make_lazy_slot()
+        self._replay_slot = self._make_lazy_slot()
 
-        # Indices: 0=Home, 1=Instances, 2=Mod Hub, 3=Wardrobe, 4=Stats, 5=Console, 6=Premium & Donations, 7=Settings
+        # Indices: 0=Home, 1=Instances, 2=Mod Hub, 3=Wardrobe, 4=Stats, 5=Console, 6=Premium & Donations, 7=Settings, 8=Replays
         self.stack.addWidget(self.home_page)
         self.stack.addWidget(self._instances_slot)
         self.stack.addWidget(self._modhub_slot)
@@ -5064,6 +5366,7 @@ class LowCoreShellWindow(QMainWindow):
         self.stack.addWidget(self._console_slot)
         self.stack.addWidget(self._premium_slot)
         self.stack.addWidget(self._settings_slot)
+        self.stack.addWidget(self._replay_slot)
         outer.addWidget(self.stack, 1)
 
         # Configure floating Launch-screen Spotify Spinning Vinyl Card visibility & RPC state (Premium-only!)
@@ -5087,7 +5390,8 @@ class LowCoreShellWindow(QMainWindow):
     @staticmethod
     def _make_lazy_slot() -> QWidget:
         slot = QWidget()
-        slot.setStyleSheet("background: transparent;")
+        slot.setObjectName("lazySlot")
+        slot.setStyleSheet("QWidget#lazySlot { background: transparent; border: none; }")
         lay = QVBoxLayout(slot)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -5099,6 +5403,7 @@ class LowCoreShellWindow(QMainWindow):
             self._instances_slot.layout().addWidget(page)
             self.instances_page = page
             self._apply_theme_to_instances_page()
+            self._apply_language_to_instances_page()
         return self.instances_page
 
     def _ensure_modhub_page(self) -> Any:
@@ -5107,6 +5412,7 @@ class LowCoreShellWindow(QMainWindow):
             self._modhub_slot.layout().addWidget(page)
             self.modhub_page = page
             self._apply_theme_to_modhub_page()
+            self._apply_language_to_modhub_page()
             self._sync_modhub_instance_dropdown()
         return self.modhub_page
 
@@ -5116,6 +5422,7 @@ class LowCoreShellWindow(QMainWindow):
             self._detail_slot.layout().addWidget(page)
             self.detail_page = page
             self._apply_theme_to_detail_page()
+            self._apply_language_to_detail_page()
             if self._log_lines and hasattr(self, "logs_view"):
                 self.logs_view.setPlainText("\n".join(self._log_lines[-350:]))
         return self.detail_page
@@ -5131,6 +5438,7 @@ class LowCoreShellWindow(QMainWindow):
                     page.append_line(ln)
             self._console_slot.layout().addWidget(page)
             self.console_page = page
+            page.apply_language()
         return self.console_page
 
     def _ensure_wardrobe_page(self) -> Any:
@@ -5146,10 +5454,28 @@ class LowCoreShellWindow(QMainWindow):
             page.toast_requested.connect(self._show_toast)
             page.account_refreshed.connect(lambda acc: _cfg_put_account(self.cfg, acc, set_active=True))
             page.character_visual_changed.connect(self._on_character_visual_changed)
+            if hasattr(page, "skin_changed"):
+                page.skin_changed.connect(self._on_wardrobe_skin_changed)
             page.set_theme(self._theme)
             self._wardrobe_slot.layout().addWidget(page)
             self.wardrobe_page = page
+            page.apply_language()
         return self.wardrobe_page
+
+    def _ensure_replay_page(self) -> Any:
+        if self.replay_page is None:
+            from ui.replay_vault_view import ReplayVaultView
+            page = ReplayVaultView(
+                get_instances=lambda: self._instances,
+                get_active_instance=self._current_instance,
+                theme=self._theme,
+                icon_fn=make_vector_pixmap,
+            )
+            page.toast_requested.connect(self._show_toast)
+            self._replay_slot.layout().addWidget(page)
+            self.replay_page = page
+            page.apply_language()
+        return self.replay_page
 
     def _ensure_premium_page(self) -> Any:
         if self.premium_page is None:
@@ -5165,6 +5491,7 @@ class LowCoreShellWindow(QMainWindow):
             page.open_wardrobe_requested.connect(lambda: self._switch_tab(3))
             self._premium_slot.layout().addWidget(page)
             self.premium_page = page
+            page.apply_language()
         return self.premium_page
 
     def _ensure_settings_page(self) -> Any:
@@ -5196,13 +5523,17 @@ class LowCoreShellWindow(QMainWindow):
             page.scan_risky_requested.connect(self._scan_and_clean_risky_mods)
             page.toast_requested.connect(self._show_toast)
             page.theme_preview_requested.connect(self._preview_theme)
+            page.language_preview_requested.connect(self._preview_language)
             page.open_premium_requested.connect(lambda: self._switch_tab(6))
             page.check_updates_requested.connect(lambda: self._run_update_check(manual=True))
             page.apply_update_requested.connect(self._start_update_now)
+            page.review_tos_requested.connect(lambda: self._open_tos_modal(require_acceptance=False))
+            page.disable_lowcore_warn_requested.connect(self._confirm_disable_lowcore_warning)
             if self._pending_update_info:
                 page.set_update_result(self._pending_update_info)
             self._settings_slot.layout().addWidget(page)
             self.settings_page = page
+            page.apply_language()
         return self.settings_page
 
     def _ensure_onboarding(self) -> Any:
@@ -5254,7 +5585,8 @@ class LowCoreShellWindow(QMainWindow):
         lay.addStretch(1)
 
         nav_wrap = QWidget()
-        nav_wrap.setStyleSheet("background: transparent;")
+        nav_wrap.setObjectName("navWrap")
+        nav_wrap.setStyleSheet("QWidget#navWrap { background: transparent; }")
         nav_l = QHBoxLayout(nav_wrap)
         nav_l.setContentsMargins(0, 0, 0, 0)
         nav_l.setSpacing(2)
@@ -5266,12 +5598,15 @@ class LowCoreShellWindow(QMainWindow):
             ("Mod Hub", "modhub"),
             ("Wardrobe", "wardrobe"),
             ("Stats", "stats"),
+            ("Replays", "replays"),
             ("Console", "terminal"),
             ("Premium & Donations", "crown"),
         )
+        self._nav_stack_indices = [0, 1, 2, 3, 4, 8, 5, 6]
         for idx, (label, icon_kind) in enumerate(nav_items):
+            stack_idx = self._nav_stack_indices[idx]
             tab = SmoothNavTab(label, self._accent, icon_kind=icon_kind)
-            tab.clicked.connect(lambda _chk=False, i=idx: self._switch_tab(i))
+            tab.clicked.connect(lambda _chk=False, i=stack_idx: self._switch_tab(i))
             self.nav_tabs.append(tab)
             nav_l.addWidget(tab)
 
@@ -5523,6 +5858,7 @@ class LowCoreShellWindow(QMainWindow):
         self.home_new_btn = QPushButton(" New")
         self.home_new_btn.setObjectName("accentBtn")
         self.home_new_btn.setFixedHeight(32)
+        self.home_new_btn.setMinimumWidth(88)
         self.home_new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.home_new_btn.setIcon(make_vector_icon("plus", _contrast_ink(self._accent), 13))
         self.home_new_btn.clicked.connect(self._create_new_instance)
@@ -5556,20 +5892,34 @@ class LowCoreShellWindow(QMainWindow):
 
         return self.hero_canvas
 
+    def _biome_display_label(self, key: str, fallback: str) -> str:
+        kmap = {
+            "instance_art": "ui_instance_cover_art",
+            "plains": "ui_biome_plains",
+            "snowy": "ui_biome_snowy",
+            "desert": "ui_biome_desert",
+            "taiga": "ui_biome_taiga",
+            "savanna": "ui_biome_savanna",
+            "cherry": "ui_biome_cherry",
+        }
+        return self._tr(kmap.get(key, ""), fallback)
+
     def _populate_home_biome_options(self, selected_key: str) -> None:
         is_pro = self._is_premium_user()
         self._syncing_biome_cb = True
         try:
             self.home_biome_cb.clear()
+            prem_lbl = self._tr("nav_experimental", "Premium")
             if is_pro:
                 for lbl, key in BIOME_OPTIONS:
-                    self.home_biome_cb.addItem(lbl, key)
+                    self.home_biome_cb.addItem(self._biome_display_label(key, lbl), key)
                 target = selected_key
             else:
-                self.home_biome_cb.addItem("Instance Cover Art", "instance_art")
+                self.home_biome_cb.addItem(self._biome_display_label("instance_art", "Instance Cover Art"), "instance_art")
                 for lbl, key in BIOME_OPTIONS:
                     if key != "instance_art":
-                        self.home_biome_cb.addItem(f"{lbl}  ★ Premium", key)
+                        dlbl = self._biome_display_label(key, lbl)
+                        self.home_biome_cb.addItem(f"{dlbl}  ★ {prem_lbl}", key)
                 target = "instance_art"
             bi = self.home_biome_cb.findData(target)
             self.home_biome_cb.setCurrentIndex(bi if bi >= 0 else 0)
@@ -5639,54 +5989,65 @@ class LowCoreShellWindow(QMainWindow):
             variant or "classic",
         )
 
+    def _on_wardrobe_skin_changed(self) -> None:
+        self._refresh_profile_chip()
+        if self.settings_page is not None:
+            self.settings_page._refresh_accounts_ui(force=True)
+
     # ------------------------------------------------------------------ B. Instances View
 
     def _build_instances_view(self) -> QWidget:
         page = QWidget()
         page.setObjectName("pageBg")
         root = QVBoxLayout(page)
-        root.setContentsMargins(32, 18, 32, 24)
-        root.setSpacing(14)
+        root.setContentsMargins(28, 12, 28, 14)
+        root.setSpacing(10)
 
         top = QHBoxLayout()
-        back_btn = QPushButton(" Back to Home")
-        back_btn.setObjectName("ghostBtn")
-        back_btn.setIcon(make_vector_icon("back", "#94A3B8", 14))
-        back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        back_btn.clicked.connect(lambda: self._switch_tab(0))
-        top.addWidget(back_btn)
+        top.setSpacing(8)
+        self.inst_back_btn = QPushButton(" Back to Home")
+        self.inst_back_btn.setObjectName("ghostBtn")
+        self.inst_back_btn.setFixedHeight(34)
+        self.inst_back_btn.setIcon(make_vector_icon("back", "#94A3B8", 14))
+        self.inst_back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.inst_back_btn.clicked.connect(lambda: self._switch_tab(0))
+        top.addWidget(self.inst_back_btn)
         top.addStretch()
 
-        imp_btn = QPushButton(" Import")
-        imp_btn.setObjectName("secondaryBtn")
-        imp_btn.setIcon(make_vector_icon("import", "#E2E8F0", 14))
-        imp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        imp_btn.clicked.connect(self._open_importer)
-        top.addWidget(imp_btn)
+        self.inst_imp_btn = QPushButton(" Import")
+        self.inst_imp_btn.setObjectName("secondaryBtn")
+        self.inst_imp_btn.setFixedHeight(34)
+        self.inst_imp_btn.setIcon(make_vector_icon("import", "#E2E8F0", 14))
+        self.inst_imp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.inst_imp_btn.clicked.connect(self._open_importer)
+        top.addWidget(self.inst_imp_btn)
 
-        new_btn = QPushButton(" New Instance")
-        new_btn.setObjectName("accentBtn")
-        new_btn.setIcon(make_vector_icon("plus", _contrast_ink(self._accent), 14))
-        new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        new_btn.clicked.connect(self._create_new_instance)
-        self.new_inst_btn = new_btn
-        top.addWidget(new_btn)
+        self.new_inst_btn = QPushButton(" New Instance")
+        self.new_inst_btn.setObjectName("accentBtn")
+        self.new_inst_btn.setFixedHeight(34)
+        self.new_inst_btn.setMinimumWidth(134)
+        self.new_inst_btn.setIcon(make_vector_icon("plus", _contrast_ink(self._accent), 14))
+        self.new_inst_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_inst_btn.clicked.connect(self._create_new_instance)
+        top.addWidget(self.new_inst_btn)
         root.addLayout(top)
 
-        hdr = QLabel("Instances")
-        hdr.setFont(_make_font(22, 800))
-        hdr.setStyleSheet("color: #F8FAFC;")
-        root.addWidget(hdr)
+        self.inst_hdr = QLabel("Instances")
+        self.inst_hdr.setFont(_make_font(20, 800))
+        self.inst_hdr.setStyleSheet(f"color: {self._theme.get('text', '#F8FAFC')}; background: transparent;")
+        root.addWidget(self.inst_hdr)
 
         split = QHBoxLayout()
-        split.setSpacing(20)
+        split.setSpacing(18)
 
         scroll = QScrollArea()
+        scroll.setObjectName("instGridScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
+        scroll.setStyleSheet("QScrollArea#instGridScroll { background: transparent; border: none; }")
         self.inst_grid_host = QWidget()
-        self.inst_grid_host.setStyleSheet("background: transparent;")
+        self.inst_grid_host.setObjectName("instGridHost")
+        self.inst_grid_host.setStyleSheet("QWidget#instGridHost { background: transparent; }")
         self.inst_grid = QGridLayout(self.inst_grid_host)
         self.inst_grid.setContentsMargins(0, 0, 8, 0)
         self.inst_grid.setSpacing(14)
@@ -5695,91 +6056,203 @@ class LowCoreShellWindow(QMainWindow):
 
         inspector = QFrame()
         inspector.setObjectName("glassCard")
-        inspector.setFixedWidth(335)
-        ins_l = QVBoxLayout(inspector)
-        ins_l.setContentsMargins(16, 16, 16, 16)
-        ins_l.setSpacing(10)
+        inspector.setFixedWidth(388)
+        ins_outer = QVBoxLayout(inspector)
+        ins_outer.setContentsMargins(12, 9, 12, 9)
+        ins_outer.setSpacing(4)
 
-        self.insp_banner = ArtworkBannerPreview(self.pix_cache)
-        ins_l.addWidget(self.insp_banner)
+        self.insp_banner = ArtworkBannerPreview(
+            self.pix_cache,
+            clickable=True,
+            flexible=True,
+            min_h=112,
+            max_h=196,
+        )
+        self.insp_banner.clicked.connect(lambda: self._pick_instance_cover_image(self._selected_idx))
+        ins_outer.addWidget(self.insp_banner, 2)
 
+        img_row = QHBoxLayout()
+        img_row.setSpacing(6)
+        self.insp_set_img_btn = QPushButton(" Custom Image")
+        self.insp_set_img_btn.setObjectName("secondaryBtn")
+        self.insp_set_img_btn.setIcon(make_vector_icon("image", "#E2E8F0", 13))
+        self.insp_set_img_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.insp_set_img_btn.setFixedHeight(24)
+        self.insp_set_img_btn.clicked.connect(lambda: self._pick_instance_cover_image(self._selected_idx))
+        img_row.addWidget(self.insp_set_img_btn, 1)
+
+        self.insp_reset_img_btn = QPushButton("Reset Art")
+        self.insp_reset_img_btn.setObjectName("secondaryBtn")
+        self.insp_reset_img_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.insp_reset_img_btn.setFixedHeight(24)
+        self.insp_reset_img_btn.clicked.connect(lambda: self._reset_instance_cover_image(self._selected_idx))
+        self.insp_reset_img_btn.hide()
+        img_row.addWidget(self.insp_reset_img_btn)
+        ins_outer.addLayout(img_row)
+
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
         self.insp_title = QLabel("Instance Name")
-        self.insp_title.setFont(_make_font(16, 800))
-        self.insp_title.setStyleSheet("color: #F8FAFC;")
-        ins_l.addWidget(self.insp_title)
+        self.insp_title.setFont(_make_font(13, 800))
+        self.insp_title.setStyleSheet("color: #F8FAFC; background: transparent;")
+        title_row.addWidget(self.insp_title, 1)
+
+        self.insp_ver_pill = QLabel("1.21.4 · Fabric")
+        self.insp_ver_pill.setObjectName("subCard")
+        self.insp_ver_pill.setFont(_make_font(8, 700))
+        self.insp_ver_pill.setStyleSheet("color: #F8FAFC; padding: 2px 8px; border-radius: 7px;")
+        title_row.addWidget(self.insp_ver_pill)
+        ins_outer.addLayout(title_row)
 
         self.insp_tags_row = QHBoxLayout()
         self.insp_tags_row.setSpacing(6)
-        ins_l.addLayout(self.insp_tags_row)
+        self._insp_tag_labels = []
+        for _t_i in range(3):
+            tlbl = QLabel("")
+            tlbl.setFont(_make_font(8, 700))
+            self._insp_tag_labels.append(tlbl)
+            self.insp_tags_row.addWidget(tlbl)
+        self.insp_tags_row.addStretch()
+        ins_outer.addLayout(self.insp_tags_row)
 
         self.insp_desc = QLabel(
             "Isolated profile tuned for low-end PCs with fast startup, Safe Multiplayer optimization, and clean memory limits."
         )
         self.insp_desc.setWordWrap(True)
-        self.insp_desc.setFont(_make_font(9, 500))
-        self.insp_desc.setStyleSheet("color: #94A3B8;")
-        ins_l.addWidget(self.insp_desc)
+        self.insp_desc.setFont(_make_font(8, 500))
+        self.insp_desc.setStyleSheet("color: #94A3B8; background: transparent;")
+        ins_outer.addWidget(self.insp_desc)
 
         spec_frame = QFrame()
         spec_frame.setObjectName("subCard")
         sf_l = QHBoxLayout(spec_frame)
-        sf_l.setContentsMargins(12, 10, 12, 10)
+        sf_l.setContentsMargins(10, 4, 10, 4)
         self.insp_ram_lbl = QLabel("4096 MB")
         self.insp_java_lbl = QLabel("Java 21")
         self.insp_mods_lbl = QLabel("0 Mods")
         for lbl in (self.insp_ram_lbl, self.insp_java_lbl, self.insp_mods_lbl):
-            lbl.setFont(_make_font(9, 700))
-            lbl.setStyleSheet("color: #E2E8F0;")
+            lbl.setFont(_make_font(8, 700))
+            lbl.setStyleSheet("color: #E2E8F0; background: transparent;")
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             sf_l.addWidget(lbl)
-        ins_l.addWidget(spec_frame)
+        ins_outer.addWidget(spec_frame)
 
-        ver_row = QHBoxLayout()
-        vl = QLabel("Version")
-        vl.setStyleSheet("color: #94A3B8; font-size: 12px;")
-        self.insp_ver_pill = QLabel("1.21.4 · Fabric")
-        self.insp_ver_pill.setObjectName("subCard")
-        self.insp_ver_pill.setFont(_make_font(9, 700))
-        self.insp_ver_pill.setStyleSheet("color: #F8FAFC; padding: 5px 10px; border-radius: 7px;")
-        ver_row.addWidget(vl)
-        ver_row.addStretch()
-        ver_row.addWidget(self.insp_ver_pill)
-        ins_l.addLayout(ver_row)
-
-        # Quick tools row: Optimize FPS + Edit
         tool_row = QHBoxLayout()
-        tool_row.setSpacing(8)
-        btn_opt = QPushButton(" Optimize FPS")
-        btn_opt.setObjectName("secondaryBtn")
-        btn_opt.setIcon(make_vector_icon("bolt", "#E2E8F0", 14))
-        btn_opt.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_opt.clicked.connect(self._optimize_selected_instance)
-        btn_edit = QPushButton("Edit")
-        btn_edit.setObjectName("secondaryBtn")
-        btn_edit.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_edit.clicked.connect(self._edit_selected_instance)
-        tool_row.addWidget(btn_opt, 1)
-        tool_row.addWidget(btn_edit)
-        ins_l.addLayout(tool_row)
+        tool_row.setSpacing(6)
+        self.insp_opt_btn = QPushButton(" Optimize FPS")
+        self.insp_opt_btn.setObjectName("secondaryBtn")
+        self.insp_opt_btn.setIcon(make_vector_icon("bolt", "#E2E8F0", 13))
+        self.insp_opt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.insp_opt_btn.setFixedHeight(26)
+        self.insp_opt_btn.clicked.connect(self._optimize_selected_instance)
+        self.insp_edit_btn = QPushButton("Edit")
+        self.insp_edit_btn.setObjectName("secondaryBtn")
+        self.insp_edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.insp_edit_btn.setFixedHeight(26)
+        self.insp_edit_btn.clicked.connect(self._edit_selected_instance)
+        tool_row.addWidget(self.insp_opt_btn, 1)
+        tool_row.addWidget(self.insp_edit_btn)
+        ins_outer.addLayout(tool_row)
 
-        ins_l.addStretch()
+        self.insp_info_hdr = QLabel("INSTANCE INFO")
+        self.insp_info_hdr.setFont(_make_font(7, 800))
+        self.insp_info_hdr.setStyleSheet("color: #94A3B8; letter-spacing: 0.6px; background: transparent;")
+        ins_outer.addWidget(self.insp_info_hdr)
+
+        info_card = QFrame()
+        info_card.setObjectName("subCard")
+        info_g = QGridLayout(info_card)
+        info_g.setContentsMargins(10, 5, 10, 5)
+        info_g.setHorizontalSpacing(8)
+        info_g.setVerticalSpacing(2)
+        self._insp_info_keys: List[Tuple[QLabel, str, str]] = []
+        self._insp_info_vals: Dict[str, QLabel] = {}
+
+        # Row 0: Playtime & Sessions compact pair; Row 1: Content; Row 2: Directory
+        pair_specs = [
+            ("playtime", "ui_playtime", "Playtime", "0m", 0),
+            ("sessions", "ui_sessions", "Sessions", "0 runs", 2),
+        ]
+        for k, ikey, ititle, dval, col0 in pair_specs:
+            kl = QLabel(ititle)
+            kl.setFont(_make_font(8, 600))
+            kl.setStyleSheet("color: #94A3B8; background: transparent;")
+            vl = QLabel(dval)
+            vl.setFont(_make_font(8, 700))
+            vl.setStyleSheet("color: #F8FAFC; background: transparent;")
+            vl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            info_g.addWidget(kl, 0, col0)
+            info_g.addWidget(vl, 0, col0 + 1)
+            self._insp_info_keys.append((kl, ikey, ititle))
+            self._insp_info_vals[k] = vl
+
+        for r_idx, (k, ikey, ititle, dval) in enumerate([
+            ("content", "ui_content", "Content", "0 Worlds · 0 Packs"),
+            ("folder", "ui_directory", "Directory", "instances/..."),
+        ], start=1):
+            kl = QLabel(ititle)
+            kl.setFont(_make_font(8, 600))
+            kl.setStyleSheet("color: #94A3B8; background: transparent;")
+            vl = QLabel(dval)
+            vl.setFont(_make_font(8, 700))
+            vl.setStyleSheet("color: #F8FAFC; background: transparent;")
+            vl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            info_g.addWidget(kl, r_idx, 0)
+            info_g.addWidget(vl, r_idx, 1, 1, 3)
+            self._insp_info_keys.append((kl, ikey, ititle))
+            self._insp_info_vals[k] = vl
+        info_g.setColumnStretch(1, 1)
+        info_g.setColumnStretch(3, 1)
+        ins_outer.addWidget(info_card)
+
+        self.insp_folders_hdr = QLabel("QUICK FOLDERS")
+        self.insp_folders_hdr.setFont(_make_font(7, 800))
+        self.insp_folders_hdr.setStyleSheet("color: #94A3B8; letter-spacing: 0.6px; background: transparent;")
+        ins_outer.addWidget(self.insp_folders_hdr)
+
+        folders_grid = QGridLayout()
+        folders_grid.setContentsMargins(0, 0, 0, 0)
+        folders_grid.setSpacing(4)
+        self._insp_folder_btns: List[Tuple[QPushButton, str, str, str]] = []
+        folder_specs = [
+            ("ui_folder_instance", "Instance Folder", "", "folder", "Open root folder for this instance"),
+            ("ui_folder_mods", "Mods", "mods", "modhub", "Open this instance's mods folder"),
+            ("ui_folder_worlds", "Worlds (Saves)", "saves", "globe", "Open singleplayer worlds & saves folder"),
+            ("ui_folder_rpacks", "Resource Packs", "resourcepacks", "cards", "Open resourcepacks folder"),
+            ("ui_folder_shaders", "Shader Packs", "shaderpacks", "sparkles", "Open shaderpacks folder"),
+            ("ui_folder_screens", "Screenshots", "screenshots", "image", "Open screenshots folder"),
+            ("ui_folder_config", "Config", "config", "sliders", "Open mod config folder"),
+            ("ui_folder_logs", "Logs", "logs", "terminal", "Open Minecraft logs folder"),
+        ]
+        for f_idx, (ikey, flbl, fsub, fico, ftip) in enumerate(folder_specs):
+            fb = QPushButton(" " + flbl)
+            fb.setObjectName("folderBtn")
+            fb.setIcon(make_vector_icon(fico, "#E2E8F0", 12))
+            fb.setCursor(Qt.CursorShape.PointingHandCursor)
+            fb.setFixedHeight(24)
+            fb.setToolTip(ftip)
+            fb.clicked.connect(lambda _=False, s=fsub: self._open_selected_instance_folder(s))
+            folders_grid.addWidget(fb, f_idx // 2, f_idx % 2)
+            self._insp_folder_btns.append((fb, fico, ikey, flbl))
+        ins_outer.addLayout(folders_grid)
 
         act_row = QHBoxLayout()
-        act_row.setSpacing(10)
+        act_row.setContentsMargins(0, 2, 0, 0)
+        act_row.setSpacing(8)
         self.insp_launch_btn = HeroLaunchButton("Launch")
-        self.insp_launch_btn.setFixedHeight(40)
+        self.insp_launch_btn.setFixedHeight(35)
         self.insp_launch_btn.setMinimumWidth(130)
         self.insp_launch_btn.clicked.connect(self._launch_selected)
 
         self.insp_cfg_btn = QPushButton("Configure →")
         self.insp_cfg_btn.setObjectName("secondaryBtn")
-        self.insp_cfg_btn.setFixedHeight(40)
+        self.insp_cfg_btn.setFixedHeight(35)
         self.insp_cfg_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.insp_cfg_btn.clicked.connect(lambda: self._open_instance_detail(self._selected_idx))
 
         act_row.addWidget(self.insp_launch_btn, 1)
         act_row.addWidget(self.insp_cfg_btn, 1)
-        ins_l.addLayout(act_row)
+        ins_outer.addLayout(act_row)
 
         split.addWidget(inspector, 3)
         root.addLayout(split, 1)
@@ -5800,6 +6273,7 @@ class LowCoreShellWindow(QMainWindow):
         title = QLabel("Mod Hub")
         title.setFont(_make_font(20, 800))
         title.setStyleSheet("color: #F8FAFC;")
+        self.modhub_title_lbl = title
         ctrl.addWidget(title)
 
         # Independent Mod Hub Instance Switcher (NEVER alters the Home / Play menu's selected instance!)
@@ -5845,6 +6319,7 @@ class LowCoreShellWindow(QMainWindow):
 
         btn_go = IconTileButton("search", "Search Modrinth", size=34, icon_px=16)
         btn_go.clicked.connect(lambda: self._fetch_mods(reset=True))
+        self.btn_mod_search = btn_go
         ctrl.addWidget(btn_go)
 
         self.btn_src_modrinth = QPushButton("Modrinth")
@@ -5880,6 +6355,7 @@ class LowCoreShellWindow(QMainWindow):
         cat_hdr = QLabel("CATEGORIES")
         cat_hdr.setFont(_make_font(8, 700, letter_spacing=1.2))
         cat_hdr.setStyleSheet("color: #64748B; padding: 4px 8px;")
+        self.modhub_cat_hdr = cat_hdr
         cat_l.addWidget(cat_hdr)
 
         self._cat_buttons: Dict[str, QPushButton] = {}
@@ -5901,11 +6377,13 @@ class LowCoreShellWindow(QMainWindow):
         right_col.addWidget(self.mod_status_lbl)
 
         self.mod_scroll = QScrollArea()
+        self.mod_scroll.setObjectName("modHubScroll")
         self.mod_scroll.setWidgetResizable(True)
         self.mod_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.mod_scroll.setStyleSheet("background: transparent;")
+        self.mod_scroll.setStyleSheet("QScrollArea#modHubScroll { background: transparent; border: none; }")
         self.mod_grid_host = QWidget()
-        self.mod_grid_host.setStyleSheet("background: transparent;")
+        self.mod_grid_host.setObjectName("modHubGridHost")
+        self.mod_grid_host.setStyleSheet("QWidget#modHubGridHost { background: transparent; }")
         self.mod_grid = QGridLayout(self.mod_grid_host)
         self.mod_grid.setContentsMargins(0, 0, 8, 12)
         self.mod_grid.setSpacing(12)
@@ -5943,6 +6421,7 @@ class LowCoreShellWindow(QMainWindow):
         back_btn.setIcon(make_vector_icon("back", "#94A3B8", 14))
         back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         back_btn.clicked.connect(lambda: self._switch_tab(1))
+        self.det_back_btn = back_btn
         top.addWidget(back_btn)
         top.addStretch()
         root.addLayout(top)
@@ -6012,6 +6491,7 @@ class LowCoreShellWindow(QMainWindow):
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(12)
         self._kpi_values: Dict[str, QLabel] = {}
+        self._kpi_title_labels: Dict[str, QLabel] = {}
         specs = [
             ("playtime", "Total Playtime", "clock"),
             ("sessions", "Sessions", "play"),
@@ -6032,6 +6512,7 @@ class LowCoreShellWindow(QMainWindow):
             lbl = QLabel(label)
             lbl.setFont(_make_font(9, 600))
             lbl.setStyleSheet("color: #94A3B8;")
+            self._kpi_title_labels[key] = lbl
             top_r.addWidget(ic)
             top_r.addWidget(lbl)
             top_r.addStretch()
@@ -6057,6 +6538,7 @@ class LowCoreShellWindow(QMainWindow):
         lt = QLabel("Activity by Day / Hour")
         lt.setFont(_make_font(12, 700))
         lt.setStyleSheet("color: #F8FAFC;")
+        self.det_act_title = lt
         lh.addWidget(lt)
         lh.addStretch()
         self.btn_act_day = QPushButton("Day")
@@ -6081,6 +6563,7 @@ class LowCoreShellWindow(QMainWindow):
         rt = QLabel("Playtime Trend")
         rt.setFont(_make_font(12, 700))
         rt.setStyleSheet("color: #F8FAFC;")
+        self.det_trend_title = rt
         rh.addWidget(rt)
         rh.addStretch()
         self._range_btns: Dict[str, QPushButton] = {}
@@ -6107,6 +6590,9 @@ class LowCoreShellWindow(QMainWindow):
         top = QHBoxLayout()
         info = QLabel(f"Installed files in /{folder_name}")
         info.setStyleSheet("color: #94A3B8; font-size: 12px;")
+        if not hasattr(self, "_folder_info_labels"):
+            self._folder_info_labels: Dict[str, QLabel] = {}
+        self._folder_info_labels[folder_name] = info
         top.addWidget(info)
         top.addStretch()
 
@@ -6115,27 +6601,34 @@ class LowCoreShellWindow(QMainWindow):
             btn_scan.setObjectName("secondaryBtn")
             btn_scan.setIcon(make_vector_icon("shield", "#FBBF24", 14))
             btn_scan.clicked.connect(self._scan_and_clean_risky_mods)
+            self.det_btn_scan = btn_scan
             top.addWidget(btn_scan)
 
             btn_add = QPushButton(" Browse Mod Hub")
             btn_add.setObjectName("accentBtn")
             btn_add.setIcon(make_vector_icon("plus", _contrast_ink(self._accent), 14))
             btn_add.clicked.connect(lambda: self._switch_tab(2))
+            self.det_btn_browse = btn_add
             top.addWidget(btn_add)
 
         btn_open = QPushButton(" Open Folder")
         btn_open.setObjectName("secondaryBtn")
         btn_open.setIcon(make_vector_icon("folder", "#E2E8F0", 14))
         btn_open.clicked.connect(lambda: self._open_detail_folder(folder_name))
+        if not hasattr(self, "_folder_open_btns"):
+            self._folder_open_btns: Dict[str, QPushButton] = {}
+        self._folder_open_btns[folder_name] = btn_open
         top.addWidget(btn_open)
         lay.addLayout(top)
 
         scroll = QScrollArea()
+        scroll.setObjectName(f"detFolderScroll_{folder_name}")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
+        scroll.setStyleSheet(f"QScrollArea#detFolderScroll_{folder_name} {{ background: transparent; border: none; }}")
         host = QWidget()
-        host.setStyleSheet("background: transparent;")
+        host.setObjectName(f"detFolderHost_{folder_name}")
+        host.setStyleSheet(f"QWidget#detFolderHost_{folder_name} {{ background: transparent; }}")
         v = QVBoxLayout(host)
         v.setContentsMargins(0, 0, 6, 0)
         v.setSpacing(8)
@@ -6158,9 +6651,11 @@ class LowCoreShellWindow(QMainWindow):
         btn_copy = QPushButton("Copy Log")
         btn_copy.setObjectName("secondaryBtn")
         btn_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.logs_view.toPlainText()))
+        self.det_btn_copy = btn_copy
         btn_save = QPushButton("Save Log...")
         btn_save.setObjectName("secondaryBtn")
         btn_save.clicked.connect(self._save_logs_file)
+        self.det_btn_save = btn_save
         bar.addWidget(btn_copy)
         bar.addWidget(btn_save)
         lay.addLayout(bar)
@@ -6178,12 +6673,14 @@ class LowCoreShellWindow(QMainWindow):
 
     def _build_inst_settings_subtab(self) -> QWidget:
         scroll = QScrollArea()
+        scroll.setObjectName("detSettingsScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
+        scroll.setStyleSheet("QScrollArea#detSettingsScroll { background: transparent; border: none; }")
 
         w = QWidget()
-        w.setStyleSheet("background: transparent;")
+        w.setObjectName("detSettingsHost")
+        w.setStyleSheet("QWidget#detSettingsHost { background: transparent; }")
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 8, 6, 12)
         lay.setSpacing(14)
@@ -6211,8 +6708,10 @@ class LowCoreShellWindow(QMainWindow):
 
         btn_save_ram = QPushButton("Save Instance RAM")
         btn_save_ram.setObjectName("accentBtn")
+        btn_save_ram.setFixedHeight(36)
         btn_save_ram.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_save_ram.clicked.connect(self._save_instance_ram)
+        self.det_btn_save_ram = btn_save_ram
         ram_row.addWidget(btn_save_ram)
         cl.addLayout(ram_row)
 
@@ -6222,12 +6721,14 @@ class LowCoreShellWindow(QMainWindow):
         btn_edit.setObjectName("secondaryBtn")
         btn_edit.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_edit.clicked.connect(self._edit_selected_instance)
+        self.det_btn_rename = btn_edit
 
         btn_delete = QPushButton(" Delete Instance")
         btn_delete.setObjectName("dangerBtn")
         btn_delete.setIcon(make_vector_icon("trash", "#FCA5A5", 14))
         btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_delete.clicked.connect(self._delete_detail_instance)
+        self.det_btn_delete = btn_delete
 
         row.addWidget(btn_edit)
         row.addStretch()
@@ -6244,6 +6745,7 @@ class LowCoreShellWindow(QMainWindow):
 
         art_title = QLabel("Instance Cover Artwork")
         art_title.setFont(_make_font(11, 700))
+        self.det_art_title = art_title
         al.addWidget(art_title)
 
         art_sub = QLabel(
@@ -6252,6 +6754,7 @@ class LowCoreShellWindow(QMainWindow):
         )
         art_sub.setWordWrap(True)
         art_sub.setFont(_make_font(9, 500))
+        self.det_art_sub = art_sub
         al.addWidget(art_sub)
 
         art_body = QHBoxLayout()
@@ -6268,16 +6771,18 @@ class LowCoreShellWindow(QMainWindow):
 
         btn_pick_art = QPushButton(" Choose Custom Image...")
         btn_pick_art.setObjectName("accentBtn")
+        btn_pick_art.setFixedHeight(36)
         btn_pick_art.setIcon(make_vector_icon("image", _contrast_ink(self._accent), 14))
         btn_pick_art.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_pick_art.clicked.connect(self._pick_instance_cover_image)
+        btn_pick_art.clicked.connect(lambda: self._pick_instance_cover_image(self._detail_inst_idx))
         self.btn_pick_cover_art = btn_pick_art
         art_btns.addWidget(btn_pick_art)
 
         btn_reset_art = QPushButton("Reset to Mojang Default")
         btn_reset_art.setObjectName("secondaryBtn")
         btn_reset_art.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_reset_art.clicked.connect(self._reset_instance_cover_image)
+        btn_reset_art.clicked.connect(lambda: self._reset_instance_cover_image(self._detail_inst_idx))
+        self.det_btn_reset_art = btn_reset_art
         art_btns.addWidget(btn_reset_art)
         art_btns.addStretch()
         art_body.addLayout(art_btns, 1)
@@ -6292,7 +6797,10 @@ class LowCoreShellWindow(QMainWindow):
 
     def _preview_theme(self, theme_name: str) -> None:
         self._apply_theme_styles(theme_override=theme_name)
-        self._refresh_home(animate_hero=False)
+        if self.stack.currentIndex() == 0:
+            self._refresh_home(animate_hero=False)
+        else:
+            self._home_dirty = True
 
     def _apply_theme_styles(self, theme_override: Optional[str] = None) -> None:
         self._theme = self._resolve_theme(override_name=theme_override)
@@ -6320,11 +6828,13 @@ class LowCoreShellWindow(QMainWindow):
         if self.onboarding is not None:
             self.onboarding.set_radius(rad)
 
-        # Configure live RGB theme animation engine (Issue 2)
+        # Configure live RGB theme animation engine
         self._sync_rgb_engine()
 
         if self.wardrobe_page is not None:
             self.wardrobe_page.set_theme(t)
+        if self.replay_page is not None:
+            self.replay_page.set_theme(t)
         if self.console_page is not None:
             self.console_page.set_theme(t)
         if self.premium_page is not None:
@@ -6360,6 +6870,7 @@ class LowCoreShellWindow(QMainWindow):
         self.hero_launch_btn.set_colors(self._accent, self._companion)
         if hasattr(self, "home_new_btn"):
             self.home_new_btn.setIcon(make_vector_icon("plus", ink, 13))
+            self.home_new_btn.setVisible(True)
         if hasattr(self, "home_import_btn"):
             self.home_import_btn.setIcon(make_vector_icon("import", text, 13))
         if hasattr(self, "home_dock_title"):
@@ -6380,11 +6891,39 @@ class LowCoreShellWindow(QMainWindow):
         self._apply_theme_to_modhub_page()
         self._apply_theme_to_detail_page()
 
+        theme_sig = (
+            theme_override or self._active_theme_name,
+            rad,
+            bool(self._rgb_stops),
+            text,
+            bg,
+            card_bg,
+            border,
+            self._accent,
+            accent_hover,
+            ink,
+        )
+        if theme_sig == self._applied_shell_theme_sig:
+            return
+        self._applied_shell_theme_sig = theme_sig
+
         is_rgb_now = bool(self._rgb_stops)
+        is_light = bool(t.get("is_light", False))
         title_bg = _rgba_css(bg, 0.74 if is_rgb_now else 0.96)
         dock_bg = _rgba_css(bg, 0.62 if is_rgb_now else 0.72)
         card_glass_bg = _rgba_css(card_bg, 0.72 if is_rgb_now else 0.84)
         sub_glass_bg = _rgba_css(input_bg, 0.72 if is_rgb_now else 0.84)
+        card_border = "rgba(15, 23, 42, 0.14)" if is_light else "rgba(255, 255, 255, 0.14)"
+        sub_border = "rgba(15, 23, 42, 0.16)" if is_light else "rgba(255, 255, 255, 0.15)"
+        btn_border = "rgba(15, 23, 42, 0.24)" if is_light else "rgba(255, 255, 255, 0.24)"
+        ghost_border = "rgba(15, 23, 42, 0.18)" if is_light else "rgba(255, 255, 255, 0.16)"
+        accent_outline = "rgba(15, 23, 42, 0.30)" if is_light else "rgba(255, 255, 255, 0.34)"
+        btn_bg = (
+            "rgba(255, 255, 255, 0.065)"
+            if (not is_light and _hex_to_qcolor(pill_bg).lightness() < 34)
+            else pill_bg
+        )
+        btn_hover_bg = _rgba_css(self._accent, 0.14) if not is_light else _rgba_css(self._accent, 0.10)
         self.setStyleSheet(f"""
             QWidget#lowcoreRoot {{ background-color: transparent; color: {text}; }}
             QWidget#pageBg {{
@@ -6405,13 +6944,13 @@ class LowCoreShellWindow(QMainWindow):
             QPushButton#bannerActionBtn {{
                 background-color: {self._accent};
                 color: {ink};
-                border: none;
+                border: 1.5px solid {accent_outline};
                 border-radius: 7px;
                 padding: 0 12px;
                 font-weight: 800;
                 font-size: 8pt;
             }}
-            QPushButton#bannerActionBtn:hover {{ background-color: {accent_hover}; }}
+            QPushButton#bannerActionBtn:hover {{ background-color: {accent_hover}; border-color: {ink}; }}
             QPushButton#bannerGhostBtn {{
                 background-color: transparent;
                 color: {text_sub};
@@ -6424,12 +6963,12 @@ class LowCoreShellWindow(QMainWindow):
             QPushButton#bannerGhostBtn:hover {{ color: {text}; border-color: {self._accent}; }}
             QFrame#homeInstancesDock {{
                 background-color: {dock_bg};
-                border: 1px solid {_rgba_css(border, 0.85)};
+                border: 1px solid {card_border};
                 border-radius: 16px;
             }}
             QFrame#biomePickerPill {{
                 background-color: {_rgba_css(bg, 0.76)};
-                border: 1px solid {_rgba_css(border, 0.90)};
+                border: 1px solid {btn_border};
                 border-radius: 12px;
             }}
             QLabel#homeCountPill {{
@@ -6439,7 +6978,7 @@ class LowCoreShellWindow(QMainWindow):
                 border-radius: 8px;
                 padding: 1px 8px;
             }}
-            QFrame#profileChip {{ background-color: {pill_bg}; border: 1px solid {border}; border-radius: 9px; }}
+            QFrame#profileChip {{ background-color: {btn_bg}; border: 1px solid {btn_border}; border-radius: 9px; }}
             QFrame#profileChip:hover {{ background-color: {pill_hover}; border-color: {self._accent}; }}
             QLabel {{ color: {text}; }}
             QLabel#heroPill {{
@@ -6449,31 +6988,47 @@ class LowCoreShellWindow(QMainWindow):
                 padding: 5px 14px;
                 color: {self._accent};
             }}
-            QFrame#glassCard {{ background-color: {card_glass_bg}; border: 1px solid {border}; border-radius: 14px; }}
-            QFrame#subCard {{ background-color: {sub_glass_bg}; border: 1px solid {border}; border-radius: 10px; }}
-            QPushButton#accentBtn {{ background-color: {self._accent}; color: {ink}; border: none; border-radius: 9px; padding: 6px 14px; font-weight: 700; }}
-            QPushButton#accentBtn:hover {{ background-color: {accent_hover}; }}
-            QPushButton#secondaryBtn {{ background-color: {pill_bg}; color: {text}; border: 1px solid {border}; border-radius: 9px; padding: 6px 12px; font-weight: 600; }}
-            QPushButton#secondaryBtn:hover {{ background-color: {pill_hover}; border-color: {self._accent}; }}
-            QPushButton#ghostBtn {{ background-color: transparent; color: {text_sub}; border: none; padding: 6px 10px; font-weight: 600; }}
-            QPushButton#ghostBtn:hover {{ color: {text}; }}
+            QFrame#glassCard {{ background-color: {card_glass_bg}; border: 1px solid {card_border}; border-radius: 14px; }}
+            QFrame#subCard {{ background-color: {sub_glass_bg}; border: 1px solid {sub_border}; border-radius: 10px; }}
+            QPushButton#accentBtn {{
+                background-color: {self._accent};
+                color: {ink};
+                border: 1.5px solid {accent_outline};
+                border-radius: 9px;
+                padding: 5px 14px;
+                font-weight: 700;
+            }}
+            QPushButton#accentBtn:hover {{ background-color: {accent_hover}; border-color: {ink}; }}
+            QPushButton#secondaryBtn {{ background-color: {btn_bg}; color: {text}; border: 1px solid {btn_border}; border-radius: 9px; padding: 6px 12px; font-weight: 600; }}
+            QPushButton#secondaryBtn:hover {{ background-color: {btn_hover_bg}; border-color: {self._accent}; }}
+            QPushButton#folderBtn {{ background-color: {btn_bg}; color: {text}; border: 1px solid {btn_border}; border-radius: 8px; padding: 4px 8px; font-weight: 600; font-size: 8.5pt; text-align: left; }}
+            QPushButton#folderBtn:hover {{ background-color: {btn_hover_bg}; border-color: {self._accent}; }}
+            QPushButton#ghostBtn {{ background-color: transparent; color: {text_sub}; border: 1px solid {ghost_border}; border-radius: 8px; padding: 6px 10px; font-weight: 600; }}
+            QPushButton#ghostBtn:hover {{ color: {text}; border-color: {self._accent}; background-color: {btn_hover_bg}; }}
             QPushButton#dangerBtn {{ background-color: rgba(239, 68, 68, 0.14); color: #FCA5A5; border: 1px solid rgba(239, 68, 68, 0.42); border-radius: 9px; padding: 8px 16px; font-weight: 700; }}
             QPushButton#dangerBtn:hover {{ background-color: rgba(239, 68, 68, 0.28); }}
-            QPushButton#segBtn {{ background-color: {card_bg}; color: {text_sub}; border: 1px solid {border}; border-radius: 8px; padding: 6px 12px; font-weight: 600; }}
+            QPushButton#segBtn {{ background-color: {btn_bg}; color: {text_sub}; border: 1px solid {btn_border}; border-radius: 8px; padding: 6px 12px; font-weight: 600; }}
             QPushButton#segBtn:hover {{ color: {text}; border-color: {self._accent}; }}
             QPushButton#segBtnActive {{ background-color: {_rgba_css(self._accent, 0.22)}; color: {self._accent}; border: 1px solid {_rgba_css(self._accent, 0.65)}; border-radius: 8px; padding: 6px 12px; font-weight: 700; }}
-            QPushButton#catBtn {{ background: transparent; color: {text_sub}; border: none; border-radius: 9px; padding: 9px 12px; text-align: left; font-weight: 600; }}
-            QPushButton#catBtn:hover {{ background-color: {pill_hover}; color: {text}; }}
+            QPushButton#catBtn {{ background: transparent; color: {text_sub}; border: 1px solid transparent; border-radius: 9px; padding: 9px 12px; text-align: left; font-weight: 600; }}
+            QPushButton#catBtn:hover {{ background-color: {pill_hover}; color: {text}; border-color: {ghost_border}; }}
             QPushButton#catBtnActive {{ background-color: {_rgba_css(self._accent, 0.18)}; color: {self._accent}; border: 1px solid {_rgba_css(self._accent, 0.45)}; border-radius: 9px; padding: 9px 12px; text-align: left; font-weight: 700; }}
-            QLineEdit, QSpinBox {{ background-color: {input_bg}; border: 1px solid {border}; border-radius: 9px; padding: 7px 12px; color: {text}; }}
+            QLineEdit, QSpinBox {{ background-color: {input_bg}; border: 1px solid {btn_border}; border-radius: 9px; padding: 7px 12px; color: {text}; }}
             QLineEdit:focus, QSpinBox:focus {{ border-color: {self._accent}; }}
             QCheckBox {{ color: {text}; spacing: 8px; }}
             QProgressBar {{ background-color: {_rgba_css(border, 0.7)}; border: none; border-radius: 3px; }}
             QProgressBar::chunk {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {self._accent}, stop:1 {self._companion}); border-radius: 3px; }}
             QScrollBar:vertical {{ background: transparent; width: 7px; margin: 2px; }}
-            QScrollBar::handle:vertical {{ background: {border}; border-radius: 3px; min-height: 28px; }}
+            QScrollBar::handle:vertical {{ background: {btn_border}; border-radius: 3px; min-height: 28px; }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
         """)
+        for _acc_btn_attr in ("home_new_btn", "new_inst_btn", "det_btn_browse", "det_btn_save_ram", "btn_pick_cover_art"):
+            _b = getattr(self, _acc_btn_attr, None)
+            if _b is not None:
+                _repolish(_b)
+                if _acc_btn_attr == "new_inst_btn":
+                    _b.setVisible(True)
+                _b.update()
 
     def _apply_theme_to_instances_page(self) -> None:
         if self.instances_page is None:
@@ -6481,25 +7036,66 @@ class LowCoreShellWindow(QMainWindow):
         t = self._theme
         text = t.get("text", "#F8FAFC")
         text_sub = t.get("text_sub", "#94A3B8")
-        border = t.get("border", "#1F2937")
+        is_light = bool(t.get("is_light", False))
+        sub_border = "rgba(15, 23, 42, 0.18)" if is_light else "rgba(255, 255, 255, 0.20)"
         input_bg = t.get("input_bg", "#0D1117")
         ink = t.get("accent_text") or _contrast_ink(self._accent)
         self.insp_launch_btn.set_colors(self._accent, self._companion)
+        if hasattr(self, "inst_hdr"):
+            self.inst_hdr.setStyleSheet(f"color: {text}; background: transparent;")
+        if hasattr(self, "inst_back_btn"):
+            self.inst_back_btn.setIcon(make_vector_icon("back", text_sub, 14))
+        if hasattr(self, "inst_imp_btn"):
+            self.inst_imp_btn.setIcon(make_vector_icon("import", text, 14))
         if hasattr(self, "new_inst_btn"):
             self.new_inst_btn.setIcon(make_vector_icon("plus", ink, 14))
+            _repolish(self.new_inst_btn)
+            self.new_inst_btn.setVisible(True)
+            self.new_inst_btn.update()
+        if hasattr(self, "insp_set_img_btn"):
+            self.insp_set_img_btn.setIcon(make_vector_icon("image", text, 13))
+        if hasattr(self, "insp_opt_btn"):
+            self.insp_opt_btn.setIcon(make_vector_icon("bolt", text, 14))
+        for fb, fico, _ikey, _flbl in getattr(self, "_insp_folder_btns", []):
+            fb.setIcon(make_vector_icon(fico, self._accent, 12))
         self.insp_title.setStyleSheet(f"color: {text}; background: transparent;")
         self.insp_desc.setStyleSheet(f"color: {text_sub}; background: transparent;")
+        for hdr_attr in ("insp_ver_key_lbl", "insp_info_hdr", "insp_folders_hdr"):
+            if hasattr(self, hdr_attr):
+                getattr(self, hdr_attr).setStyleSheet(f"color: {text_sub}; background: transparent; letter-spacing: 0.6px;")
+        for kl, _ikey, _ititle in getattr(self, "_insp_info_keys", []):
+            kl.setStyleSheet(f"color: {text_sub}; background: transparent;")
+        for vl in getattr(self, "_insp_info_vals", {}).values():
+            vl.setStyleSheet(f"color: {text}; background: transparent;")
         for lbl in (self.insp_ram_lbl, self.insp_java_lbl, self.insp_mods_lbl):
             lbl.setStyleSheet(f"color: {text}; background: transparent;")
-        self.insp_ver_pill.setStyleSheet(
-            f"background: {input_bg}; border: 1px solid {border}; color: {text}; padding: 5px 10px; border-radius: 7px;"
+        tag_css = (
+            f"background: {_rgba_css(self._accent, 0.14)}; color: {self._accent}; "
+            f"border: 1px solid {_rgba_css(self._accent, 0.35)}; border-radius: 6px; padding: 2px 7px;"
         )
+        for tlbl in getattr(self, "_insp_tag_labels", []):
+            tlbl.setStyleSheet(tag_css)
+        self.insp_ver_pill.setStyleSheet(
+            f"background: {input_bg}; border: 1px solid {sub_border}; color: {text}; padding: 3px 9px; border-radius: 7px;"
+        )
+        for card in getattr(self, "_inst_grid_cards", []):
+            try:
+                card.set_live_accent(self._accent)
+            except RuntimeError:
+                pass
 
     def _apply_theme_to_modhub_page(self) -> None:
         if self.modhub_page is None:
             return
         t = self._theme
+        text = t.get("text", "#F8FAFC")
         text_sub = t.get("text_sub", "#94A3B8")
+        if hasattr(self, "modhub_title_lbl"):
+            self.modhub_title_lbl.setStyleSheet(f"color: {text}; background: transparent;")
+        if hasattr(self, "modhub_cat_hdr"):
+            self.modhub_cat_hdr.setStyleSheet(f"color: {text_sub}; padding: 4px 8px; background: transparent;")
+        if hasattr(self, "mod_status_lbl"):
+            self.mod_status_lbl.setStyleSheet(f"color: {text_sub}; font-size: 12px; background: transparent;")
         if hasattr(self, "mod_inst_cb"):
             self.mod_inst_cb.set_theme(t)
         if hasattr(self, "mod_inst_tag"):
@@ -6525,6 +7121,12 @@ class LowCoreShellWindow(QMainWindow):
         self.chart_trend.set_colors(self._accent, self._companion)
         if hasattr(self, "btn_pick_cover_art"):
             self.btn_pick_cover_art.setIcon(make_vector_icon("image", ink, 14))
+            _repolish(self.btn_pick_cover_art)
+        if hasattr(self, "det_btn_browse"):
+            self.det_btn_browse.setIcon(make_vector_icon("plus", ink, 14))
+            _repolish(self.det_btn_browse)
+        if hasattr(self, "det_btn_save_ram"):
+            _repolish(self.det_btn_save_ram)
         self.det_title.setStyleSheet(f"color: {text}; background: transparent;")
         self.det_sub.setStyleSheet(f"color: {text_sub}; background: transparent;")
         self.logs_view.setStyleSheet(
@@ -6561,26 +7163,26 @@ class LowCoreShellWindow(QMainWindow):
 
             def _discard_and_leave() -> None:
                 self.settings_page.discard_changes()
+                if self._preview_lang_override is not None:
+                    self._preview_lang_override = None
+                    self._apply_language_texts()
                 self._switch_tab(index, animate=animate, _force_leave_settings=True)
 
             self.modal.show_message(
-                title="Unsaved Settings",
-                body="You made changes in Settings that haven't been saved yet. Would you like to save them before leaving?",
+                title=self._tr("ui_unsaved_changes", "Unsaved Settings"),
+                body=self._tr(
+                    "ui_unsaved_settings_body",
+                    "You made changes in Settings that haven't been saved yet. Would you like to save them before leaving?",
+                ),
                 icon_kind="gear",
                 tone="warn",
                 buttons=[
-                    ("Stay", "secondary", lambda: None),
-                    ("Discard Changes", "danger", _discard_and_leave),
-                    ("Save & Leave", "primary", _save_and_leave),
+                    (self._tr("ui_stay", "Stay"), "secondary", lambda: None),
+                    (self._tr("ui_discard_changes", "Discard Changes"), "danger", _discard_and_leave),
+                    (self._tr("ui_save_and_leave", "Save & Leave"), "primary", _save_and_leave),
                 ],
             )
             return
-
-        if prev == 1 and index != 1:
-            self.pix_cache.purge_scope("grid")
-        elif prev == 2 and index != 2:
-            self.pix_cache.purge_scope("modhub")
-            self.pix_cache.purge_scope("modhub_blur")
 
         # Lazily mount secondary tabs right before displaying them (keeps boot instant & RAM ultra-low)
         if index == 1:
@@ -6597,17 +7199,22 @@ class LowCoreShellWindow(QMainWindow):
             self._ensure_premium_page()
         elif index == 7:
             self._ensure_settings_page()
+        elif index == 8:
+            self._ensure_replay_page()
 
-        if 0 <= index < len(self.nav_tabs):
+        nav_map = getattr(self, "_nav_stack_indices", list(range(len(self.nav_tabs))))
+        if index in nav_map:
             self._prev_tab_before_settings = index
         for i, tab in enumerate(self.nav_tabs):
-            tab.set_active(i == index)
+            tab_stack_idx = nav_map[i] if i < len(nav_map) else i
+            tab.set_active(tab_stack_idx == index)
 
         self.stack.setCurrentIndex(index, animate=animate)
         self.hero_canvas.set_ambient_active(index == 0 and self.isActiveWindow() and not self.isMinimized())
 
         if index == 0:
-            self._refresh_home(animate_hero=False)
+            if self._home_dirty:
+                self._refresh_home(animate_hero=False)
         elif index == 1:
             self._refresh_instances_view()
         elif index == 2:
@@ -6616,9 +7223,24 @@ class LowCoreShellWindow(QMainWindow):
                 self._mod_loaded_once = True
                 QTimer.singleShot(15, lambda: self._fetch_mods(reset=True))
             elif self._mod_hits:
-                # Re-scan installed badges in case files changed in Stats/folder
-                self._mod_installed_cache.clear()
-                self._render_mod_hits()
+                inst = self._modhub_instance()
+                sub_dir = os.path.join(inst.get("path", ""), self._target_subfolder_for_type())
+                try:
+                    sub_mtime = os.path.getmtime(sub_dir) if os.path.isdir(sub_dir) else -1.0
+                except OSError:
+                    sub_mtime = -1.0
+                sig = (
+                    self._modhub_instance_key(inst),
+                    sub_mtime,
+                    self._active_theme_name,
+                    self._accent,
+                    self._mod_type,
+                    self._mod_view_mode,
+                    self._current_lang_code(),
+                )
+                if sig != self._mod_last_render_sig:
+                    self._mod_installed_cache.clear()
+                    self._render_mod_hits()
         elif index == 3:
             self._ensure_wardrobe_page().refresh_profile(force=False)
         elif index == 4:
@@ -6628,10 +7250,13 @@ class LowCoreShellWindow(QMainWindow):
             self._ensure_premium_page().sync_from_config()
         elif index == 7:
             self._ensure_settings_page().sync_from_config()
+        elif index == 8:
+            self._ensure_replay_page().refresh(reload_instances=True)
 
     def _open_instance_detail(self, idx: int) -> None:
         self._selected_idx = max(0, min(idx, len(self._instances) - 1))
         self._detail_inst_idx = self._selected_idx
+        self._save_selected_instance()
         self._switch_tab(4)
 
     def _switch_detail_subtab(self, idx: int) -> None:
@@ -6662,18 +7287,24 @@ class LowCoreShellWindow(QMainWindow):
             self._render_mod_hits()
         elif cur == 4:
             self._refresh_detail_view()
+        elif cur == 8 and self.replay_page is not None:
+            self.replay_page.refresh(reload_instances=True)
         self._sync_discord_menu_rpc()
 
     def _refresh_profile_chip(self) -> None:
         acc = _cfg_get_active_account(self.cfg)
         if not acc:
-            self.profile_name_lbl.setText("Sign In")
-            self.profile_badge_lbl.setText("Add Account")
+            self.profile_name_lbl.setText(self._tr("ui_sign_in", "Sign In"))
+            self.profile_badge_lbl.setText(self._tr("ui_add_account", "Add Account"))
             self.avatar_lbl.setPixmap(load_lowcore_logo(22))
             return
 
         name = acc.get("name", "Player")
-        atype = "Microsoft" if acc.get("type") in ("ms", "microsoft") else "Cracked"
+        atype = (
+            self._tr("ui_microsoft", "Microsoft")
+            if acc.get("type") in ("ms", "microsoft")
+            else self._tr("ui_cracked", "Cracked")
+        )
         self.profile_name_lbl.setText(name)
         self.profile_badge_lbl.setText(f"· {atype}")
         if hasattr(self, "hero_canvas"):
@@ -6687,7 +7318,12 @@ class LowCoreShellWindow(QMainWindow):
 
         try:
             from core.avatar_service import AvatarService
-            pm = AvatarService.get_avatar(acc, size=24, on_ready=_on_avatar, blocking=False)
+            pm = AvatarService.get_avatar(
+                acc,
+                size=24,
+                on_ready=self._profile_avatar_ready.emit,
+                blocking=False,
+            )
             if pm and not pm.isNull():
                 _on_avatar(pm)
         except Exception:
@@ -6750,9 +7386,12 @@ class LowCoreShellWindow(QMainWindow):
         elif cur == 4 and self.detail_page is not None:
             self.det_launch_btn.set_colors(c1, c2)
 
-        if 0 <= cur < len(self.nav_tabs):
-            t = self._theme
-            self.nav_tabs[cur].set_theme_accent(c1, t.get("text", "#F8FAFC"), t.get("text_sub", "#94A3B8"))
+        nav_map = getattr(self, "_nav_stack_indices", list(range(len(self.nav_tabs))))
+        if cur in nav_map:
+            nav_i = nav_map.index(cur)
+            if 0 <= nav_i < len(self.nav_tabs):
+                t = self._theme
+                self.nav_tabs[nav_i].set_theme_accent(c1, t.get("text", "#F8FAFC"), t.get("text_sub", "#94A3B8"))
 
     def _refresh_home(self, animate_hero: bool = True) -> None:
         inst = self._current_instance()
@@ -6766,7 +7405,9 @@ class LowCoreShellWindow(QMainWindow):
         self.hero_canvas.set_instance(self._selected_idx, custom_image=custom_img, mc_version=ver, animate=animate_hero)
         self.hero_pill.setText(f"LowCore Engine  •  {loader} {ver}")
         self.hero_title.setText(name)
-        self.hero_sub.setText(f"{ram_mb} MB RAM  •  {mods_cnt} Mods  •  Safe Multiplayer Mode")
+        mods_str = self._tr("ui_mods_count", "{count} Mods", count=mods_cnt)
+        mp_str = self._tr("ui_safe_mp_mode", "Safe Multiplayer Mode")
+        self.hero_sub.setText(f"{ram_mb} MB RAM  •  {mods_str}  •  {mp_str}")
         if hasattr(self, "home_inst_count"):
             self.home_inst_count.setText(str(len(self._instances)))
 
@@ -6779,10 +7420,11 @@ class LowCoreShellWindow(QMainWindow):
         # Reuse existing dock cards in-place whenever the instance count is unchanged (eliminates tab-switch lag!)
         if len(self._home_dock_cards) == len(self._instances):
             for idx, (card, it) in enumerate(zip(self._home_dock_cards, self._instances)):
+                c_mods = self._tr("ui_mods_count", "{count} Mods", count=self._count_mods(it))
                 card.update_card(
                     index=idx,
                     title=it.get("name", "Instance"),
-                    subtitle=f"{it.get('version', '1.21.4')} · {self._count_mods(it)} mods",
+                    subtitle=f"{it.get('version', '1.21.4')} · {c_mods}",
                     loader=it.get("loader", "Fabric"),
                     accent=live_accent,
                     selected=(idx == self._selected_idx),
@@ -6797,10 +7439,11 @@ class LowCoreShellWindow(QMainWindow):
                     item.widget().deleteLater()
 
             for idx, it in enumerate(self._instances):
+                c_mods = self._tr("ui_mods_count", "{count} Mods", count=self._count_mods(it))
                 card = ArtworkInstanceCard(
                     index=idx,
                     title=it.get("name", "Instance"),
-                    subtitle=f"{it.get('version', '1.21.4')} · {self._count_mods(it)} mods",
+                    subtitle=f"{it.get('version', '1.21.4')} · {c_mods}",
                     loader=it.get("loader", "Fabric"),
                     variant_idx=idx,
                     cache=self.pix_cache,
@@ -6813,48 +7456,84 @@ class LowCoreShellWindow(QMainWindow):
                 )
                 card.clicked.connect(self._on_dock_select)
                 card.double_clicked.connect(self._open_instance_detail)
+                card.custom_image_requested.connect(self._pick_instance_cover_image)
+                card.reset_image_requested.connect(self._reset_instance_cover_image)
                 self.dock_col.addWidget(card)
                 self._home_dock_cards.append(card)
 
             self.dock_col.addStretch(1)
+        self._home_dirty = False
 
     def _on_dock_select(self, idx: int) -> None:
-        self._selected_idx = idx
+        self._selected_idx = max(0, min(idx, len(self._instances) - 1))
+        self._save_selected_instance()
         self._refresh_home(animate_hero=True)
         self._sync_discord_menu_rpc()
 
     def _refresh_instances_view(self) -> None:
         if self.instances_page is None:
             return
-        while self.inst_grid.count():
-            item = self.inst_grid.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        # Reuse existing grid cards in-place when count is unchanged -> 0 allocation, instant tab open!
+        if len(self._inst_grid_cards) == len(self._instances):
+            self.inst_grid_host.setUpdatesEnabled(False)
+            try:
+                for idx, (card, inst) in enumerate(zip(self._inst_grid_cards, self._instances)):
+                    c_mods = self._tr("ui_mods_count", "{count} Mods", count=self._count_mods(inst))
+                    card.update_card(
+                        index=idx,
+                        title=inst.get("name", "Instance"),
+                        subtitle=f"Minecraft {inst.get('version', '1.21.4')} · {c_mods}",
+                        loader=inst.get("loader", "Fabric"),
+                        accent=self._accent,
+                        selected=(idx == self._selected_idx),
+                        custom_image=str(inst.get("custom_image") or ""),
+                        mc_version=str(inst.get("version") or ""),
+                    )
+            finally:
+                self.inst_grid_host.setUpdatesEnabled(True)
+            self._refresh_inspector()
+            return
 
-        for idx, inst in enumerate(self._instances):
-            card = ArtworkInstanceCard(
-                index=idx,
-                title=inst.get("name", "Instance"),
-                subtitle=f"Minecraft {inst.get('version', '1.21.4')} · {self._count_mods(inst)} mods",
-                loader=inst.get("loader", "Fabric"),
-                variant_idx=idx,
-                cache=self.pix_cache,
-                cache_scope="grid",
-                accent=self._accent,
-                selected=(idx == self._selected_idx),
-                height=148,
-                custom_image=str(inst.get("custom_image") or ""),
-                mc_version=str(inst.get("version") or ""),
-            )
-            card.clicked.connect(self._on_grid_select)
-            card.double_clicked.connect(self._open_instance_detail)
-            self.inst_grid.addWidget(card, idx // 2, idx % 2)
+        self.inst_grid_host.setUpdatesEnabled(False)
+        try:
+            self._inst_grid_cards.clear()
+            while self.inst_grid.count():
+                item = self.inst_grid.takeAt(0)
+                if item.widget():
+                    item.widget().deleteLater()
 
-        self.inst_grid.setRowStretch((len(self._instances) + 1) // 2 + 1, 1)
+            for idx, inst in enumerate(self._instances):
+                c_mods = self._tr("ui_mods_count", "{count} Mods", count=self._count_mods(inst))
+                card = ArtworkInstanceCard(
+                    index=idx,
+                    title=inst.get("name", "Instance"),
+                    subtitle=f"Minecraft {inst.get('version', '1.21.4')} · {c_mods}",
+                    loader=inst.get("loader", "Fabric"),
+                    variant_idx=idx,
+                    cache=self.pix_cache,
+                    cache_scope="grid",
+                    accent=self._accent,
+                    selected=(idx == self._selected_idx),
+                    height=148,
+                    custom_image=str(inst.get("custom_image") or ""),
+                    mc_version=str(inst.get("version") or ""),
+                )
+                card.clicked.connect(self._on_grid_select)
+                card.double_clicked.connect(self._open_instance_detail)
+                card.custom_image_requested.connect(self._pick_instance_cover_image)
+                card.reset_image_requested.connect(self._reset_instance_cover_image)
+                self.inst_grid.addWidget(card, idx // 2, idx % 2)
+                self._inst_grid_cards.append(card)
+
+            self.inst_grid.setRowStretch((len(self._instances) + 1) // 2 + 1, 1)
+        finally:
+            self.inst_grid_host.setUpdatesEnabled(True)
         self._refresh_inspector()
 
     def _on_grid_select(self, idx: int) -> None:
-        self._selected_idx = idx
+        self._selected_idx = max(0, min(idx, len(self._instances) - 1))
+        self._save_selected_instance()
+        self._home_dirty = True
         self._refresh_instances_view()
 
     def _refresh_inspector(self) -> None:
@@ -6868,25 +7547,55 @@ class LowCoreShellWindow(QMainWindow):
         mods_cnt = self._count_mods(inst)
 
         self.insp_banner.set_instance(self._selected_idx, custom_image=custom_img, mc_version=ver)
-        self.insp_title.setText(inst.get("name", "Instance"))
+        if hasattr(self, "insp_reset_img_btn"):
+            self.insp_reset_img_btn.setVisible(bool(custom_img and os.path.isfile(custom_img)))
+        inst_name = str(inst.get("name", "Instance"))
+        inst_path = str(inst.get("path", "") or "")
+        self.insp_title.setText(inst_name)
         self.insp_ram_lbl.setText(f"{ram_mb} MB")
         self.insp_java_lbl.setText("Java 21" if ver >= "1.20.5" else "Java 17")
-        self.insp_mods_lbl.setText(f"{mods_cnt} Mods")
+        self.insp_mods_lbl.setText(self._tr("ui_mods_count", "{count} Mods", count=mods_cnt))
         self.insp_ver_pill.setText(f"{ver}  ·  {loader}")
 
-        while self.insp_tags_row.count():
-            item = self.insp_tags_row.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        for tag in ("Low-End Boost", loader, "Isolated"):
-            lbl = QLabel(tag)
-            lbl.setFont(_make_font(8, 700))
-            lbl.setStyleSheet(
-                f"background: {_rgba_css(self._accent, 0.14)}; color: {self._accent}; "
-                f"border: 1px solid {_rgba_css(self._accent, 0.35)}; border-radius: 6px; padding: 3px 8px;"
-            )
-            self.insp_tags_row.addWidget(lbl)
-        self.insp_tags_row.addStretch()
+        # Populate live Instance Info metrics using cached folder entry counts (fast, zero UI hitch)
+        info_vals = getattr(self, "_insp_info_vals", {})
+        if info_vals:
+            try:
+                summary = self.stats.summarize(inst_name)
+                play_sec = int(summary.get("total_seconds", 0))
+                sess_cnt = int(summary.get("sessions", 0))
+            except Exception:
+                play_sec, sess_cnt = 0, 0
+
+            worlds_cnt = self._count_entries_cached(inst_path, "saves", dirs_only=True)
+            packs_cnt = self._count_entries_cached(inst_path, "resourcepacks")
+            shaders_cnt = self._count_entries_cached(inst_path, "shaderpacks")
+            folder_disp = os.path.basename(inst_path) if inst_path else "—"
+            if len(folder_disp) > 22:
+                folder_disp = folder_disp[:19] + "..."
+
+            run_lbl = self._tr("ui_run", "run") if sess_cnt == 1 else self._tr("ui_runs", "runs")
+            w_lbl = self._tr("ui_worlds", "Worlds")
+            p_lbl = self._tr("ui_packs", "Packs")
+            s_lbl = self._tr("ui_shaders", "Shaders")
+            info_vals["playtime"].setText(_format_duration_compact(play_sec))
+            info_vals["sessions"].setText(f"{sess_cnt} {run_lbl}")
+            info_vals["content"].setText(f"{worlds_cnt} {w_lbl} · {packs_cnt} {p_lbl} · {shaders_cnt} {s_lbl}")
+            info_vals["folder"].setText(f"instances/{folder_disp}")
+            info_vals["folder"].setToolTip(inst_path)
+
+        tag_texts = (
+            self._tr("ui_low_end_boost", "Low-End Boost"),
+            str(loader or "Fabric"),
+            self._tr("ui_isolated", "Isolated"),
+        )
+        tag_css = (
+            f"background: {_rgba_css(self._accent, 0.14)}; color: {self._accent}; "
+            f"border: 1px solid {_rgba_css(self._accent, 0.35)}; border-radius: 6px; padding: 2px 7px;"
+        )
+        for lbl, ttxt in zip(getattr(self, "_insp_tag_labels", []), tag_texts):
+            lbl.setText(ttxt)
+            lbl.setStyleSheet(tag_css)
 
     def _refresh_detail_view(self) -> None:
         if self.detail_page is None:
@@ -6898,7 +7607,13 @@ class LowCoreShellWindow(QMainWindow):
         custom_img = str(inst.get("custom_image") or "")
 
         self.det_title.setText(name)
-        self.det_sub.setText(f"{loader} {ver}  •  Isolated instance telemetry, mods, and runtime tuning")
+        det_sub_tpl = self._tr(
+            "ui_detail_sub",
+            "{loader} {ver}  •  Isolated instance telemetry, mods, and runtime tuning",
+            loader=loader,
+            ver=ver,
+        )
+        self.det_sub.setText(det_sub_tpl)
 
         summary = self.stats.summarize(name)
         self._kpi_values["playtime"].setText(_format_duration_compact(int(summary.get("total_seconds", 0))))
@@ -7419,10 +8134,19 @@ class LowCoreShellWindow(QMainWindow):
         ac = self._accent
         ink = t.get("accent_text") or _contrast_ink(ac)
         ac_hov = t.get("accent_hover") or _hex_to_qcolor(ac).lighter(112).name()
+        is_light = bool(t.get("is_light", False))
+        btn_outline = "rgba(15, 23, 42, 0.30)" if is_light else "rgba(255, 255, 255, 0.34)"
         is_list = (self._mod_view_mode == "list")
         cols = 1 if is_list else 3
         pending_icons: List[Tuple[str, str]] = []
         matched_installed = 0
+
+        installed_txt = self._clean_installed_label(self._tr("ui_installed", "✓ Installed"))
+        install_txt = self._tr("ui_install", "+ Install")
+        read_more_txt = self._tr("ui_read_more", "Read more")
+        downloads_word = self._tr("ui_downloads", "downloads")
+        by_word = self._tr("ui_by", "by")
+        open_modrinth_tip = self._tr("ui_open_modrinth", "Open on Modrinth")
 
         self.mod_grid_host.setUpdatesEnabled(False)
         try:
@@ -7442,18 +8166,14 @@ class LowCoreShellWindow(QMainWindow):
             title_css = f"color: {t.get('text', '#F8FAFC')}; background: transparent;"
             sub_css = f"color: {t.get('text_sub', '#94A3B8')}; background: transparent;"
             desc_css = f"color: {t.get('text_sub', '#CBD5E1')}; background: transparent;"
-            installed_badge_css = (
-                "background: rgba(16, 185, 129, 0.18); color: #34D399; "
-                "border: 1px solid rgba(16, 185, 129, 0.55); border-radius: 6px; padding: 1px 7px;"
-            )
             installed_btn_css = (
                 "QPushButton { background: rgba(16, 185, 129, 0.18); color: #34D399; "
-                "border: 1px solid rgba(16, 185, 129, 0.58); border-radius: 8px; padding: 0 12px; font-weight: 800; }"
+                "border: 1.5px solid rgba(16, 185, 129, 0.62); border-radius: 8px; padding: 0 12px; font-weight: 800; }"
             )
             install_btn_css = (
-                f"QPushButton {{ background: {ac}; color: {ink}; border: none; "
+                f"QPushButton {{ background: {ac}; color: {ink}; border: 1.5px solid {btn_outline}; "
                 f"border-radius: 8px; padding: 0 14px; font-weight: 800; }}"
-                f"QPushButton:hover {{ background: {ac_hov}; }}"
+                f"QPushButton:hover {{ background: {ac_hov}; border-color: {ink}; }}"
             )
 
             for idx, hit in enumerate(self._mod_hits):
@@ -7495,34 +8215,27 @@ class LowCoreShellWindow(QMainWindow):
                 t_lbl = QLabel(title)
                 t_lbl.setFont(_make_font(11, 800))
                 t_lbl.setStyleSheet(title_css)
-                a_lbl = QLabel(f"by {author}")
+                a_lbl = QLabel(f"{by_word} {author}")
                 a_lbl.setFont(_make_font(8, 600))
                 a_lbl.setStyleSheet(sub_css)
-
-                inst_pill = None
-                if is_installed:
-                    inst_pill = QLabel("✓ Installed")
-                    inst_pill.setFont(_make_font(7, 800))
-                    inst_pill.setStyleSheet(installed_badge_css)
-                    inst_pill.setToolTip(f"Already installed in {inst_name}")
 
                 d_lbl = QLabel(desc[:108] + ("…" if len(desc) > 108 else ""))
                 d_lbl.setWordWrap(True)
                 d_lbl.setFont(_make_font(9, 500))
                 d_lbl.setStyleSheet(desc_css)
 
-                dl_lbl = QLabel(f"{dls} downloads")
+                dl_lbl = QLabel(f"{dls} {downloads_word}")
                 dl_lbl.setFont(_make_font(8, 700))
                 dl_lbl.setStyleSheet(sub_css)
 
-                act = QPushButton("✓ Installed" if is_installed else "+ Install")
+                act = QPushButton(installed_txt if is_installed else install_txt)
                 act.setEnabled(not is_installed)
                 act.setCursor(Qt.CursorShape.ArrowCursor if is_installed else Qt.CursorShape.PointingHandCursor)
                 act.setFixedHeight(32)
                 act.setStyleSheet(installed_btn_css if is_installed else install_btn_css)
                 act.clicked.connect(lambda _c=False, h=hit, btn=act: self._install_mod(h, btn))
 
-                read_btn = QPushButton("Read more")
+                read_btn = QPushButton(read_more_txt)
                 read_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 read_btn.setFixedHeight(32)
                 read_btn.setFont(_make_font(8, 700))
@@ -7546,8 +8259,6 @@ class LowCoreShellWindow(QMainWindow):
                     hdr_r = QHBoxLayout()
                     hdr_r.setSpacing(8)
                     hdr_r.addWidget(t_lbl)
-                    if inst_pill is not None:
-                        hdr_r.addWidget(inst_pill)
                     hdr_r.addWidget(a_lbl)
                     hdr_r.addStretch(1)
                     info.addLayout(hdr_r)
@@ -7556,7 +8267,7 @@ class LowCoreShellWindow(QMainWindow):
                     rl.addLayout(info, 1)
                     rl.addWidget(read_btn)
                     if slug:
-                        web_btn = IconTileButton("globe", "Open on Modrinth", size=32, icon_px=16, frosted=True)
+                        web_btn = IconTileButton("globe", open_modrinth_tip, size=32, icon_px=16, frosted=True)
                         web_btn.set_accent(self._accent)
                         ptype_url = self._mod_type
                         web_btn.clicked.connect(lambda _c=False, s=slug, pt=ptype_url: webbrowser.open(f"https://modrinth.com/{pt}/{s}"))
@@ -7571,12 +8282,7 @@ class LowCoreShellWindow(QMainWindow):
                     top.addWidget(icon_lbl)
                     meta = QVBoxLayout()
                     meta.setSpacing(2)
-                    t_row = QHBoxLayout()
-                    t_row.setSpacing(6)
-                    t_row.addWidget(t_lbl, 1)
-                    if inst_pill is not None:
-                        t_row.addWidget(inst_pill)
-                    meta.addLayout(t_row)
+                    meta.addWidget(t_lbl)
                     meta.addWidget(a_lbl)
                     top.addLayout(meta, 1)
                     cl.addLayout(top)
@@ -7589,7 +8295,7 @@ class LowCoreShellWindow(QMainWindow):
                     foot.addStretch(1)
                     foot.addWidget(read_btn)
                     if slug:
-                        web_btn = IconTileButton("globe", "Open on Modrinth", size=32, icon_px=16, frosted=True)
+                        web_btn = IconTileButton("globe", open_modrinth_tip, size=32, icon_px=16, frosted=True)
                         web_btn.set_accent(self._accent)
                         ptype_url = self._mod_type
                         web_btn.clicked.connect(lambda _c=False, s=slug, pt=ptype_url: webbrowser.open(f"https://modrinth.com/{pt}/{s}"))
@@ -7601,11 +8307,40 @@ class LowCoreShellWindow(QMainWindow):
         finally:
             self.mod_grid_host.setUpdatesEnabled(True)
 
-        folder_label = {"mod": "mods", "shader": "shaders", "resourcepack": "packs"}.get(self._mod_type, "items")
+        folder_label = {
+            "mod": self._tr("ui_mods", "Mods").lower(),
+            "shader": self._tr("ui_shaders", "Shaders").lower(),
+            "resourcepack": self._tr("ui_packs", "Packs").lower(),
+        }.get(self._mod_type, "items")
+        showing_txt = self._tr(
+            "ui_mod_showing",
+            "Showing {shown} of {total} compatible items",
+            shown=len(self._mod_hits),
+            total=_format_downloads(self._mod_total_hits),
+        )
+        in_inst_txt = self._tr(
+            "ui_mod_installed_in",
+            "{count} {kind} installed in {inst}",
+            count=installed_folder_cnt,
+            kind=folder_label,
+            inst=inst_name,
+        )
         self.mod_status_lbl.setText(
-            f"Showing {len(self._mod_hits)} of {_format_downloads(self._mod_total_hits)} compatible items  •  "
-            f"{installed_folder_cnt} {folder_label} installed in {inst_name}"
-            + (f" ({matched_installed} shown)" if matched_installed else "")
+            f"{showing_txt}  •  {in_inst_txt}"
+            + (f" ({matched_installed})" if matched_installed else "")
+        )
+        try:
+            sub_mtime = os.path.getmtime(sub_dir) if os.path.isdir(sub_dir) else -1.0
+        except OSError:
+            sub_mtime = -1.0
+        self._mod_last_render_sig = (
+            self._modhub_instance_key(inst),
+            sub_mtime,
+            self._active_theme_name,
+            self._accent,
+            self._mod_type,
+            self._mod_view_mode,
+            self._current_lang_code(),
         )
 
         if pending_icons:
@@ -7811,23 +8546,27 @@ class LowCoreShellWindow(QMainWindow):
     ) -> None:
         self._record_installed_mod_index(target_dir, pid, slug, files)
         self._mod_installed_cache.clear()
+        self._dir_count_cache.clear()
+        self._mod_last_render_sig = None
+        self._home_dirty = True
         try:
-            btn.setText("✓ Installed")
+            btn.setText(self._clean_installed_label(self._tr("ui_installed", "✓ Installed")))
             btn.setEnabled(False)
             btn.setStyleSheet(
                 "QPushButton { background: rgba(16, 185, 129, 0.18); color: #34D399; "
-                "border: 1px solid rgba(16, 185, 129, 0.58); border-radius: 8px; padding: 0 12px; font-weight: 800; }"
+                "border: 1.5px solid rgba(16, 185, 129, 0.62); border-radius: 8px; padding: 0 12px; font-weight: 800; }"
             )
         except RuntimeError:
             pass
-        where = f" into {inst_name}" if inst_name else ""
-        self.mod_status_lbl.setText(f"Installed {title}{where} ({len(files)} file(s)).")
-        self._show_toast(f"Installed {title}{where}")
-        self._refresh_home(animate_hero=False)
+        where = f" ({inst_name})" if inst_name else ""
+        self.mod_status_lbl.setText(f"{self._tr('ui_installed', 'Installed')} {title}{where} ({len(files)}).")
+        self._show_toast(f"{title}{where}")
+        if self.stack.currentIndex() == 0:
+            self._refresh_home(animate_hero=False)
 
     def _on_mod_install_err(self, btn: QPushButton, title: str, err: str) -> None:
         try:
-            btn.setText("+ Install")
+            btn.setText(self._tr("ui_install", "+ Install"))
             btn.setEnabled(True)
         except RuntimeError:
             pass
@@ -7875,7 +8614,13 @@ class LowCoreShellWindow(QMainWindow):
         self.launch_bar.setValue(5)
         self.launch_status_lbl.setText("Running LowCore FPS Optimizer...")
 
-        w = FullOptimizeWorker(self.base_dir, inst, include_risky=include_risky, parent=self)
+        w = FullOptimizeWorker(
+            self.base_dir,
+            inst,
+            include_risky=include_risky,
+            disable_lowcore_mod=bool(self.cfg.data.get("disable_lowcore_mod", False)),
+            parent=self,
+        )
         self._opt_worker = w
         w.progress.connect(lambda m, pct: (self.launch_status_lbl.setText(m), self.launch_bar.setStageText(m), self.launch_bar.setValue(pct)))
         w.done.connect(self._on_opt_done)
@@ -7981,6 +8726,12 @@ class LowCoreShellWindow(QMainWindow):
     def _launch_selected(self, _checked: bool = False, *, skip_first_opt: bool = False) -> None:
         if self._is_worker_running(self._launch_worker) or self._is_worker_running(self._opt_worker):
             return
+        if not self._is_tos_accepted():
+            self._open_tos_modal(
+                require_acceptance=True,
+                after_accept=lambda: self._launch_selected(skip_first_opt=skip_first_opt),
+            )
+            return
         self._launch_worker = None
         account = _cfg_get_active_account(self.cfg)
         if not account:
@@ -8030,11 +8781,12 @@ class LowCoreShellWindow(QMainWindow):
                 return
 
         is_pro = self._is_premium_user()
-        self.hero_launch_btn.set_busy(True, "Starting...")
+        starting_txt = self._tr("ui_launching", "Launching...")
+        self.hero_launch_btn.set_busy(True, starting_txt)
         if self.instances_page is not None:
-            self.insp_launch_btn.set_busy(True, "Starting...")
+            self.insp_launch_btn.set_busy(True, starting_txt)
         if self.detail_page is not None:
-            self.det_launch_btn.set_busy(True, "Starting...")
+            self.det_launch_btn.set_busy(True, starting_txt)
         self.launch_progress_wrap.show()
         self.launch_bar.reset_for_run(f"Preparing {inst.get('name', 'Instance')}...")
         self.launch_bar.setValue(6)
@@ -8120,11 +8872,12 @@ class LowCoreShellWindow(QMainWindow):
         )
 
     def _on_game_started(self, _proc: Any, _t0: float) -> None:
-        self.hero_launch_btn.set_busy(True, "Running")
+        running_txt = self._tr("ui_running", "Running")
+        self.hero_launch_btn.set_busy(True, running_txt)
         if self.instances_page is not None:
-            self.insp_launch_btn.set_busy(True, "Running")
+            self.insp_launch_btn.set_busy(True, running_txt)
         if self.detail_page is not None:
-            self.det_launch_btn.set_busy(True, "Running")
+            self.det_launch_btn.set_busy(True, running_txt)
         self.hero_kill_btn.show()
         self.launch_bar.setStageText("Minecraft is running!")
         self.launch_bar.setValue(100)
@@ -8134,18 +8887,18 @@ class LowCoreShellWindow(QMainWindow):
         is_pro = self._is_premium_user()
         rpc_cls = _get_discord_rpc_cls()
         if rpc_cls:
-            if is_pro and rpc_priv["rpc_enabled"]:
+            if rpc_priv["rpc_enabled"]:
                 try:
                     inst = self._current_instance()
                     acc = _cfg_get_active_account(self.cfg) or {}
-                    custom_txt = str(self.cfg.data.get("custom_rpc_status") or self.cfg.data.get("pro_rpc_text") or "").strip()
-                    spotify_on = bool(self.cfg.data.get("pro_spotify_rpc_enabled", self.cfg.data.get("pro_spotify_enabled", True)))
+                    custom_txt = str(self.cfg.data.get("custom_rpc_status") or self.cfg.data.get("pro_rpc_text") or "").strip() if is_pro else ""
+                    spotify_on = bool(self.cfg.data.get("pro_spotify_rpc_enabled", self.cfg.data.get("pro_spotify_enabled", True))) if is_pro else False
                     rpc_cls.get_instance().set_game_presence(
                         version=inst.get("version", ""),
                         loader=inst.get("loader", ""),
                         instance_name=inst.get("name", ""),
                         custom_state=custom_txt,
-                        is_premium=True,
+                        is_premium=is_pro,
                         spotify_enabled=spotify_on,
                         player_name=acc.get("name", ""),
                         player_uuid=acc.get("id", ""),
@@ -8195,11 +8948,72 @@ class LowCoreShellWindow(QMainWindow):
         self.launch_progress_wrap.hide()
         self.modal.show_message("Launch Failed", err, icon_kind="shield", tone="danger")
 
+    def _select_instance_by_path(self, target_path: str) -> None:
+        if not target_path or not self._instances:
+            return
+        norm_t = os.path.normcase(os.path.normpath(target_path))
+        for i, item in enumerate(self._instances):
+            p = str(item.get("path") or "").strip()
+            if p and os.path.normcase(os.path.normpath(p)) == norm_t:
+                self._selected_idx = i
+                self._detail_inst_idx = i
+                self._save_selected_instance()
+                return
+
+    def _apply_instance_custom_image(self, inst_path: str, src_path: Optional[str]) -> bool:
+        """Copies a chosen custom cover image into the instance folder (or removes it when src_path == '')."""
+        if src_path is None or not inst_path or not os.path.isdir(inst_path):
+            return False
+        cfg_file = os.path.join(inst_path, "instance.json")
+        meta: Dict[str, Any] = {}
+        if os.path.isfile(cfg_file):
+            try:
+                with open(cfg_file, "r", encoding="utf-8") as f:
+                    meta = json.load(f) or {}
+            except Exception:
+                meta = {}
+
+        # Remove older copied cover files inside the instance directory
+        try:
+            for fn in os.listdir(inst_path):
+                if fn.startswith("lowcore_cover"):
+                    old_fp = os.path.join(inst_path, fn)
+                    if os.path.isfile(old_fp) and (not src_path or os.path.abspath(old_fp) != os.path.abspath(src_path)):
+                        try:
+                            os.remove(old_fp)
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+
+        if src_path and os.path.isfile(src_path):
+            ext = os.path.splitext(src_path)[1].lower() or ".png"
+            dest = os.path.join(inst_path, f"lowcore_cover_{int(time.time() * 1000)}{ext}")
+            shutil.copy2(src_path, dest)
+            meta["custom_image"] = dest
+        else:
+            meta.pop("custom_image", None)
+
+        meta["path"] = inst_path
+        tmp_file = cfg_file + ".tmp"
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(meta, f, indent=4)
+        os.replace(tmp_file, cfg_file)
+        for sc in ("hero", "dock", "grid", "inspector"):
+            self.pix_cache.purge_scope(sc)
+        return True
+
     def _create_new_instance(self) -> None:
-        def _on_create(name: str, ver: str, loader: str) -> None:
-            self.instance_mgr.create_instance(name, ver, loader)
+        def _on_create(name: str, ver: str, loader: str, custom_img: Optional[str] = None) -> None:
+            created = self.instance_mgr.create_instance(name, ver, loader)
+            cpath = str(created.get("path") or "")
+            if custom_img:
+                try:
+                    self._apply_instance_custom_image(cpath, custom_img)
+                except Exception:
+                    pass
             self._load_instances()
-            self._selected_idx = len(self._instances) - 1
+            self._select_instance_by_path(cpath)
             self._fetch_version_art_for_instances([ver])
             self._refresh_all_views(animate_hero=True)
             self._show_toast(f"Created instance '{name}'")
@@ -8209,10 +9023,14 @@ class LowCoreShellWindow(QMainWindow):
     def _edit_selected_instance(self) -> None:
         inst = self._current_instance()
 
-        def _on_save(name: str, ver: str, loader: str) -> None:
+        def _on_save(name: str, ver: str, loader: str, custom_img: Optional[str] = None) -> None:
             try:
-                self.instance_mgr.update_instance(inst.get("path", ""), name, ver, loader)
+                updated = self.instance_mgr.update_instance(inst.get("path", ""), name, ver, loader)
+                new_path = str(updated.get("path") or inst.get("path", ""))
+                if custom_img is not None:
+                    self._apply_instance_custom_image(new_path, custom_img)
                 self._load_instances()
+                self._select_instance_by_path(new_path)
                 self._fetch_version_art_for_instances([ver])
                 self._refresh_all_views(animate_hero=False)
                 self._show_toast(f"Updated '{name}'")
@@ -8249,43 +9067,41 @@ class LowCoreShellWindow(QMainWindow):
         except Exception as exc:
             self.modal.show_message("Save Failed", str(exc), icon_kind="shield", tone="danger")
 
-    def _pick_instance_cover_image(self) -> None:
-        inst = self._instances[max(0, min(self._detail_inst_idx, len(self._instances) - 1))]
+    def _pick_instance_cover_image(self, idx: Optional[int] = None) -> None:
+        if not self._instances:
+            return
+        target_idx = self._selected_idx if idx is None else int(idx)
+        target_idx = max(0, min(target_idx, len(self._instances) - 1))
+        inst = self._instances[target_idx]
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Choose Custom Instance Cover Artwork",
+            f"Choose Custom Image for '{inst.get('name', 'Instance')}'",
             "",
-            "Images (*.png *.jpg *.jpeg *.webp)",
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)",
         )
         if not path or not os.path.isfile(path):
             return
-        ext = os.path.splitext(path)[1].lower() or ".png"
-        dest = os.path.join(inst.get("path", ""), f"lowcore_cover{ext}")
         try:
-            os.makedirs(inst.get("path", ""), exist_ok=True)
-            shutil.copy2(path, dest)
-            inst["custom_image"] = dest
-            cfg_file = os.path.join(inst.get("path", ""), "instance.json")
-            with open(cfg_file, "w", encoding="utf-8") as f:
-                json.dump(inst, f, indent=4)
-            for sc in ("hero", "dock", "grid", "inspector"):
-                self.pix_cache.purge_scope(sc)
+            inst_path = str(inst.get("path") or "")
+            self._apply_instance_custom_image(inst_path, path)
+            self._load_instances()
             self._refresh_all_views(animate_hero=False)
-            self._show_toast("Custom instance cover artwork saved!")
+            self._show_toast(f"Custom image saved for '{inst.get('name', 'Instance')}'!")
         except Exception as exc:
             self.modal.show_message("Cover Image Error", str(exc), icon_kind="shield", tone="danger")
 
-    def _reset_instance_cover_image(self) -> None:
-        inst = self._instances[max(0, min(self._detail_inst_idx, len(self._instances) - 1))]
-        inst.pop("custom_image", None)
-        cfg_file = os.path.join(inst.get("path", ""), "instance.json")
+    def _reset_instance_cover_image(self, idx: Optional[int] = None) -> None:
+        if not self._instances:
+            return
+        target_idx = self._selected_idx if idx is None else int(idx)
+        target_idx = max(0, min(target_idx, len(self._instances) - 1))
+        inst = self._instances[target_idx]
         try:
-            with open(cfg_file, "w", encoding="utf-8") as f:
-                json.dump(inst, f, indent=4)
-            for sc in ("hero", "dock", "grid", "inspector"):
-                self.pix_cache.purge_scope(sc)
+            inst_path = str(inst.get("path") or "")
+            self._apply_instance_custom_image(inst_path, "")
+            self._load_instances()
             self._refresh_all_views(animate_hero=False)
-            self._show_toast("Reset cover artwork to official Mojang release default.")
+            self._show_toast("Reset instance image to official Mojang default.")
         except Exception as exc:
             self.modal.show_message("Reset Failed", str(exc), icon_kind="shield", tone="danger")
 
@@ -8294,8 +9110,11 @@ class LowCoreShellWindow(QMainWindow):
 
         def _confirm_del() -> None:
             self.instance_mgr.delete_instance(inst.get("path", ""))
-            self._load_instances()
             self._selected_idx = 0
+            self.cfg.data["selected_instance_path"] = ""
+            self.cfg.data["selected_instance_name"] = ""
+            self._load_instances()
+            self._save_selected_instance()
             self._switch_tab(1)
             self._refresh_all_views(animate_hero=False)
             self._show_toast("Instance deleted.")
@@ -8311,9 +9130,10 @@ class LowCoreShellWindow(QMainWindow):
             ],
         )
 
-    def _open_detail_folder(self, sub: str = "") -> None:
-        inst = self._instances[max(0, min(self._detail_inst_idx, len(self._instances) - 1))]
-        path = os.path.join(inst.get("path", ""), sub) if sub else inst.get("path", "")
+    def _open_folder_path(self, base_path: str, sub: str = "") -> None:
+        if not base_path:
+            return
+        path = os.path.join(base_path, sub) if sub else base_path
         os.makedirs(path, exist_ok=True)
         try:
             if sys.platform == "win32":
@@ -8321,9 +9141,18 @@ class LowCoreShellWindow(QMainWindow):
             elif sys.platform == "darwin":
                 subprocess.Popen(["open", path])
             else:
-                subprocess.Popen(["xdg-open", path])
-        except Exception:
-            pass
+                from core.optimization import OptimizationEngine
+                subprocess.Popen(["xdg-open", path], env=OptimizationEngine.clean_subprocess_env())
+        except Exception as exc:
+            self._show_toast(f"Could not open folder: {exc}")
+
+    def _open_selected_instance_folder(self, sub: str = "") -> None:
+        inst = self._current_instance()
+        self._open_folder_path(str(inst.get("path", "") or ""), sub)
+
+    def _open_detail_folder(self, sub: str = "") -> None:
+        inst = self._instances[max(0, min(self._detail_inst_idx, len(self._instances) - 1))]
+        self._open_folder_path(str(inst.get("path", "") or ""), sub)
 
     def _save_logs_file(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Save Launch Log", "lowcore_log.txt", "Text Files (*.txt)")
@@ -8346,35 +9175,243 @@ class LowCoreShellWindow(QMainWindow):
         self._switch_tab(7)
 
     def _on_accounts_updated(self) -> None:
-        self._refresh_profile_chip()
-        self._hydrate_home_character_from_cache()
         if self.wardrobe_page is not None:
             self.wardrobe_page.refresh_profile(force=True)
+        self._refresh_profile_chip()
+        self._hydrate_home_character_from_cache()
+        if self.settings_page is not None:
+            self.settings_page._refresh_accounts_ui(force=True)
         self._sync_discord_menu_rpc()
+
+    def _preview_language(self, lang_code: str) -> None:
+        self._preview_lang_override = str(lang_code or "en").strip() or "en"
+        self._apply_language_texts()
+
+    def _apply_language_to_instances_page(self) -> None:
+        if self.instances_page is None:
+            return
+        if hasattr(self, "inst_back_btn"):
+            self.inst_back_btn.setText(" " + self._tr("ui_back_home", "Back to Home"))
+        if hasattr(self, "inst_imp_btn"):
+            self.inst_imp_btn.setText(" " + self._tr("ui_import", "Import"))
+        if hasattr(self, "new_inst_btn"):
+            self.new_inst_btn.setText(" " + self._tr("ui_new_instance", "New Instance"))
+            self.new_inst_btn.setVisible(True)
+        if hasattr(self, "inst_hdr"):
+            self.inst_hdr.setText(self._tr("ui_nav_instances", "Instances"))
+        if hasattr(self, "insp_banner"):
+            self.insp_banner.set_change_label(self._tr("ui_change_image", "Change Image"))
+        if hasattr(self, "insp_set_img_btn"):
+            self.insp_set_img_btn.setText(" " + self._tr("ui_custom_image", "Custom Image"))
+        if hasattr(self, "insp_reset_img_btn"):
+            self.insp_reset_img_btn.setText(self._tr("ui_reset_art", "Reset Art"))
+        if hasattr(self, "insp_desc"):
+            self.insp_desc.setText(
+                self._tr(
+                    "ui_insp_desc",
+                    "Isolated profile tuned for low-end PCs with fast startup, Safe Multiplayer optimization, and clean memory limits.",
+                )
+            )
+        if hasattr(self, "insp_ver_key_lbl"):
+            self.insp_ver_key_lbl.setText(self._tr("ui_version", "Version"))
+        if hasattr(self, "insp_opt_btn"):
+            self.insp_opt_btn.setText(" " + self._tr("ui_optimize_fps", "Optimize FPS"))
+        if hasattr(self, "insp_edit_btn"):
+            self.insp_edit_btn.setText(self._tr("ui_edit", "Edit"))
+        if hasattr(self, "insp_info_hdr"):
+            self.insp_info_hdr.setText(self._tr("ui_instance_info", "INSTANCE INFO"))
+        if hasattr(self, "insp_folders_hdr"):
+            self.insp_folders_hdr.setText(self._tr("ui_quick_folders", "QUICK FOLDERS"))
+        for kl, ikey, ititle in getattr(self, "_insp_info_keys", []):
+            kl.setText(self._tr(ikey, ititle))
+        for fb, _fico, ikey, flbl in getattr(self, "_insp_folder_btns", []):
+            fb.setText(" " + self._tr(ikey, flbl))
+        if hasattr(self, "insp_launch_btn"):
+            self.insp_launch_btn.set_idle_label(self._tr("ui_launch", "Launch"))
+        if hasattr(self, "insp_cfg_btn"):
+            self.insp_cfg_btn.setText(self._tr("ui_configure_arrow", "Configure →"))
+        self._refresh_instances_view()
+
+    def _apply_language_to_modhub_page(self) -> None:
+        if self.modhub_page is None:
+            return
+        if hasattr(self, "modhub_title_lbl"):
+            self.modhub_title_lbl.setText(self._tr("ui_nav_modhub", "Mod Hub"))
+        if hasattr(self, "mod_inst_tag"):
+            self.mod_inst_tag.setText(self._tr("ui_instance_caps", "INSTANCE"))
+        if hasattr(self, "mod_search_in"):
+            self.mod_search_in.setPlaceholderText(self._tr("ui_search_ph", "Search optimization, PvP, shaders..."))
+        type_map = {
+            "mod": self._tr("ui_mods", "Mods"),
+            "shader": self._tr("ui_shaders", "Shaders"),
+            "resourcepack": self._tr("ui_packs", "Packs"),
+        }
+        for k, b in getattr(self, "_type_btns", {}).items():
+            if k in type_map:
+                b.setText(type_map[k])
+        if hasattr(self, "modhub_cat_hdr"):
+            self.modhub_cat_hdr.setText(self._tr("ui_categories_caps", "CATEGORIES"))
+        cat_map = {
+            "All": ("ui_cat_all", "All"),
+            "Optimization": ("ui_cat_opt", "Optimization"),
+            "Library": ("ui_cat_lib", "Library"),
+            "PvP": ("ui_cat_pvp", "PvP"),
+            "Visuals": ("ui_cat_vis", "Visuals"),
+            "Utility": ("ui_cat_util", "Utility"),
+            "World Gen": ("ui_cat_world", "World Gen"),
+        }
+        for ck, cb in getattr(self, "_cat_buttons", {}).items():
+            tkey, tdef = cat_map.get(ck, ("", ck))
+            cb.setText(self._tr(tkey, tdef))
+        if hasattr(self, "btn_load_more"):
+            self.btn_load_more.setText(self._tr("ui_load_more", "Load More"))
+        if self._mod_hits and self.stack.currentIndex() == 2:
+            self._render_mod_hits()
+
+    def _apply_language_to_detail_page(self) -> None:
+        if self.detail_page is None:
+            return
+        if hasattr(self, "det_back_btn"):
+            self.det_back_btn.setText(" " + self._tr("ui_back", "Back"))
+        if hasattr(self, "det_launch_btn"):
+            self.det_launch_btn.set_idle_label(self._tr("ui_launch", "Launch"))
+        sub_specs = [
+            ("ui_subtab_overview", "Overview"),
+            ("ui_mods", "Mods"),
+            ("ui_folder_shaders", "Shader Packs"),
+            ("ui_folder_rpacks", "Resource Packs"),
+            ("ui_subtab_logs", "Logs"),
+            ("ui_subtab_settings", "Settings"),
+        ]
+        for idx, (skey, sdef) in enumerate(sub_specs):
+            if idx < len(self.detail_sub_tabs):
+                self.detail_sub_tabs[idx].setText(self._tr(skey, sdef))
+                self.detail_sub_tabs[idx].updateGeometry()
+        kpi_map = {
+            "playtime": ("ui_kpi_playtime", "Total Playtime"),
+            "sessions": ("ui_kpi_sessions", "Sessions"),
+            "avg": ("ui_kpi_avg", "Avg / Session"),
+            "days": ("ui_kpi_days", "Active Days"),
+            "servers": ("ui_kpi_servers", "Servers Joined"),
+        }
+        for k, kl in getattr(self, "_kpi_title_labels", {}).items():
+            tkey, tdef = kpi_map.get(k, ("", k))
+            kl.setText(self._tr(tkey, tdef))
+        if hasattr(self, "det_act_title"):
+            self.det_act_title.setText(self._tr("ui_chart_activity", "Activity by Day / Hour"))
+        if hasattr(self, "btn_act_day"):
+            self.btn_act_day.setText(self._tr("ui_day", "Day"))
+        if hasattr(self, "btn_act_hr"):
+            self.btn_act_hr.setText(self._tr("ui_hour", "Hour"))
+        if hasattr(self, "det_trend_title"):
+            self.det_trend_title.setText(self._tr("ui_chart_trend", "Playtime Trend"))
+        for fname, ilbl in getattr(self, "_folder_info_labels", {}).items():
+            ilbl.setText(self._tr("ui_installed_files_in", "Installed files in /{folder}", folder=fname))
+        if hasattr(self, "det_btn_scan"):
+            self.det_btn_scan.setText(" " + self._tr("ui_clean_risky", "Clean Risky Mods"))
+        if hasattr(self, "det_btn_browse"):
+            self.det_btn_browse.setText(" " + self._tr("ui_browse_modhub", "Browse Mod Hub"))
+        for b in getattr(self, "_folder_open_btns", {}).values():
+            b.setText(" " + self._tr("ui_open_folder", "Open Folder"))
+        if hasattr(self, "det_btn_copy"):
+            self.det_btn_copy.setText(self._tr("ui_copy_log", "Copy Log"))
+        if hasattr(self, "det_btn_save"):
+            self.det_btn_save.setText(self._tr("ui_save_log", "Save Log..."))
+        if hasattr(self, "inst_ram_lbl"):
+            self.inst_ram_lbl.setText(self._tr("ui_inst_ram_title", "Instance Memory Allocation (RAM Override)"))
+        if hasattr(self, "det_btn_save_ram"):
+            self.det_btn_save_ram.setText(self._tr("ui_save_inst_ram", "Save Instance RAM"))
+        if hasattr(self, "det_btn_rename"):
+            self.det_btn_rename.setText(self._tr("ui_rename_ver", "Rename / Change Version"))
+        if hasattr(self, "det_btn_delete"):
+            self.det_btn_delete.setText(" " + self._tr("ui_delete_inst", "Delete Instance"))
+        if hasattr(self, "det_art_title"):
+            self.det_art_title.setText(self._tr("ui_cover_art_title", "Instance Cover Artwork"))
+        if hasattr(self, "det_art_sub"):
+            self.det_art_sub.setText(
+                self._tr(
+                    "ui_cover_art_sub",
+                    "By default, LowCore displays the official Mojang release artwork for this Minecraft version. You can also upload any custom PNG, JPG, or WEBP banner.",
+                )
+            )
+        if hasattr(self, "btn_pick_cover_art"):
+            self.btn_pick_cover_art.setText(" " + self._tr("ui_choose_custom_img", "Choose Custom Image..."))
+        if hasattr(self, "det_btn_reset_art"):
+            self.det_btn_reset_art.setText(self._tr("ui_reset_mojang_art", "Reset to Mojang Default"))
 
     def _apply_language_texts(self) -> None:
         i18n_mod = _get_i18n_mod()
         if i18n_mod is None:
             return
         try:
-            lang = str(self.cfg.get("language", "en") or "en")
+            lang = self._current_lang_code()
             i18n_mod.I18n.set_language(lang)
-            t_fn = i18n_mod.I18n.t
             tab_labels = [
-                t_fn("tab_play") if lang != "en" else "Home",
-                t_fn("nav_instances"),
-                t_fn("tab_mods") if lang != "en" else "Mod Hub",
-                "Wardrobe",
-                "Stats",
-                t_fn("tab_console") if lang != "en" else "Console",
-                f"{t_fn('nav_experimental')} & {t_fn('nav_donations')}",
+                self._tr("ui_nav_home", "Home"),
+                self._tr("ui_nav_instances", "Instances"),
+                self._tr("ui_nav_modhub", "Mod Hub"),
+                self._tr("ui_nav_wardrobe", "Wardrobe"),
+                self._tr("ui_nav_stats", "Stats"),
+                self._tr("ui_nav_replays", "Replays"),
+                self._tr("ui_nav_console", "Console"),
+                self._tr("ui_nav_premium", "Premium & Donations"),
             ]
             for i, lbl in enumerate(tab_labels):
                 if i < len(self.nav_tabs) and lbl:
                     self.nav_tabs[i].setText(lbl)
                     self.nav_tabs[i].updateGeometry()
-            if hasattr(self, "hero_launch_btn") and self._launch_worker is None:
-                self.hero_launch_btn.setText(t_fn("play").title() if lang != "en" else "Launch")
+            if hasattr(self, "discord_nav_btn"):
+                self.discord_nav_btn.setText(self._tr("ui_nav_discord", "Discord"))
+                self.discord_nav_btn.setToolTip(self._tr("ui_tip_discord", "Join the official LowCore Discord community"))
+                self.discord_nav_btn.updateGeometry()
+            if hasattr(self, "btn_alerts"):
+                self.btn_alerts.setToolTip(self._tr("ui_tip_notifications", "Notifications & Changelog"))
+            if hasattr(self, "btn_settings"):
+                self.btn_settings.setToolTip(self._tr("ui_tip_settings", "Settings"))
+
+            # Home View Translations
+            if hasattr(self, "biome_tag_lbl"):
+                self.biome_tag_lbl.setText(self._tr("ui_backdrop", "BACKDROP"))
+            if hasattr(self, "home_biome_cb"):
+                cur_b = str(self.home_biome_cb.currentData() or self.cfg.data.get("home_biome") or "instance_art")
+                self._populate_home_biome_options(cur_b)
+            if hasattr(self, "hero_launch_btn"):
+                self.hero_launch_btn.set_idle_label(self._tr("ui_launch", "Launch"))
+            if hasattr(self, "hero_opt_btn"):
+                self.hero_opt_btn.setToolTip(self._tr("ui_tip_optimize", "1-Click Full FPS Optimizer (Safe Multiplayer Mode)"))
+            if hasattr(self, "hero_cfg_btn"):
+                self.hero_cfg_btn.setToolTip(self._tr("ui_tip_configure", "Configure Instance"))
+            if hasattr(self, "hero_import_icon_btn"):
+                self.hero_import_icon_btn.setToolTip(self._tr("ui_tip_import", "Import External Instance"))
+            if hasattr(self, "home_dock_title"):
+                self.home_dock_title.setText(self._tr("ui_instances_caps", "INSTANCES"))
+            if hasattr(self, "home_new_btn"):
+                self.home_new_btn.setText(" " + self._tr("ui_new", "New"))
+            if hasattr(self, "home_import_btn"):
+                self.home_import_btn.setText(" " + self._tr("ui_import", "Import"))
+            if hasattr(self, "spotify_bar"):
+                self.spotify_bar.apply_language(self._tr)
+            if hasattr(self, "update_banner_notes_btn"):
+                self.update_banner_notes_btn.setText(self._tr("ui_details", "Details"))
+            if hasattr(self, "update_banner_btn"):
+                self.update_banner_btn.setText(self._tr("ui_update_now", "Update Now"))
+
+            self._mod_last_render_sig = None
+            self._refresh_profile_chip()
+            self._refresh_home(animate_hero=False)
+            self._apply_language_to_instances_page()
+            self._apply_language_to_modhub_page()
+            self._apply_language_to_detail_page()
+            if self.console_page is not None:
+                self.console_page.apply_language()
+            if self.wardrobe_page is not None:
+                self.wardrobe_page.apply_language()
+            if self.replay_page is not None:
+                self.replay_page.apply_language()
+            if self.premium_page is not None:
+                self.premium_page.apply_language()
+            if self.settings_page is not None:
+                self.settings_page.apply_language()
         except Exception:
             pass
 
@@ -8388,6 +9425,7 @@ class LowCoreShellWindow(QMainWindow):
         self.spotify_bar.set_rpc_enabled(is_pro and self._get_rpc_privacy_options()["rpc_enabled"])
 
     def _on_settings_saved(self) -> None:
+        self._preview_lang_override = None
         self.base_dir = self.cfg.get("game_dir") or self.base_dir
         self.instance_mgr = InstanceManager(self.base_dir)
         self._load_instances()
@@ -8397,6 +9435,17 @@ class LowCoreShellWindow(QMainWindow):
         self._refresh_all_views(animate_hero=False)
         self._sync_spotify_visibility()
         self._sync_discord_menu_rpc()
+        # Keep Settings & Premium RPC/Spotify controls synced with each other
+        cur_tab = self.stack.currentIndex() if hasattr(self, "stack") else -1
+        if self.settings_page is not None and cur_tab != 7:
+            self.settings_page.sync_from_config()
+        if self.premium_page is not None and cur_tab != 6:
+            self.premium_page.sync_from_config()
+        if self.wardrobe_page is not None:
+            if hasattr(self.wardrobe_page, "_reload_cape_presets"):
+                self.wardrobe_page._reload_cape_presets()
+            if hasattr(self.wardrobe_page, "_reload_pro_cosmetics_ui"):
+                self.wardrobe_page._reload_pro_cosmetics_ui()
         _trim_process_memory()
 
     def _show_notifications(self) -> None:
@@ -8512,9 +9561,89 @@ class LowCoreShellWindow(QMainWindow):
         if self.onboarding is not None and self.onboarding.isVisible():
             self.onboarding.sync_bounds()
 
-    # ------------------------------------------------------------------ First-Time Onboarding
+    # ------------------------------------------------------------------ Terms of Service, Warnings & First-Time Onboarding
+
+    def _is_tos_accepted(self) -> bool:
+        return bool(self.cfg.data.get("tos_accepted", False)) and (
+            str(self.cfg.data.get("tos_version", "")) == TOS_VERSION
+        )
+
+    def _open_tos_modal(
+        self,
+        require_acceptance: bool = False,
+        after_accept: Optional[Any] = None,
+    ) -> None:
+        already = self._is_tos_accepted()
+
+        def _on_accept() -> None:
+            self.cfg.data["tos_accepted"] = True
+            self.cfg.data["tos_version"] = TOS_VERSION
+            self.cfg.data["tos_accepted_at"] = int(time.time())
+            _cfg_save(self.cfg)
+            if self.settings_page is not None:
+                self.settings_page.refresh_tos_status()
+            if callable(after_accept):
+                after_accept()
+
+        def _on_decline() -> None:
+            if require_acceptance:
+                self._quit_application()
+
+        self.modal.show_tos_dialog(
+            disclaimer_text=LOWCORE_JAR_DISCLAIMER_TEXT,
+            tos_text=LOWCORE_TOS_TEXT,
+            already_accepted=already and not require_acceptance,
+            require_acceptance=require_acceptance,
+            tr_fn=self._tr,
+            on_accept=_on_accept,
+            on_decline=_on_decline,
+        )
+
+    def _confirm_disable_lowcore_warning(self) -> None:
+        def _keep_enabled() -> None:
+            if self.settings_page is not None:
+                self.settings_page.revert_disable_lowcore()
+
+        self.modal.show_message(
+            title=self._tr("ui_disable_lowcore_modal_title", "Disable Bundled lowcore.jar?"),
+            body=self._tr(
+                "ui_disable_lowcore_modal_body",
+                "Disabling lowcore.jar will:\n\n"
+                "• Significantly decrease FPS and render/chunk optimizations\n"
+                "• Remove the in-game R-Shift Mod Menu and R-Ctrl HUD Editor\n"
+                "• Turn off built-in HUDs, custom font, and LowCore client tweaks\n\n"
+                "Any bundled lowcore.jar in your instance /mods folder will be removed on next launch. "
+                "You can re-enable this anytime in Settings.",
+            ),
+            icon_kind="shield",
+            tone="warn",
+            width=520,
+            buttons=[
+                (self._tr("ui_disable_lowcore_keep", "Keep Enabled"), "secondary", _keep_enabled),
+                (self._tr("ui_disable_lowcore_confirm", "Disable lowcore.jar"), "danger", lambda: None),
+            ],
+        )
+
+    def _maybe_run_risky_mod_startup_check(self) -> None:
+        if self.cfg.data.get("v133_risk_checked") == APP_VERSION:
+            return
+        self.cfg.data["v133_risk_checked"] = APP_VERSION
+        _cfg_save(self.cfg)
+        try:
+            from core.full_optimizer import scan_instances_for_risky_mods
+            hits = scan_instances_for_risky_mods(self._instances)
+        except Exception:
+            hits = []
+        if hits:
+            self._prompt_risky_mod_cleanup(hits)
 
     def _maybe_start_first_run_onboarding(self) -> None:
+        if not self._is_tos_accepted():
+            self._open_tos_modal(
+                require_acceptance=True,
+                after_accept=self._continue_after_tos,
+            )
+            return
         if self.cfg.data.get("onboarding_completed"):
             return
         accounts = _cfg_get_accounts_dict(self.cfg)
@@ -8530,21 +9659,33 @@ class LowCoreShellWindow(QMainWindow):
         self._apply_theme_styles(theme_override="Dark Mode")
         self._ensure_onboarding().open_onboarding()
 
+    def _continue_after_tos(self) -> None:
+        self._maybe_start_first_run_onboarding()
+        if self.onboarding is not None and self.onboarding.isVisible():
+            return
+        self._maybe_run_risky_mod_startup_check()
+        if self._pending_update_info and (self._pending_update_info.get("available") or self._pending_update_info.get("update_available")):
+            self._on_silent_update_found(self._pending_update_info, force_prompt=True)
+
     def _on_onboarding_account(self, acc: dict) -> None:
         _cfg_put_account(self.cfg, acc, set_active=True)
         self._on_accounts_updated()
 
     def _on_onboarding_create_instance(self, name: str, ver: str, loader: str) -> None:
-        self.instance_mgr.create_instance(name, ver, loader)
+        created = self.instance_mgr.create_instance(name, ver, loader)
         self._load_instances()
-        self._selected_idx = len(self._instances) - 1
+        self._select_instance_by_path(str(created.get("path") or ""))
         self._fetch_version_art_for_instances([ver])
         self._refresh_all_views(animate_hero=True)
         self._show_toast(f"Welcome to LowCore! Created '{name}'")
 
     def _on_onboarding_imported(self, created: list) -> None:
         self._load_instances()
-        self._selected_idx = max(0, len(self._instances) - 1)
+        if created and isinstance(created[-1], dict) and created[-1].get("path"):
+            self._select_instance_by_path(str(created[-1]["path"]))
+        else:
+            self._selected_idx = max(0, len(self._instances) - 1)
+            self._save_selected_instance()
         self._fetch_version_art_for_instances()
         self._refresh_all_views(animate_hero=True)
         self._show_toast(f"Imported {len(created)} instance(s) into LowCore!")

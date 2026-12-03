@@ -15,6 +15,7 @@ import { HomeView } from './components/HomeView';
 import { InstancesView } from './components/InstancesView';
 import { InstanceDetailView } from './components/InstanceDetailView';
 import { ModHubView } from './components/ModHubView';
+import { StoreView } from './components/StoreView';
 import {
   AccountModal,
   GlobalStatsView,
@@ -24,7 +25,7 @@ import {
   SettingsModal,
 } from './components/LauncherOverlays';
 
-type PrimaryView = 'home' | 'instances' | 'detail' | 'modhub' | 'stats';
+type PrimaryView = 'home' | 'instances' | 'detail' | 'modhub' | 'stats' | 'store';
 
 export default function App() {
   const [view, setView] = useState<PrimaryView>('home');
@@ -355,6 +356,7 @@ export default function App() {
     { id: 'instances', label: 'Instances' },
     { id: 'modhub', label: 'Mod Hub' },
     { id: 'stats', label: 'Stats' },
+    { id: 'store', label: 'Store & PRO' },
   ];
 
   const themeStyle = {
@@ -640,6 +642,13 @@ export default function App() {
                 setSelectedId(inst.id);
                 setView('detail');
               }}
+            />
+          )}
+
+          {view === 'store' && (
+            <StoreView
+              activeUsername={activeAccount.username}
+              onNotify={pushToast}
             />
           )}
         </main>

@@ -1,6 +1,7 @@
 package dev.lowcore.core;
 
 import dev.lowcore.gui.GuiUtil;
+import dev.lowcore.replay.ReplayEngine;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
@@ -233,6 +234,34 @@ public final class Modules {
         nametag.add(Setting.bool("crown", "Pro Star Prefix [PRO]", true));
         nametag.add(Setting.bool("chroma", "Chroma Glow [PRO]", false));
         nametag.add(Setting.bool("watermark", "Inv & ESC Watermark", true));
+
+        Module proCosmetics = make("pro_cosmetics", "PRO Cosmetics Studio",
+                "Elytra Cape Sync, 3D F5 Accessories, Kill & Totem Pop FX, Hit-Color & Enchant Glint Customizer.",
+                Category.VISUALS, false).premium();
+        proCosmetics.onEnable(() -> ConfigManager.applyProCosmeticsFromModule(proCosmetics));
+        proCosmetics.onDisable(() -> ConfigManager.applyProCosmeticsFromModule(proCosmetics));
+        proCosmetics.add(Setting.bool("elytraSync", "Animated Elytra Sync", false)
+                .describe("Mirrors your equipped static or GIF cape directly onto Elytra wings.")
+                .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
+        proCosmetics.add(Setting.mode("cosmetic3d", "3D Accessory (F5)", 0,
+                "None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion")
+                .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
+        proCosmetics.add(Setting.color("cosmeticColor", "Accessory Tint", 0xFFFFD447)
+                .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
+        proCosmetics.add(Setting.mode("popEffect", "Kill & Totem FX", 0,
+                "None", "Lightning Strike", "Firework Burst", "Ember Vortex", "Chroma Confetti")
+                .describe("Plays crisp client-side bursts on PvP kills and Totem pops.")
+                .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
+        proCosmetics.add(Setting.bool("hitColorEnabled", "Custom Hit Color", false)
+                .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
+        proCosmetics.add(Setting.color("hitColor", "Hit Flash Color", 0x9EFF3B5C)
+                .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
+        proCosmetics.add(Setting.bool("glintEnabled", "Custom Enchant Glint", false)
+                .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
+        proCosmetics.add(Setting.color("glintColor", "Glint Color", 0xFFA855F7)
+                .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
+        proCosmetics.add(Setting.bool("glintChroma", "Chroma Glint", false)
+                .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
     }
 
     // -------------------------------------------------------------------------
@@ -724,6 +753,25 @@ public final class Modules {
                 Category.UTILITY, false);
         chatFilter.add(Setting.bool("duplicates", "Hide duplicates", true));
         chatFilter.add(Setting.text("keywords", "Keywords (comma separated)", ""));
+
+        Module replayMod = hud(make("replay_recorder", "Zero-Lag Replay",
+                "FREE zero-lag background match recorder (.lcr) with bookmarks & launcher Replay Vault.",
+                Category.UTILITY, false), 116, 20, Module.Anchor.TOP_RIGHT, 8, 8);
+        replayMod.add(Setting.bool("autoRecord", "Auto-Record World", false));
+        replayMod.add(Setting.mode("hz", "Sample Rate", 1, "10 Hz (Light)", "20 Hz (Smooth)"));
+        replayMod.add(Setting.number("radius", "Capture Radius", 64, 24, 128, 8));
+        replayMod.add(Setting.bool("showHud", "Show REC Pill", true));
+        replayMod.add(Setting.action("bookmarkNow", "Drop Replay Bookmark")
+                .onChange(s -> ReplayEngine.bookmark("Manual Mark")));
+        replayMod.onEnable(() -> {
+            MinecraftClient c = MinecraftClient.getInstance();
+            if (c != null && c.player != null && !ReplayEngine.isRecording()) {
+                ClientState.startReplaySession(c, true);
+            }
+        });
+        replayMod.onDisable(ReplayEngine::stopRecording);
+        replayMod.visibleWhen(c -> (ReplayEngine.isRecording() || ModuleManager.renderingHudEditor) && replayMod.bool("showHud"));
+        replayMod.renderer((ctx, x, y, w, h) -> renderReplayHud(ctx, x, y, w));
     }
 
     // -------------------------------------------------------------------------
@@ -2000,5 +2048,17 @@ public final class Modules {
         GuiUtil.small(ctx, kdStr, x + w - 8 - GuiUtil.smallWidth(kdStr), y + 6, t.success);
         GuiUtil.small(ctx, "Kills: " + kills + "   Deaths: " + deaths, x + 8, y + 19, t.text);
         GuiUtil.small(ctx, "Streak: " + streak + "  (Best " + Math.max(streak, ClientState.bestKillStreak) + ")", x + 8, y + 31, t.muted);
+    }
+
+    private static void renderReplayHud(DrawContext ctx, int x, int y, int w) {
+        Theme t = ModuleManager.theme();
+        boolean active = ReplayEngine.isRecording();
+        long sec = active ? (ReplayEngine.elapsedMs() / 1000L) : 84L;
+        String clock = String.format(Locale.ROOT, "%02d:%02d", sec / 60L, sec % 60L);
+        int dotCol = active && ((System.currentTimeMillis() / 500L) % 2L == 0L) ? t.danger : GuiUtil.alpha(t.danger, 140);
+        GuiUtil.fillCircle(ctx, x + 10, y + 10, 3, dotCol);
+        GuiUtil.small(ctx, "REC " + clock, x + 17, y + 6, t.text);
+        String ovStr = ReplayEngine.avgOverheadUs() + "us";
+        GuiUtil.small(ctx, ovStr, x + w - 7 - GuiUtil.smallWidth(ovStr), y + 6, t.success);
     }
 }

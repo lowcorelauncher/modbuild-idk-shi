@@ -1,11 +1,17 @@
 package dev.lowcore.core;
 
+import dev.lowcore.client.VersionCosmeticBridge;
+import dev.lowcore.replay.ReplayEngine;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.decoration.EndCrystalEntity;
+import net.minecraft.entity.mob.HostileEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.text.Text;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -67,6 +73,7 @@ public final class ClientState {
     public static volatile double speedBps3d;
     public static volatile boolean toggleSneakActive;
     private static long lastAutoGgMs;
+    private static long lastKillFxMs;
     private static double prevPlayerX = Double.NaN, prevPlayerY = Double.NaN, prevPlayerZ = Double.NaN;
 
     public static final class TotemEntry {
@@ -115,7 +122,6 @@ public final class ClientState {
             }
             Arrays.sort(FRAME_SORT_BUF, 0, n);
             avgFrameMs = sum / n;
-            // 99th percentile frametime => 1% low FPS
             int idx99 = Math.max(0, Math.min(n - 1, (int) Math.floor(n * 0.99)));
             float p99Ms = Math.max(0.5f, FRAME_SORT_BUF[idx99]);
             onePercentLowFps = Math.max(1, Math.round(1000.0f / p99Ms));
@@ -205,6 +211,11 @@ public final class ClientState {
         Module hitMarker = ModuleManager.get("hit_marker");
         int duration = hitMarker != null ? Math.max(40, (int) Math.round(hitMarker.number("duration"))) : 180;
         hitMarkerUntil = now + duration;
+
+        if (ReplayEngine.isRecording()) {
+            String tname = target.getName() != null ? target.getName().getString() : "Target";
+            ReplayEngine.recordEvent(ReplayEngine.EV_HIT, target.getId(), target.getX(), target.getY(), target.getZ(), tname);
+        }
     }
 
     public static void onChatMessage(MinecraftClient client, String raw) {
@@ -212,7 +223,6 @@ public final class ClientState {
         String lower = raw.toLowerCase(Locale.ROOT);
         long now = System.currentTimeMillis();
 
-        // Auto GG on standard match-end messages
         Module autoGg = ModuleManager.get("auto_gg");
         if (autoGg != null && autoGg.enabled && client.player != null) {
             long cdMs = Math.max(3000L, Math.round(autoGg.number("cooldown")) * 1000L);
@@ -229,7 +239,6 @@ public final class ClientState {
             }
         }
 
-        // PvP Kill / Killstreak detection
         if (client.player != null && client.player.getName() != null) {
             String myName = client.player.getName().getString().toLowerCase(Locale.ROOT);
             if (!myName.isEmpty() && lower.contains(myName)) {
@@ -244,6 +253,22 @@ public final class ClientState {
                     sessionKills++;
                     killStreak++;
                     if (killStreak > bestKillStreak) bestKillStreak = killStreak;
+                    double fxX = lastTarget != null ? lastTarget.getX() : client.player.getX();
+                    double fxY = lastTarget != null ? lastTarget.getY() : client.player.getY();
+                    double fxZ = lastTarget != null ? lastTarget.getZ() : client.player.getZ();
+                    String tname = (lastTarget != null && lastTarget.getName() != null)
+                            ? lastTarget.getName().getString() : "Kill";
+                    if (ReplayEngine.isRecording()) {
+                        ReplayEngine.recordEvent(ReplayEngine.EV_KILL,
+                                lastTarget != null ? lastTarget.getId() : -1, fxX, fxY, fxZ, tname);
+                    }
+                    if (now - lastKillFxMs > 500L) {
+                        lastKillFxMs = now;
+                        int fxMode = ConfigManager.proPopEffect();
+                        if (fxMode > 0) {
+                            VersionCosmeticBridge.spawnKillOrPopFx(client, fxX, fxY, fxZ, fxMode, false);
+                        }
+                    }
                 }
             }
         }
@@ -256,7 +281,12 @@ public final class ClientState {
             particlesSkippedThisSec = 0;
         }
 
+        VersionCosmeticBridge.tick(client);
+
         if (client.player == null || client.world == null) {
+            if (ReplayEngine.isRecording()) {
+                ReplayEngine.stopRecording();
+            }
             lastHealth = -1f;
             deathRecorded = false;
             prevPlayerX = Double.NaN;
@@ -266,7 +296,8 @@ public final class ClientState {
             return;
         }
 
-        // Smooth live speedometer (blocks per second)
+        tickReplay(client);
+
         double px = client.player.getX();
         double py = client.player.getY();
         double pz = client.player.getZ();
@@ -285,7 +316,6 @@ public final class ClientState {
         prevPlayerY = py;
         prevPlayerZ = pz;
 
-        // Clear dead players from Totem Counter when clearOnDeath is enabled
         Module totemMod = ModuleManager.get("totem_counter");
         boolean clearDead = totemMod == null || totemMod.bool("clearOnDeath");
         if (clearDead && !TOTEM_POPS.isEmpty()) {
@@ -319,6 +349,11 @@ public final class ClientState {
                 }
                 ConfigManager.save();
 
+                if (ReplayEngine.isRecording()) {
+                    String pname = client.player.getName() != null ? client.player.getName().getString() : "Player";
+                    ReplayEngine.recordEvent(ReplayEngine.EV_DEATH, client.player.getId(), x, y, z, pname);
+                }
+
                 if (ModuleManager.isEnabled("death_info")) {
                     String time = LocalDateTime.ofInstant(Instant.ofEpochMilli(now), ZoneId.systemDefault()).format(TIME_FMT);
                     client.inGameHud.getChatHud().addMessage(Text.literal(String.format(
@@ -330,10 +365,118 @@ public final class ClientState {
             deathRecorded = false;
         }
 
-        if (lastTarget != null && (now - lastTargetTime > 6500L || !lastTarget.isAlive())) {
-            lastTarget = null;
-            animatedTargetHp = -1f;
+        if (lastTarget != null) {
+            boolean targetDead = !lastTarget.isAlive()
+                    || (lastTarget instanceof LivingEntity le && le.getHealth() <= 0f);
+            if (targetDead && (now - lastKillFxMs > 500L)) {
+                lastKillFxMs = now;
+                if (ReplayEngine.isRecording()) {
+                    String tname = lastTarget.getName() != null ? lastTarget.getName().getString() : "Eliminated";
+                    ReplayEngine.recordEvent(ReplayEngine.EV_KILL, lastTarget.getId(),
+                            lastTarget.getX(), lastTarget.getY(), lastTarget.getZ(), tname);
+                }
+                int fxMode = ConfigManager.proPopEffect();
+                if (fxMode > 0) {
+                    VersionCosmeticBridge.spawnKillOrPopFx(client,
+                            lastTarget.getX(), lastTarget.getY(), lastTarget.getZ(), fxMode, false);
+                }
+            }
+            if (now - lastTargetTime > 6500L || !lastTarget.isAlive()) {
+                lastTarget = null;
+                animatedTargetHp = -1f;
+            }
         }
+    }
+
+    private static void tickReplay(MinecraftClient mc) {
+        Module rep = ModuleManager.get("replay_recorder");
+        if (rep != null && rep.enabled && rep.bool("autoRecord") && !ReplayEngine.isRecording()) {
+            startReplaySession(mc, false);
+        }
+        if (!ReplayEngine.isRecording() || !ReplayEngine.shouldSampleNow()) return;
+
+        long t0 = System.nanoTime();
+        ReplayEngine.FrameSlot slot = ReplayEngine.beginFrameSlot();
+        if (slot == null) return;
+
+        try {
+            PlayerEntity me = mc.player;
+            double radius = rep != null ? Math.max(16.0, rep.number("radius")) : 64.0;
+            double radSq = radius * radius;
+
+            byte selfFlags = buildFlags(me);
+            String selfName = ReplayEngine.dedupEntityName(me.getId(),
+                    me.getName() != null ? me.getName().getString() : "Player");
+            slot.addEntity(me.getId(), ReplayEngine.KIND_SELF,
+                    me.getX(), me.getY(), me.getZ(),
+                    me.getYaw(), me.getPitch(), selfFlags, me.getHealth(), selfName);
+
+            double mx = me.getX();
+            double my = me.getY();
+            double mz = me.getZ();
+            for (Entity e : mc.world.getEntities()) {
+                if (e == null || e == me || slot.count >= ReplayEngine.MAX_ENTITIES_PER_FRAME) continue;
+                byte kind;
+                float hp = 20.0f;
+                if (e instanceof PlayerEntity pe) {
+                    kind = ReplayEngine.KIND_PLAYER;
+                    hp = pe.getHealth();
+                } else if (e instanceof HostileEntity he) {
+                    kind = ReplayEngine.KIND_HOSTILE;
+                    hp = he.getHealth();
+                } else if (e instanceof LivingEntity le) {
+                    kind = ReplayEngine.KIND_PASSIVE;
+                    hp = le.getHealth();
+                } else if (e instanceof EndCrystalEntity) {
+                    kind = ReplayEngine.KIND_CRYSTAL;
+                } else {
+                    continue;
+                }
+                double dx = e.getX() - mx;
+                double dy = e.getY() - my;
+                double dz = e.getZ() - mz;
+                if (dx * dx + dy * dy + dz * dz > radSq) continue;
+
+                String ename = "";
+                if (kind == ReplayEngine.KIND_PLAYER && e.getName() != null) {
+                    ename = ReplayEngine.dedupEntityName(e.getId(), e.getName().getString());
+                }
+                slot.addEntity(e.getId(), kind, e.getX(), e.getY(), e.getZ(),
+                        e.getYaw(), e.getPitch(), buildFlags(e), hp, ename);
+            }
+            ReplayEngine.submitFrameSlot(slot, t0);
+        } catch (Throwable ignored) {
+            slot.count = 0;
+            ReplayEngine.submitFrameSlot(slot, t0);
+        }
+    }
+
+    private static byte buildFlags(Entity e) {
+        int f = 0;
+        if (e.isSneaking()) f |= ReplayEngine.FLAG_SNEAKING;
+        if (e.isSprinting()) f |= ReplayEngine.FLAG_SPRINTING;
+        if (e.isOnFire()) f |= ReplayEngine.FLAG_ON_FIRE;
+        if (e instanceof LivingEntity le) {
+            if (le.handSwinging) f |= ReplayEngine.FLAG_SWINGING;
+            if (le.hurtTime > 0) f |= ReplayEngine.FLAG_HURT;
+        }
+        return (byte) f;
+    }
+
+    public static boolean startReplaySession(MinecraftClient mc, boolean manual) {
+        if (mc == null || mc.player == null) return false;
+        Module rep = ModuleManager.get("replay_recorder");
+        int hz = (rep != null && rep.setting("hz") != null && rep.setting("hz").getInt() == 0) ? 10 : 20;
+        String worldName = mc.isInSingleplayer() ? "Singleplayer"
+                : (mc.getCurrentServerEntry() != null && mc.getCurrentServerEntry().address != null
+                ? mc.getCurrentServerEntry().address : "Multiplayer");
+        String playerName = mc.player.getName() != null ? mc.player.getName().getString() : "Player";
+        Path dir = ReplayEngine.replayDirectory(FabricLoader.getInstance().getGameDir());
+        boolean ok = ReplayEngine.startRecording(dir, worldName, playerName, hz, manual);
+        if (ok && rep != null && !rep.enabled) {
+            rep.setEnabled(true);
+        }
+        return ok;
     }
 
     public static void recordTotemPop(LivingEntity entity) {
@@ -347,7 +490,6 @@ public final class ClientState {
         UUID id = player.getUuid();
         String pname = player.getName() != null ? player.getName().getString() : "Player";
         TotemEntry entry = TOTEM_POPS.computeIfAbsent(id, k -> new TotemEntry(k, pname));
-        // 120ms dedup guard prevents double-counting when both packet and entity hooks fire
         if (now - entry.lastPopMs < 120L) return;
         entry.name = pname;
         entry.pops++;
@@ -355,6 +497,16 @@ public final class ClientState {
         if (TOTEM_POPS.size() > 64) {
             TOTEM_POPS.clear();
             TOTEM_POPS.put(id, entry);
+        }
+
+        if (ReplayEngine.isRecording()) {
+            ReplayEngine.recordEvent(ReplayEngine.EV_TOTEM_POP, player.getId(),
+                    player.getX(), player.getY(), player.getZ(), pname + " (#" + entry.pops + ")");
+        }
+
+        int fxMode = ConfigManager.proPopEffect();
+        if (fxMode > 0 && mc != null) {
+            VersionCosmeticBridge.spawnKillOrPopFx(mc, player.getX(), player.getY(), player.getZ(), fxMode, true);
         }
 
         if (totemMod != null && totemMod.enabled && totemMod.bool("chatAlert")

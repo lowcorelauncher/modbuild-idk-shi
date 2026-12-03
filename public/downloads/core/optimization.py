@@ -4,7 +4,7 @@ import os
 import re
 import subprocess
 import sys
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
@@ -47,7 +47,31 @@ class OptimizationEngine:
                     return int(st.ullTotalPhys // (1024 * 1024)), int(st.ullAvailPhys // (1024 * 1024))
             except Exception:
                 pass
-        elif hasattr(os, "sysconf"):
+        elif sys.platform.startswith("linux"):
+            try:
+                mem_total_kb = 0
+                mem_avail_kb = 0
+                mem_free_kb = 0
+                buffers_kb = 0
+                cached_kb = 0
+                with open("/proc/meminfo", "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        if line.startswith("MemTotal:"):
+                            mem_total_kb = int(line.split()[1])
+                        elif line.startswith("MemAvailable:"):
+                            mem_avail_kb = int(line.split()[1])
+                        elif line.startswith("MemFree:"):
+                            mem_free_kb = int(line.split()[1])
+                        elif line.startswith("Buffers:"):
+                            buffers_kb = int(line.split()[1])
+                        elif line.startswith("Cached:"):
+                            cached_kb = int(line.split()[1])
+                if mem_total_kb > 0:
+                    avail_kb = mem_avail_kb or (mem_free_kb + buffers_kb + cached_kb) or (mem_total_kb // 2)
+                    return int(mem_total_kb // 1024), int(avail_kb // 1024)
+            except Exception:
+                pass
+        if hasattr(os, "sysconf"):
             try:
                 pages = os.sysconf("SC_PHYS_PAGES")
                 page_size = os.sysconf("SC_PAGE_SIZE")
@@ -214,26 +238,101 @@ class OptimizationEngine:
         return descs
 
     @staticmethod
-    def _linux_drm_vendors() -> List[str]:
-        vendors: List[str] = []
+    def _linux_drm_devices() -> List[Tuple[str, str, str, str]]:
+        """Returns list of (card_name, vendor_hex, device_hex, driver_name) from /sys/class/drm."""
+        devices: List[Tuple[str, str, str, str]] = []
         if not sys.platform.startswith("linux"):
-            return vendors
+            return devices
         drm_root = "/sys/class/drm"
         try:
             if not os.path.isdir(drm_root):
-                return vendors
+                return devices
             for entry in sorted(os.listdir(drm_root)):
                 if not re.fullmatch(r"card\d+", entry):
                     continue
-                vpath = os.path.join(drm_root, entry, "device", "vendor")
+                dev_dir = os.path.join(drm_root, entry, "device")
+                vpath = os.path.join(dev_dir, "vendor")
+                dpath = os.path.join(dev_dir, "device")
+                drv_link = os.path.join(dev_dir, "driver")
+                vendor = ""
+                device = ""
+                driver = ""
                 if os.path.isfile(vpath):
                     with open(vpath, "r", encoding="utf-8", errors="ignore") as f:
-                        v = f.read().strip().lower()
-                        if v:
-                            vendors.append(v)
+                        vendor = f.read().strip().lower()
+                if os.path.isfile(dpath):
+                    with open(dpath, "r", encoding="utf-8", errors="ignore") as f:
+                        device = f.read().strip().lower()
+                if os.path.islink(drv_link) or os.path.exists(drv_link):
+                    try:
+                        driver = os.path.basename(os.path.realpath(drv_link)).lower()
+                    except Exception:
+                        driver = ""
+                if vendor:
+                    devices.append((entry, vendor, device, driver))
         except Exception:
             pass
-        return vendors
+        return devices
+
+    @staticmethod
+    def _linux_drm_vendors() -> List[str]:
+        return [v for (_card, v, _dev, _drv) in OptimizationEngine._linux_drm_devices()]
+
+    @staticmethod
+    def _linux_has_proprietary_nvidia(devices: Optional[List[Tuple[str, str, str, str]]] = None) -> bool:
+        if not sys.platform.startswith("linux"):
+            return False
+        devs = devices if devices is not None else OptimizationEngine._linux_drm_devices()
+        nv_driver = any(v == "0x10de" and drv == "nvidia" for _c, v, _d, drv in devs) or os.path.isdir("/sys/module/nvidia")
+        if not nv_driver:
+            return False
+        glx_paths = (
+            "/usr/lib/x86_64-linux-gnu/libGLX_nvidia.so.0",
+            "/usr/lib64/libGLX_nvidia.so.0",
+            "/usr/lib/libGLX_nvidia.so.0",
+            "/usr/lib/x86_64-linux-gnu/nvidia/libGLX_nvidia.so.0",
+        )
+        if any(os.path.exists(p) for p in glx_paths):
+            return True
+        try:
+            if ctypes.util.find_library("GLX_nvidia"):
+                return True
+        except Exception:
+            pass
+        return False
+
+    @staticmethod
+    def clean_subprocess_env(base_env: Optional[dict] = None) -> Dict[str, str]:
+        """Restore original desktop/library env before spawning Java, Horizon, updaters, or xdg-open."""
+        env = dict(base_env if base_env is not None else os.environ)
+        if not sys.platform.startswith("linux"):
+            return env
+        had_orig = env.pop("LOWCORE_HAD_LD_LIBRARY_PATH", None)
+        orig_ld = env.pop("LOWCORE_ORIG_LD_LIBRARY_PATH", None)
+        fallback_active = env.pop("LOWCORE_XCB_FALLBACK_ACTIVE", None)
+        env.pop("LOWCORE_XCB_REEXEC", None)
+        if had_orig == "1" and orig_ld is not None:
+            env["LD_LIBRARY_PATH"] = orig_ld
+        elif had_orig == "0" or fallback_active == "1":
+            env.pop("LD_LIBRARY_PATH", None)
+        elif "LD_LIBRARY_PATH" in env:
+            parts = [
+                p for p in env["LD_LIBRARY_PATH"].split(":")
+                if p and "xcb_fallback_libs" not in p and "lowcoreclient" not in p.lower()
+            ]
+            if parts:
+                env["LD_LIBRARY_PATH"] = ":".join(parts)
+            else:
+                env.pop("LD_LIBRARY_PATH", None)
+        for qk in ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH", "QML_IMPORT_PATH"):
+            env.pop(qk, None)
+        defaulted = env.pop("LOWCORE_DEFAULTED_QT_ENV", "")
+        if defaulted:
+            for qk in defaulted.split(","):
+                qk = qk.strip()
+                if qk:
+                    env.pop(qk, None)
+        return env
 
     @staticmethod
     def detect_discrete_gpu() -> str:
@@ -249,10 +348,10 @@ class OptimizationEngine:
                 if any(m in dl for m in discrete_markers):
                     return d
         elif sys.platform.startswith("linux"):
-            vendors = OptimizationEngine._linux_drm_vendors()
-            if "0x10de" in vendors:
+            devs = OptimizationEngine._linux_drm_devices()
+            if OptimizationEngine._linux_has_proprietary_nvidia(devs):
                 return "NVIDIA GPU"
-            if "0x1002" in vendors:
+            if any(v == "0x1002" and drv in ("amdgpu", "radeon") for _c, v, _d, drv in devs):
                 return "AMD Radeon GPU"
         return ""
 
@@ -309,39 +408,49 @@ class OptimizationEngine:
         if OptimizationEngine.detect_legacy_gpu():
             return notes
 
-        # NVIDIA threaded OpenGL & shader disk cache
-        if "__GL_THREADED_OPTIMIZATIONS" not in env:
-            env["__GL_THREADED_OPTIMIZATIONS"] = "1"
-            notes.append("NVIDIA Threaded OpenGL")
-        if "__GL_SHADER_DISK_CACHE" not in env:
-            env["__GL_SHADER_DISK_CACHE"] = "1"
-        if "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP" not in env:
-            env["__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"] = "1"
-
         if sys.platform.startswith("linux"):
-            # Mesa threaded OpenGL for AMD / Intel
-            if "mesa_glthread" not in env:
-                env["mesa_glthread"] = "true"
-                notes.append("Mesa glthread")
-            # Hybrid GPU PRIME offload on Linux laptops
-            vendors = OptimizationEngine._linux_drm_vendors()
+            devs = OptimizationEngine._linux_drm_devices()
+            vendors = [v for (_c, v, _d, _drv) in devs]
             has_intel = "0x8086" in vendors
-            has_nvidia = "0x10de" in vendors
-            has_amd = "0x1002" in vendors
-            if has_intel and has_nvidia and "__NV_PRIME_RENDER_OFFLOAD" not in env:
-                env["__NV_PRIME_RENDER_OFFLOAD"] = "1"
-                env.setdefault("__GLX_VENDOR_LIBRARY_NAME", "nvidia")
-                notes.append("NVIDIA PRIME Offload")
-            elif has_intel and has_amd and "DRI_PRIME" not in env:
-                env["DRI_PRIME"] = "1"
-                notes.append("AMD DRI_PRIME Offload")
+            has_amd = any(v == "0x1002" and drv in ("amdgpu", "radeon", "") for _c, v, _d, drv in devs)
+            has_prop_nv = OptimizationEngine._linux_has_proprietary_nvidia(devs)
+
+            if has_prop_nv:
+                if "__GL_THREADED_OPTIMIZATIONS" not in env:
+                    env["__GL_THREADED_OPTIMIZATIONS"] = "1"
+                    notes.append("NVIDIA Threaded OpenGL")
+                if "__GL_SHADER_DISK_CACHE" not in env:
+                    env["__GL_SHADER_DISK_CACHE"] = "1"
+                if "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP" not in env:
+                    env["__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"] = "1"
+                if has_intel and "__NV_PRIME_RENDER_OFFLOAD" not in env:
+                    env["__NV_PRIME_RENDER_OFFLOAD"] = "1"
+                    env.setdefault("__GLX_VENDOR_LIBRARY_NAME", "nvidia")
+                    notes.append("NVIDIA PRIME Offload")
+            else:
+                # Mesa threaded OpenGL for AMD / Intel / nouveau
+                if "mesa_glthread" not in env:
+                    env["mesa_glthread"] = "true"
+                    notes.append("Mesa glthread")
+                if has_intel and has_amd and "DRI_PRIME" not in env:
+                    env["DRI_PRIME"] = "1"
+                    notes.append("AMD DRI_PRIME Offload")
+        else:
+            # Windows NVIDIA threaded OpenGL & shader disk cache
+            if "__GL_THREADED_OPTIMIZATIONS" not in env:
+                env["__GL_THREADED_OPTIMIZATIONS"] = "1"
+                notes.append("NVIDIA Threaded OpenGL")
+            if "__GL_SHADER_DISK_CACHE" not in env:
+                env["__GL_SHADER_DISK_CACHE"] = "1"
+            if "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP" not in env:
+                env["__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"] = "1"
         return notes
 
     @staticmethod
     def detect_legacy_gpu() -> str:
         """
-        Detect legacy Intel HD 2000/2500/3000/4000 (Sandy/Ivy Bridge, OpenGL <= 4.0)
-        or Microsoft Basic Display Adapter GPUs that crash with aggressive OpenGL 4.4+
+        Detect legacy Intel HD 2000/2500/3000/4000 (Sandy/Ivy Bridge, OpenGL <= 4.2)
+        or VM/basic display adapters that crash with aggressive OpenGL 4.4+
         mods like ImmediatelyFast / RRLS on older laptops (e.g. ThinkPad T430).
         Returns the matched GPU description string, or "" if modern / unknown.
         """
@@ -390,6 +499,53 @@ class OptimizationEngine:
                         return d
                     if dl in ("intel(r) hd graphics", "intel hd graphics"):
                         return d
+            except Exception:
+                pass
+        elif sys.platform.startswith("linux"):
+            try:
+                devs = OptimizationEngine._linux_drm_devices()
+                if not devs:
+                    return ""
+                if OptimizationEngine._linux_has_proprietary_nvidia(devs):
+                    return ""
+                if any(v == "0x1002" and drv == "amdgpu" for _c, v, _d, drv in devs):
+                    return ""
+                vm_vendors = {
+                    "0x15ad": "VMware SVGA Virtual GPU",
+                    "0x80ee": "VirtualBox Graphics Adapter",
+                    "0x1af4": "VirtIO Virtual GPU",
+                    "0x1234": "QEMU/Bochs Virtual GPU",
+                }
+                for _c, v, d, _drv in devs:
+                    if v in vm_vendors:
+                        return vm_vendors[v]
+                # Legacy Intel iGPUs (Ironlake, Sandy Bridge, Ivy Bridge, Bay Trail, Braswell)
+                legacy_intel_ids = {
+                    "0x0042": "Intel HD Graphics (Ironlake)",
+                    "0x0046": "Intel HD Graphics (Ironlake Mobile)",
+                    "0x0102": "Intel HD Graphics 2000 (Sandy Bridge)",
+                    "0x0106": "Intel HD Graphics 2000/3000 Mobile",
+                    "0x010a": "Intel HD Graphics P3000",
+                    "0x0112": "Intel HD Graphics 3000",
+                    "0x0116": "Intel HD Graphics 3000 Mobile",
+                    "0x0122": "Intel HD Graphics 3000",
+                    "0x0126": "Intel HD Graphics 3000 Mobile",
+                    "0x0152": "Intel HD Graphics 2500 (Ivy Bridge)",
+                    "0x0156": "Intel HD Graphics 2500 Mobile",
+                    "0x015a": "Intel HD Graphics 2500",
+                    "0x0162": "Intel HD Graphics 4000 (Ivy Bridge)",
+                    "0x0166": "Intel HD Graphics 4000 Mobile",
+                    "0x016a": "Intel HD Graphics P4000",
+                    "0x0f30": "Intel HD Graphics (Bay Trail)",
+                    "0x0f31": "Intel HD Graphics (Bay Trail)",
+                    "0x0f32": "Intel HD Graphics (Bay Trail)",
+                    "0x0f33": "Intel HD Graphics (Bay Trail)",
+                    "0x22b0": "Intel HD Graphics (Braswell)",
+                    "0x22b1": "Intel HD Graphics (Braswell)",
+                }
+                for _c, v, d, _drv in devs:
+                    if v == "0x8086" and d in legacy_intel_ids:
+                        return legacy_intel_ids[d]
             except Exception:
                 pass
         return ""
@@ -713,6 +869,7 @@ class OptimizationEngine:
             target_count = total_cores
 
         core_list = list(range(target_count))
+        apply_mask = target_count < total_cores
 
         if sys.platform == "win32":
             try:
@@ -738,12 +895,15 @@ class OptimizationEngine:
                 )
                 if handle:
                     try:
-                        mask = 0
-                        for idx in core_list:
-                            if idx < 64:
-                                mask |= (1 << idx)
-                        if mask:
-                            k32.SetProcessAffinityMask(handle, ctypes.c_size_t(mask))
+                        # Only pin cores when restricting (single-core / custom cap); let Windows Thread Director
+                        # manage hybrid Intel P+E cores and >64-thread CPUs naturally when using all cores.
+                        if apply_mask:
+                            mask = 0
+                            for idx in core_list:
+                                if idx < 64:
+                                    mask |= (1 << idx)
+                            if mask:
+                                k32.SetProcessAffinityMask(handle, ctypes.c_size_t(mask))
                         # Only elevate priority on 4+ core CPUs so 1-2 core older PCs never starve audio/input/OS
                         prio = ABOVE_NORMAL_PRIORITY_CLASS if (multicore_enabled and total_cores >= 4) else NORMAL_PRIORITY_CLASS
                         k32.SetPriorityClass(handle, prio)
@@ -753,16 +913,18 @@ class OptimizationEngine:
             except Exception:
                 pass
 
-        if hasattr(os, "sched_setaffinity"):
+        if apply_mask and hasattr(os, "sched_setaffinity"):
             try:
                 os.sched_setaffinity(int(pid), set(core_list))
                 return len(core_list)
             except Exception:
                 pass
 
-        try:
-            import psutil
-            psutil.Process(int(pid)).cpu_affinity(core_list)
-            return len(core_list)
-        except Exception:
-            return len(core_list)
+        if apply_mask:
+            try:
+                import psutil
+                psutil.Process(int(pid)).cpu_affinity(core_list)
+                return len(core_list)
+            except Exception:
+                pass
+        return len(core_list)

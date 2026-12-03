@@ -265,7 +265,7 @@ class DiscordRPCManager:
         if not self.enabled or self._stop_event.is_set():
             return
         with self._state_lock:
-            user_enabled = self.rpc_enabled and self.is_premium
+            user_enabled = self.rpc_enabled
         if not user_enabled:
             self._safe_close_rpc(clear_first=True)
             return

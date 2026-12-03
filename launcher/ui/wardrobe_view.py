@@ -24,12 +24,15 @@ import math
 import os
 import re
 import shutil
+import struct
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 from PyQt6.QtCore import (
+    QBuffer,
     QEasingCurve,
+    QIODevice,
     QPoint,
     QPointF,
     QRect,
@@ -44,6 +47,7 @@ from PyQt6.QtGui import (
     QColor,
     QFont,
     QImage,
+    QImageReader,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -54,6 +58,7 @@ from PyQt6.QtGui import (
     QTransform,
 )
 from PyQt6.QtWidgets import (
+    QColorDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -69,6 +74,11 @@ from PyQt6.QtWidgets import (
 )
 
 from core.auth_service import AuthService
+from ui.shell_overlays import AnimatedDropdown, AnimatedToggleSwitch
+try:
+    from core.license import LicenseManager
+except Exception:
+    LicenseManager = None
 try:
     from core.i18n import I18n
 except Exception:
@@ -112,6 +122,107 @@ def _account_cache_dir(account: Optional[Dict[str, Any]]) -> str:
     return d
 
 
+_VALID_SKIN_DIMS = {(64, 32), (64, 64), (128, 64), (128, 128)}
+
+
+def _is_valid_mc_skin_image(img: Optional[QImage]) -> bool:
+    return (
+        img is not None
+        and not img.isNull()
+        and (img.width(), img.height()) in _VALID_SKIN_DIMS
+    )
+
+
+def _quad_to_quad(src_poly: QPolygonF, dst_poly: QPolygonF) -> Optional[QTransform]:
+    """PyQt6-safe wrapper around QTransform.quadToQuad (returns (ok, transform) in PyQt6)."""
+    try:
+        res = QTransform.quadToQuad(src_poly, dst_poly)
+        if isinstance(res, tuple):
+            ok, xform = res
+            return xform if ok else None
+        if isinstance(res, QTransform):
+            return res
+    except TypeError:
+        xform = QTransform()
+        try:
+            if QTransform.quadToQuad(src_poly, dst_poly, xform):
+                return xform
+        except Exception:
+            return None
+    except Exception:
+        return None
+    return None
+
+
+@lru_cache(maxsize=1)
+def _default_steve_skin_png_bytes() -> bytes:
+    """Builds a crisp 64x64 classic Steve skin PNG in memory for offline/cracked fallback preview."""
+    img = QImage(64, 64, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+
+    hair = QColor("#2A1C14")
+    skin = QColor("#B98563")
+    skin_dark = QColor("#A56D4D")
+    eye_w = QColor("#FFFFFF")
+    eye_b = QColor("#2C397E")
+    mouth = QColor("#5D3924")
+    shirt = QColor("#00A8A8")
+    shirt_dark = QColor("#008C8C")
+    pants = QColor("#2C397E")
+    pants_dark = QColor("#222C63")
+    shoe = QColor("#4B5563")
+
+    # Head base + faces
+    p.fillRect(8, 0, 8, 8, hair)      # top
+    p.fillRect(16, 0, 8, 8, skin)     # bottom
+    p.fillRect(0, 8, 8, 8, skin)      # right
+    p.fillRect(0, 8, 8, 2, hair)
+    p.fillRect(16, 8, 8, 8, skin)     # left
+    p.fillRect(16, 8, 8, 2, hair)
+    p.fillRect(24, 8, 8, 8, hair)     # back
+    p.fillRect(8, 8, 8, 8, skin)      # front
+    p.fillRect(8, 8, 8, 2, hair)
+    p.fillRect(8, 10, 1, 1, hair)
+    p.fillRect(15, 10, 1, 1, hair)
+    p.fillRect(9, 12, 1, 1, eye_w)
+    p.fillRect(10, 12, 1, 1, eye_b)
+    p.fillRect(13, 12, 1, 1, eye_b)
+    p.fillRect(14, 12, 1, 1, eye_w)
+    p.fillRect(11, 13, 2, 1, skin_dark)
+    p.fillRect(10, 14, 4, 1, mouth)
+    p.fillRect(11, 15, 2, 1, hair)
+
+    # Torso (16,16)
+    p.fillRect(20, 16, 8, 4, shirt)
+    p.fillRect(28, 16, 8, 4, shirt_dark)
+    p.fillRect(16, 20, 24, 12, shirt)
+    p.fillRect(22, 20, 4, 1, skin)
+    p.fillRect(23, 21, 2, 1, skin_dark)
+    p.fillRect(20, 30, 8, 2, shirt_dark)
+
+    # Right Arm (40,16) & Left Arm (32,48)
+    for ax, ay in ((40, 16), (32, 48)):
+        p.fillRect(ax + 4, ay, 4, 4, shirt)
+        p.fillRect(ax + 8, ay, 4, 4, skin)
+        p.fillRect(ax, ay + 4, 16, 4, shirt)
+        p.fillRect(ax, ay + 8, 16, 8, skin)
+
+    # Right Leg (0,16) & Left Leg (16,48)
+    for lx, ly in ((0, 16), (16, 48)):
+        p.fillRect(lx + 4, ly, 4, 4, pants)
+        p.fillRect(lx + 8, ly, 4, 4, shoe)
+        p.fillRect(lx, ly + 4, 16, 10, pants)
+        p.fillRect(lx + 8, ly + 4, 4, 10, pants_dark)
+        p.fillRect(lx, ly + 14, 16, 2, shoe)
+
+    p.end()
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(buf.data())
+
+
 def _load_disk_wardrobe_cache(account: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not isinstance(account, dict):
         return None
@@ -123,6 +234,9 @@ def _load_disk_wardrobe_cache(account: Optional[Dict[str, Any]]) -> Optional[Dic
     try:
         with open(skin_fp, "rb") as f:
             skin_bytes = f.read()
+        test_img = QImage.fromData(skin_bytes)
+        if test_img.isNull():
+            return None
         meta: Dict[str, Any] = {}
         if os.path.isfile(meta_fp):
             with open(meta_fp, "r", encoding="utf-8") as f:
@@ -147,6 +261,7 @@ def _load_disk_wardrobe_cache(account: Optional[Dict[str, Any]]) -> Optional[Dic
             "capes": capes,
             "cape_textures": cape_textures,
             "active_cape_bytes": active_cape_bytes,
+            "custom_local_skin": bool(meta.get("custom_local_skin", False)),
             "from_cache": True,
         }
     except Exception:
@@ -169,15 +284,18 @@ def _save_disk_wardrobe_cache(account: Optional[Dict[str, Any]], data: Dict[str,
                 cfp = os.path.join(cdir, f"cape_{re.sub(r'[^A-Za-z0-9_-]', '_', str(cid))}.png")
                 with open(cfp, "wb") as cf:
                     cf.write(raw)
-        meta = {
+        meta: Dict[str, Any] = {
             "variant": str(data.get("variant") or "classic").lower(),
             "capes": capes,
             "cached_at": time.time(),
         }
+        if "custom_local_skin" in data:
+            meta["custom_local_skin"] = bool(data.get("custom_local_skin"))
         with open(os.path.join(cdir, "meta.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f)
     except Exception:
         pass
+
 
 
 @lru_cache(maxsize=64)
@@ -220,6 +338,211 @@ CAPE_PRESETS: List[Tuple[str, str, str, str]] = [
     ("amethyst_pulse", "Amethyst Pulse", "#120B1F", "#A855F7"),
 ]
 
+PRO_ANIMATED_CAPE_PRESETS: List[Tuple[str, str, str]] = [
+    ("pro_crimson_pulse", "Crimson Pulse (GIF)", "#E11D48"),
+    ("pro_solar_crown", "Solar Crown (GIF)", "#F59E0B"),
+    ("pro_cyber_matrix", "Cyber Matrix (GIF)", "#10B981"),
+    ("pro_chroma_shimmer", "Chroma Shimmer (GIF)", "#A855F7"),
+]
+
+
+def _lzw_encode_gif(pixels: bytes, min_code_size: int = 4) -> bytes:
+    """Standard variable-bit-width GIF LZW encoder with zero external dependencies."""
+    clear_code = 1 << min_code_size
+    eoi_code = clear_code + 1
+    out = bytearray()
+    bit_buf = 0
+    bit_cnt = 0
+
+    def emit(code: int, size: int) -> None:
+        nonlocal bit_buf, bit_cnt
+        bit_buf |= code << bit_cnt
+        bit_cnt += size
+        while bit_cnt >= 8:
+            out.append(bit_buf & 0xFF)
+            bit_buf >>= 8
+            bit_cnt -= 8
+
+    code_size = min_code_size + 1
+    next_code = eoi_code + 1
+    table: Dict[bytes, int] = {bytes([i]): i for i in range(clear_code)}
+    emit(clear_code, code_size)
+
+    buf = b""
+    for b in pixels:
+        nb = buf + bytes([b])
+        if nb in table:
+            buf = nb
+        else:
+            emit(table[buf], code_size)
+            if next_code < 4096:
+                table[nb] = next_code
+                if next_code == (1 << code_size) and code_size < 12:
+                    code_size += 1
+                next_code += 1
+            else:
+                emit(clear_code, code_size)
+                table = {bytes([i]): i for i in range(clear_code)}
+                code_size = min_code_size + 1
+                next_code = eoi_code + 1
+            buf = bytes([b])
+
+    if buf:
+        emit(table[buf], code_size)
+    emit(eoi_code, code_size)
+    if bit_cnt > 0:
+        out.append(bit_buf & 0xFF)
+    return bytes(out)
+
+
+def _encode_gif89a_frames(
+    width: int,
+    height: int,
+    palette_rgb: List[Tuple[int, int, int]],
+    frames_indices: List[bytes],
+    delay_cs: int = 9,
+) -> bytes:
+    """Encode 64x32 indexed frames (16 colors, index 0 = transparent) into a looping GIF89a."""
+    pal = list(palette_rgb[:16])
+    while len(pal) < 16:
+        pal.append((0, 0, 0))
+
+    chunks = [bytearray(b"GIF89a")]
+    # Logical Screen Descriptor: 16-color GCT (packed = 0xF3 -> GCT=1, 8-bit res, size=3)
+    chunks.append(struct.pack("<HHBBB", width, height, 0xF3, 0, 0))
+    gct = bytearray()
+    for r, g, b in pal:
+        gct.extend((r & 0xFF, g & 0xFF, b & 0xFF))
+    chunks.append(gct)
+    # Netscape 2.0 infinite loop application extension
+    chunks.append(b"\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00")
+
+    for frame_px in frames_indices:
+        # Graphic Control Extension: disposal=2 (restore background), transparent flag=1, index=0
+        chunks.append(struct.pack("<BBBBHBB", 0x21, 0xF9, 4, 0x09, delay_cs, 0, 0))
+        chunks.append(struct.pack("<BHHHHB", 0x2C, 0, 0, width, height, 0x00))
+        chunks.append(b"\x04")  # LZW minimum code size = 4 (for 16 colors)
+        lzw = _lzw_encode_gif(frame_px, 4)
+        for pos in range(0, len(lzw), 255):
+            blk = lzw[pos:pos + 255]
+            chunks.append(bytes([len(blk)]) + blk)
+        chunks.append(b"\x00")
+
+    chunks.append(b"\x3B")
+    return b"".join(chunks)
+
+
+def generate_pro_animated_cape_gif(key: str, accent_hex: str) -> bytes:
+    """Generate a 12-frame 64x32 animated Minecraft cape GIF using pure stdlib."""
+    w, h = 64, 32
+    chevron = {
+        (2, 4), (7, 4),
+        (2, 5), (3, 5), (6, 5), (7, 5),
+        (3, 6), (4, 6), (5, 6), (6, 6),
+        (4, 7), (5, 7),
+        (4, 8), (5, 8),
+        (3, 10), (6, 10),
+        (4, 11), (5, 11),
+    }
+
+    if key == "pro_chroma_shimmer":
+        palette = [
+            (0, 0, 0),        # 0 transparent
+            (11, 13, 22),     # 1 dark base
+            (28, 33, 52),     # 2 trim
+            (244, 63, 94),    # 3 rose
+            (245, 158, 11),   # 4 amber
+            (16, 185, 129),   # 5 emerald
+            (6, 182, 212),    # 6 cyan
+            (139, 92, 246),   # 7 violet
+            (236, 72, 153),   # 8 pink
+            (255, 255, 255),  # 9 specular
+            (253, 224, 71),   # 10 crown gold
+        ]
+    else:
+        ac = _hex_col(accent_hex)
+        r0, g0, b0 = ac.red(), ac.green(), ac.blue()
+        palette = [
+            (0, 0, 0),  # 0 transparent
+            (max(8, r0 // 16), max(8, g0 // 16), max(12, b0 // 16)),       # 1 deep base
+            (max(24, r0 // 5), max(24, g0 // 5), max(30, b0 // 5)),        # 2 border trim
+            (max(30, r0 // 3), max(30, g0 // 3), max(36, b0 // 3)),        # 3 dim accent
+            (int(r0 * 0.68), int(g0 * 0.68), int(b0 * 0.68)),              # 4 mid accent
+            (r0, g0, b0),                                                  # 5 core accent
+            (min(255, r0 + 55), min(255, g0 + 55), min(255, b0 + 55)),     # 6 bright pulse
+            (min(255, r0 + 110), min(255, g0 + 110), min(255, b0 + 110)),  # 7 peak glow
+            (255, 240, 210),                                               # 8 spark white
+        ]
+
+    n_frames = 12
+    frames: List[bytes] = []
+    for f in range(n_frames):
+        grid = bytearray(w * h)
+
+        def put(px: int, py: int, idx: int) -> None:
+            if 0 <= px < w and 0 <= py < h:
+                grid[py * w + px] = idx
+
+        # Standard cape top/left/right seam edges
+        for x in range(1, 11):
+            put(x, 0, 2)
+        for y in range(1, 17):
+            put(0, y, 2)
+            put(11, y, 2)
+
+        for ox in (1, 12):
+            for ly in range(16):
+                for lx in range(10):
+                    border = (ly == 0 or lx == 0 or lx == 9)
+                    col_idx = 2 if border else 1
+
+                    if key == "pro_chroma_shimmer":
+                        band = (lx + ly * 2 + f * 2) % 12
+                        rainbow = 3 + (band // 2) % 6
+                        if ly == 15:
+                            col_idx = rainbow
+                        elif (lx, ly) in chevron:
+                            col_idx = 9 if ((ly + f) % 6 == 0) else 10
+                        elif not border and ((lx + ly + f) % 5 == 0):
+                            col_idx = rainbow
+                    elif key == "pro_cyber_matrix":
+                        wave = (ly - f) % 8
+                        if ly == 15:
+                            col_idx = 6 if (lx + f) % 3 == 0 else 5
+                        elif (lx, ly) in chevron:
+                            col_idx = 8 if abs(ly - 4 - (f % 8)) <= 1 else 6
+                        elif not border and wave == 0 and (lx % 2 == (f % 2)):
+                            col_idx = 5 if ox == 1 else 4
+                        elif not border and wave == 1 and ((lx + 1) % 3 == 0):
+                            col_idx = 3
+                    elif key == "pro_solar_crown":
+                        shimmer = (lx + ly - f) % 10
+                        if ly == 15:
+                            col_idx = 7 if (f % 4 == lx % 4) else 5
+                        elif (lx, ly) in chevron:
+                            col_idx = 8 if ((ly + f) % 5 == 0) else 7
+                        elif not border and ly in (1, 2) and lx in (2, 4, 5, 7):
+                            col_idx = 6 if (f % 3 == 0) else 5
+                        elif not border and shimmer == 0:
+                            col_idx = 4
+                    else:
+                        # Crimson Pulse
+                        pulse_y = (f * 16) // n_frames
+                        dist = min(abs(ly - pulse_y), 16 - abs(ly - pulse_y))
+                        if ly == 15:
+                            col_idx = 6 if (f % 2 == 0) else 5
+                        elif (lx, ly) in chevron:
+                            col_idx = 8 if dist <= 1 else (7 if dist <= 2 else 5)
+                        elif not border and dist == 0:
+                            col_idx = 4
+                        elif not border and dist == 1:
+                            col_idx = 3
+
+                    put(ox + lx, 1 + ly, col_idx)
+        frames.append(bytes(grid))
+
+    return _encode_gif89a_frames(w, h, palette, frames, delay_cs=9)
+
 
 def generate_preset_cape_image(key: str, bg_hex: str, accent_hex: str) -> QImage:
     """Create a crisp 64x32 Minecraft cape texture with a clean LowCore chevron emblem."""
@@ -257,15 +580,20 @@ def generate_preset_cape_image(key: str, bg_hex: str, accent_hex: str) -> QImage
     return img
 
 
-def ensure_default_cape_presets() -> List[Dict[str, str]]:
+def ensure_default_cape_presets() -> List[Dict[str, Any]]:
     capes_dir = os.path.join(_wardrobe_dir(), "capes")
-    out = []
-    for key, label, bg, ac in CAPE_PRESETS:
-        fp = os.path.join(capes_dir, f"preset_{key}.png")
-        if not os.path.isfile(fp):
-            generate_preset_cape_image(key, bg, ac).save(fp, "PNG")
-        out.append({"id": key, "label": label, "path": fp, "accent": ac})
-    return out
+    os.makedirs(capes_dir, exist_ok=True)
+    # Remove any legacy auto-generated preset_*.png / preset_*.gif files so only user-uploaded custom capes appear
+    try:
+        for fn in os.listdir(capes_dir):
+            if fn.lower().startswith("preset_") and fn.lower().endswith((".png", ".gif")):
+                try:
+                    os.remove(os.path.join(capes_dir, fn))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -284,6 +612,41 @@ def _ensure_fresh_ms_token(account: Dict[str, Any]) -> Tuple[str, Optional[Dict[
             updated.update(refreshed)
             return str(updated["access_token"]), updated
     return "", None
+
+
+def _fetch_elyby_skin(username: str) -> Optional[Tuple[bytes, str]]:
+    """Fetch skin PNG bytes + ('slim'|'classic') variant from Ely.by Skin System."""
+    uname = (username or "").strip()
+    if not re.match(r"^[A-Za-z0-9_]{3,16}$", uname):
+        return None
+    tex_url = ""
+    variant = "classic"
+    try:
+        tr = requests.get(f"https://skinsystem.ely.by/textures/{uname}", timeout=7)
+        if tr.status_code == 200:
+            data = tr.json()
+            if isinstance(data, dict) and isinstance(data.get("SKIN"), dict):
+                skin_info = data["SKIN"]
+                cand = str(skin_info.get("url") or "").strip()
+                if cand.startswith("http://skinsystem.ely.by/") or cand.startswith("https://skinsystem.ely.by/"):
+                    tex_url = "https://" + cand[7:] if cand.startswith("http://") else cand
+                meta = skin_info.get("metadata") or {}
+                if isinstance(meta, dict) and str(meta.get("model", "")).lower() == "slim":
+                    variant = "slim"
+    except Exception:
+        pass
+
+    if not tex_url:
+        tex_url = f"https://skinsystem.ely.by/skins/{uname}.png"
+
+    try:
+        sr = requests.get(tex_url, timeout=8)
+        if sr.status_code == 200 and 64 <= len(sr.content) <= 4 * 1024 * 1024:
+            if sr.content.startswith(b"\x89PNG\r\n\x1a\n"):
+                return (sr.content, variant)
+    except Exception:
+        pass
+    return None
 
 
 def _fetch_profile_blocking(account: Dict[str, Any]) -> Dict[str, Any]:
@@ -345,30 +708,44 @@ def _fetch_profile_blocking(account: Dict[str, Any]) -> Dict[str, Any]:
                         except Exception:
                             pass
                 result["cape_textures"] = cape_textures
+                result["custom_local_skin"] = False
                 _save_disk_wardrobe_cache(acct, result)
                 return result
 
-    # Fallback: fetch public skin by username from Mojang session server
+    if atype not in ("ms", "microsoft"):
+        cached = _load_disk_wardrobe_cache(acct)
+        if cached and cached.get("skin_bytes") and cached.get("custom_local_skin"):
+            cached["from_offline_local"] = True
+            return cached
+        result["skin_bytes"] = _default_steve_skin_png_bytes()
+        result["using_default_steve"] = True
+        return result
+
+    # Fallback if Microsoft profile token lookup could not fetch profile directly
     uname = str(acct.get("name") or "").strip()
     if uname:
-        ur = requests.get(f"https://api.mojang.com/users/profiles/minecraft/{uname}", timeout=8)
-        if ur.status_code == 200 and ur.json().get("id"):
-            uid = ur.json()["id"]
-            pr = requests.get(f"https://sessionserver.mojang.com/session/minecraft/profile/{uid}", timeout=8)
-            if pr.status_code == 200:
-                props = pr.json().get("properties") or []
-                for prop in props:
-                    if prop.get("name") == "textures" and prop.get("value"):
-                        tex = json.loads(base64.b64decode(prop["value"]).decode("utf-8"))
-                        skin_info = (tex.get("textures") or {}).get("SKIN") or {}
-                        meta = skin_info.get("metadata") or {}
-                        result["variant"] = "slim" if meta.get("model") == "slim" else "classic"
-                        if skin_info.get("url"):
-                            sr = requests.get(skin_info["url"], timeout=8)
-                            if sr.status_code == 200:
-                                result["skin_bytes"] = sr.content
-                        break
+        try:
+            ur = requests.get(f"https://api.mojang.com/users/profiles/minecraft/{uname}", timeout=8)
+            if ur.status_code == 200 and ur.json().get("id"):
+                uid = ur.json()["id"]
+                pr = requests.get(f"https://sessionserver.mojang.com/session/minecraft/profile/{uid}", timeout=8)
+                if pr.status_code == 200:
+                    props = pr.json().get("properties") or []
+                    for prop in props:
+                        if prop.get("name") == "textures" and prop.get("value"):
+                            tex = json.loads(base64.b64decode(prop["value"]).decode("utf-8"))
+                            skin_info = (tex.get("textures") or {}).get("SKIN") or {}
+                            meta = skin_info.get("metadata") or {}
+                            result["variant"] = "slim" if meta.get("model") == "slim" else "classic"
+                            if skin_info.get("url"):
+                                sr = requests.get(skin_info["url"], timeout=8)
+                                if sr.status_code == 200:
+                                    result["skin_bytes"] = sr.content
+                            break
+        except Exception:
+            pass
     if result.get("skin_bytes"):
+        result["custom_local_skin"] = False
         _save_disk_wardrobe_cache(acct, result)
     return result
 
@@ -463,24 +840,24 @@ class WardrobeUsernameLookupWorker(QThread):
     def run(self) -> None:
         try:
             ur = requests.get(f"https://api.mojang.com/users/profiles/minecraft/{self.username}", timeout=8)
-            if ur.status_code != 200:
-                raise RuntimeError(f"Player '{self.username}' was not found on Mojang.")
-            uid = ur.json().get("id")
-            real_name = ur.json().get("name", self.username)
-            pr = requests.get(f"https://sessionserver.mojang.com/session/minecraft/profile/{uid}", timeout=8)
-            pr.raise_for_status()
-            for prop in pr.json().get("properties") or []:
-                if prop.get("name") == "textures" and prop.get("value"):
-                    tex = json.loads(base64.b64decode(prop["value"]).decode("utf-8"))
-                    skin_info = (tex.get("textures") or {}).get("SKIN") or {}
-                    url = skin_info.get("url")
-                    variant = "slim" if (skin_info.get("metadata") or {}).get("model") == "slim" else "classic"
-                    if url:
-                        sr = requests.get(url, timeout=10)
-                        sr.raise_for_status()
-                        self.found.emit(real_name, sr.content, variant)
-                        return
-            raise RuntimeError(f"No custom skin texture found for '{real_name}'.")
+            if ur.status_code == 200 and ur.json().get("id"):
+                uid = ur.json().get("id")
+                real_name = ur.json().get("name", self.username)
+                pr = requests.get(f"https://sessionserver.mojang.com/session/minecraft/profile/{uid}", timeout=8)
+                if pr.status_code == 200:
+                    for prop in pr.json().get("properties") or []:
+                        if prop.get("name") == "textures" and prop.get("value"):
+                            tex = json.loads(base64.b64decode(prop["value"]).decode("utf-8"))
+                            skin_info = (tex.get("textures") or {}).get("SKIN") or {}
+                            url = skin_info.get("url")
+                            variant = "slim" if (skin_info.get("metadata") or {}).get("model") == "slim" else "classic"
+                            if url:
+                                sr = requests.get(url, timeout=10)
+                                sr.raise_for_status()
+                                self.found.emit(real_name, sr.content, variant)
+                                return
+
+            raise RuntimeError(f"Player '{self.username}' was not found on Mojang.")
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -693,13 +1070,14 @@ class AnimatedEquipButton(QPushButton):
 def render_skin_head_icon(skin_img: QImage, size: int = 38) -> QPixmap:
     out = QImage(size, size, QImage.Format.Format_ARGB32)
     out.fill(Qt.GlobalColor.transparent)
-    if skin_img.isNull() or skin_img.width() < 64:
+    if skin_img.isNull() or skin_img.width() < 64 or skin_img.height() < 32:
         return QPixmap.fromImage(out)
+    sc = max(1, skin_img.width() // 64)
     p = QPainter(out)
-    face = skin_img.copy(8, 8, 8, 8).scaled(size, size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
+    face = skin_img.copy(8 * sc, 8 * sc, 8 * sc, 8 * sc).scaled(size, size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
     p.drawImage(0, 0, face)
-    if skin_img.height() >= 32:
-        hat = skin_img.copy(40, 8, 8, 8).scaled(size, size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
+    if skin_img.height() >= 32 * sc:
+        hat = skin_img.copy(40 * sc, 8 * sc, 8 * sc, 8 * sc).scaled(size, size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
         p.drawImage(0, 0, hat)
     p.end()
     return QPixmap.fromImage(out)
@@ -901,6 +1279,9 @@ class SkinStageWidget(QWidget):
         self._show_back = False
         self._loading = False
         self._has_real_skin = False
+        self._pro_cosmetic_3d: str = "None"
+        self._pro_cosmetic_color: int = 0xFFF59E0B
+        self._pro_elytra_sync: bool = True
 
         # 3D camera angles (degrees)
         self._yaw = -24.0
@@ -919,6 +1300,13 @@ class SkinStageWidget(QWidget):
         self._walk_timer = QTimer(self)
         self._walk_timer.setInterval(48)  # ~21 FPS smooth walk with 33% less CPU
         self._walk_timer.timeout.connect(self._on_walk_tick)
+
+        # Animated GIF cape frames + timer
+        self._cape_frames: List[Tuple[QImage, int]] = []
+        self._cape_frame_idx: int = 0
+        self._cape_timer = QTimer(self)
+        self._cape_timer.setSingleShot(True)
+        self._cape_timer.timeout.connect(self._on_cape_tick)
 
         # 2D flip & 3D smooth camera glide animations
         self._flip_t = 0.0
@@ -957,6 +1345,18 @@ class SkinStageWidget(QWidget):
         elif not should_run and self._walk_timer.isActive():
             self._walk_timer.stop()
 
+        should_cape = (
+            self.isVisible()
+            and self._window_active
+            and not self._is_resizing
+            and len(self._cape_frames) > 1
+        )
+        if should_cape and not self._cape_timer.isActive():
+            _, delay_ms = self._cape_frames[self._cape_frame_idx % len(self._cape_frames)]
+            self._cape_timer.start(max(40, delay_ms))
+        elif not should_cape and self._cape_timer.isActive():
+            self._cape_timer.stop()
+
     def set_resizing(self, active: bool) -> None:
         was = self._is_resizing
         self._is_resizing = bool(active)
@@ -976,6 +1376,15 @@ class SkinStageWidget(QWidget):
         self._walk_phase = (self._walk_phase + 0.145) % (math.tau)
         self.update()
 
+    def _on_cape_tick(self) -> None:
+        if not self.isVisible() or not self._window_active or self._is_resizing or len(self._cape_frames) <= 1:
+            return
+        self._cape_frame_idx = (self._cape_frame_idx + 1) % len(self._cape_frames)
+        frame_img, delay_ms = self._cape_frames[self._cape_frame_idx]
+        self._cape = frame_img
+        self.update()
+        self._cape_timer.start(max(40, delay_ms))
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
         win = self.window()
@@ -987,6 +1396,8 @@ class SkinStageWidget(QWidget):
         super().hideEvent(event)
         if self._walk_timer.isActive():
             self._walk_timer.stop()
+        if self._cape_timer.isActive():
+            self._cape_timer.stop()
         self._stage_bg_pm = None
         self._crop_cache.clear()
 
@@ -1055,9 +1466,55 @@ class SkinStageWidget(QWidget):
             self.update()
 
     def set_cape_image(self, img: Optional[QImage]) -> None:
+        self._cape_timer.stop()
+        self._cape_frames.clear()
+        self._cape_frame_idx = 0
         self._cape = img.convertToFormat(QImage.Format.Format_ARGB32) if (img and not img.isNull()) else None
         self._crop_cache.clear()
         self.update()
+
+    def set_pro_cosmetics_preview(self, cosmetic_3d: str, color_int: int, elytra_sync: bool) -> None:
+        self._pro_cosmetic_3d = str(cosmetic_3d or "None")
+        self._pro_cosmetic_color = int(color_int or 0xFFF59E0B) & 0xFFFFFFFF
+        self._pro_elytra_sync = bool(elytra_sync)
+        self.update()
+
+    def set_cape_file(self, cape_path: str) -> bool:
+        self._cape_timer.stop()
+        self._cape_frames.clear()
+        self._cape_frame_idx = 0
+        if not cape_path or not os.path.isfile(cape_path):
+            return False
+        if cape_path.lower().endswith(".gif"):
+            try:
+                reader = QImageReader(cape_path)
+                n_img = reader.imageCount()
+                if n_img > 1 or reader.supportsAnimation():
+                    frames: List[Tuple[QImage, int]] = []
+                    for _ in range(24):
+                        fimg = reader.read()
+                        if fimg.isNull():
+                            break
+                        delay = reader.nextImageDelay()
+                        if delay <= 0:
+                            delay = 90
+                        frames.append((fimg.convertToFormat(QImage.Format.Format_ARGB32), delay))
+                        if n_img > 0 and len(frames) >= n_img:
+                            break
+                    if frames:
+                        self._cape_frames = frames
+                        self._cape = frames[0][0]
+                        self._crop_cache.clear()
+                        self._sync_walk_timer()
+                        self.update()
+                        return True
+            except Exception:
+                pass
+        img = QImage(cape_path)
+        if img.isNull():
+            return False
+        self.set_cape_image(img)
+        return True
 
     def _get_cached_crop(self, tex_src: QImage, su: int, sv: int, sw: int, sh: int, uv_scale: int) -> Optional[QImage]:
         key = (id(tex_src), su * uv_scale, sv * uv_scale, sw * uv_scale, sh * uv_scale)
@@ -1068,7 +1525,7 @@ class SkinStageWidget(QWidget):
         if srect.right() >= tex_src.width() or srect.bottom() >= tex_src.height() or sw <= 0 or sh <= 0:
             return None
         crop = tex_src.copy(srect)
-        if len(self._crop_cache) > 128:
+        if len(self._crop_cache) > 280:
             self._crop_cache.clear()
         self._crop_cache[key] = crop
         return crop
@@ -1394,8 +1851,8 @@ class SkinStageWidget(QWidget):
                 QPointF(0.0, float(crop.height())),
             ])
             dst_poly = QPolygonF(pts)
-            xform = QTransform()
-            if QTransform.quadToQuad(src_poly, dst_poly, xform):
+            xform = _quad_to_quad(src_poly, dst_poly)
+            if xform is not None:
                 p.save()
                 p.setTransform(xform, True)
                 p.drawImage(0, 0, crop)
@@ -1405,6 +1862,89 @@ class SkinStageWidget(QWidget):
                         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
                         p.fillRect(0, 0, crop.width(), crop.height(), QColor(0, 0, 0, dark_a))
                 p.restore()
+
+        # --- PRO 3D Cosmetics Overlay Preview (Halo, Royal Crown, Wings, Shoulder Companion, Elytra Sync) ---
+        cos_kind = self._pro_cosmetic_3d
+        if cos_kind != "None" or (self._pro_elytra_sync and self._cape is not None and not self._cape.isNull()):
+            c_argb = self._pro_cosmetic_color
+            c_main = QColor((c_argb >> 16) & 0xFF, (c_argb >> 8) & 0xFF, c_argb & 0xFF, 235)
+            c_fill = QColor(c_main.red(), c_main.green(), c_main.blue(), 110)
+
+            def _head_xform(x: float, y: float, z: float) -> Tuple[float, float, float]:
+                hx, hy, hz = head_pivot
+                dy_h = y - hy
+                dz_h = z - hz
+                nr = math.radians(head_nod)
+                cn, sn = math.cos(nr), math.sin(nr)
+                ry_n = dy_h * cn - dz_h * sn + hy
+                rz_n = dy_h * sn + dz_h * cn + hz
+                return _xform_pt(x, ry_n, rz_n)
+
+            if self._pro_elytra_sync and self._cape is not None and not self._cape.isNull():
+                # Subtle twin elytra wing outlines peeking beside the cape when synced
+                for side in (-1.0, 1.0):
+                    w_pts_3d = [
+                        _xform_pt(side * 1.2, 8.8, -2.5),
+                        _xform_pt(side * 6.8, 11.4, -4.6),
+                        _xform_pt(side * 7.4, 21.8, -6.4),
+                        _xform_pt(side * 1.6, 20.5, -4.1),
+                    ]
+                    if all(pt[2] < 8.0 for pt in w_pts_3d):
+                        p.setPen(QPen(_hex_col(self._accent, 150), 1.4))
+                        p.setBrush(_hex_col(self._accent, 40))
+                        p.drawPolygon(QPolygonF([_project(*pt) for pt in w_pts_3d]))
+
+            if cos_kind == "Halo":
+                ring_pts = []
+                for idx_h in range(18):
+                    ang = (idx_h / 18.0) * math.tau
+                    ring_pts.append(_project(*_head_xform(math.cos(ang) * 4.8, -2.6, math.sin(ang) * 4.8)))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(QColor(c_main.red(), c_main.green(), c_main.blue(), 85), 5.0))
+                p.drawPolygon(QPolygonF(ring_pts))
+                p.setPen(QPen(c_main, 2.2))
+                p.drawPolygon(QPolygonF(ring_pts))
+            elif cos_kind == "Royal Crown":
+                base_y, tip_y = -0.35, -2.15
+                pts_2d = []
+                for idx_c in range(16):
+                    ang = (idx_c / 16.0) * math.tau
+                    yy = tip_y if (idx_c % 2 == 0) else base_y
+                    pts_2d.append(_project(*_head_xform(math.cos(ang) * 4.45, yy, math.sin(ang) * 4.45)))
+                p.setPen(QPen(c_main, 2.0))
+                p.setBrush(c_fill)
+                p.drawPolygon(QPolygonF(pts_2d))
+            elif cos_kind in ("Dragon Wings", "Angel Wings"):
+                is_angel = (cos_kind == "Angel Wings")
+                w_col = QColor(244, 247, 255, 225) if is_angel else c_main
+                w_fill = QColor(226, 236, 255, 95) if is_angel else c_fill
+                flap = math.sin(phase * 1.4) * 1.4
+                for side in (-1.0, 1.0):
+                    poly3 = [
+                        _xform_pt(side * 2.0, 9.5, -2.6),
+                        _xform_pt(side * 12.8, 4.4 + flap, -6.2),
+                        _xform_pt(side * 15.2, 11.8 + flap * 0.7, -7.8),
+                        _xform_pt(side * 11.4, 19.8, -6.0),
+                        _xform_pt(side * 2.2, 16.2, -2.8),
+                    ]
+                    p.setPen(QPen(w_col, 2.0))
+                    p.setBrush(w_fill)
+                    p.drawPolygon(QPolygonF([_project(*pt) for pt in poly3]))
+                    # Rib struts
+                    root2 = _project(*poly3[0])
+                    p.setPen(QPen(QColor(w_col.red(), w_col.green(), w_col.blue(), 160), 1.3))
+                    p.drawLine(root2, _project(*poly3[2]))
+                    p.drawLine(root2, _project(*poly3[3]))
+            elif cos_kind == "Shoulder Companion":
+                bob_c = math.sin(phase * 2.0) * 0.7
+                comp_c = _project(*_xform_pt(-7.2, 4.8 + bob_c, 0.2))
+                p.setPen(QPen(c_main, 2.0))
+                p.setBrush(c_fill)
+                p.drawRoundedRect(QRectF(comp_c.x() - 9.0, comp_c.y() - 9.0, 18.0, 18.0), 4.0, 4.0)
+                p.setBrush(QColor("#FFFFFF"))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawEllipse(QPointF(comp_c.x() - 3.2, comp_c.y() - 1.2), 2.0, 2.0)
+                p.drawEllipse(QPointF(comp_c.x() + 3.2, comp_c.y() - 1.2), 2.0, 2.0)
         p.restore()
 
     def paintEvent(self, event) -> None:
@@ -1561,6 +2101,7 @@ class WardrobeView(QWidget):
     toast_requested = pyqtSignal(str)
     account_refreshed = pyqtSignal(dict)
     character_visual_changed = pyqtSignal(object, object, str)  # (skin_QImage_or_None, cape_QImage_or_None, variant)
+    skin_changed = pyqtSignal()
 
     def __init__(
         self,
@@ -1598,6 +2139,7 @@ class WardrobeView(QWidget):
         self._official_equip_btns: Dict[str, AnimatedEquipButton] = {}
         self._workers: List[QThread] = []
         self._loaded_account_id: str = ""
+        self._profile_seq: int = 0
 
         root = QVBoxLayout(self)
         root.setContentsMargins(32, 18, 32, 22)
@@ -1658,12 +2200,12 @@ class WardrobeView(QWidget):
         self.btn_classic.setObjectName("segBtnActive")
         self.btn_classic.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_classic.setFixedHeight(32)
-        self.btn_classic.clicked.connect(lambda: self._set_variant("classic"))
+        self.btn_classic.clicked.connect(lambda: self._on_user_variant_click("classic"))
         self.btn_slim = QPushButton("Slim (Alex)")
         self.btn_slim.setObjectName("segBtn")
         self.btn_slim.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_slim.setFixedHeight(32)
-        self.btn_slim.clicked.connect(lambda: self._set_variant("slim"))
+        self.btn_slim.clicked.connect(lambda: self._on_user_variant_click("slim"))
         model_row.addWidget(self.btn_classic, 1)
         model_row.addWidget(self.btn_slim, 1)
         ll.addLayout(model_row)
@@ -1699,9 +2241,20 @@ class WardrobeView(QWidget):
         self._last_saved_skins_sig: Optional[Tuple[Any, ...]] = None
         self.set_theme(self._theme)
         self._reload_saved_skins_gallery(force=True)
+        self._reload_cape_presets()
+        self._reload_pro_cosmetics_ui()
         # Immediately hydrate from disk cache if already cached!
         self._hydrate_from_disk_cache()
+        self._load_saved_custom_cape()
         self.apply_language()
+
+    def _is_pro(self) -> bool:
+        if LicenseManager is None or self._cfg is None:
+            return False
+        try:
+            return bool(LicenseManager(self._cfg).is_unlocked())
+        except Exception:
+            return False
 
     def set_resizing(self, active: bool) -> None:
         self.stage.set_resizing(active)
@@ -1736,6 +2289,19 @@ class WardrobeView(QWidget):
         self._sub_lbl.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
         self.player_meta_lbl.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
         self.status_lbl.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
+        if hasattr(self, "_custom_capes_sub"):
+            self._custom_capes_sub.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
+        if hasattr(self, "_pro_cos_sub"):
+            self._pro_cos_sub.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
+        if hasattr(self, "pro_cos3d_cb"):
+            self.pro_cos3d_cb.set_theme(t)
+        if hasattr(self, "pro_pop_fx_cb"):
+            self.pro_pop_fx_cb.set_theme(t)
+        for sw_attr in ("chk_pro_elytra", "chk_pro_hit_col", "chk_pro_glint", "chk_pro_glint_chroma"):
+            if hasattr(self, sw_attr):
+                getattr(self, sw_attr).set_theme(t)
+        if hasattr(self, "btn_pro_cos_col"):
+            self._refresh_pro_color_buttons()
         outline_col = "rgba(15, 23, 42, 0.28)" if t.get("is_light") else "rgba(255, 255, 255, 0.34)"
         self.setStyleSheet(
             f"QWidget#pageBg {{ background: transparent; }}"
@@ -1773,6 +2339,15 @@ class WardrobeView(QWidget):
         self.btn_slim.setObjectName("segBtnActive" if self._variant == "slim" else "segBtn")
         self._repolish(self.btn_classic, self.btn_slim)
         self._emit_character_visuals()
+
+    def _on_user_variant_click(self, var: str) -> None:
+        self._set_variant(var)
+        acc = self._get_account()
+        if acc and acc.get("type") not in ("ms", "microsoft"):
+            cached = _load_disk_wardrobe_cache(acc)
+            if cached and cached.get("custom_local_skin") and self._staged_skin_bytes:
+                self._save_offline_skin_state(acc, self._staged_skin_bytes, self._variant)
+                self.status_lbl.setText(f"Updated cracked model to {self._variant} & synced to instance!")
 
     def _emit_character_visuals(self) -> None:
         self.character_visual_changed.emit(self.stage._skin, self.stage._cape, self._variant)
@@ -1850,7 +2425,7 @@ class WardrobeView(QWidget):
         imp_row = QHBoxLayout()
         imp_row.setSpacing(8)
         self.uname_in = QLineEdit()
-        self.uname_in.setPlaceholderText("Import skin from any Minecraft username (e.g. Dream, Technoblade)...")
+        self.uname_in.setPlaceholderText("Import skin from Minecraft username (e.g. Dream, Technoblade)...")
         self.uname_in.returnPressed.connect(self._lookup_username_skin)
         self._btn_fetch_skin = QPushButton("Fetch Skin")
         self._btn_fetch_skin.setObjectName("secondaryBtn")
@@ -1875,7 +2450,166 @@ class WardrobeView(QWidget):
         ul.addWidget(self.skins_host)
         lay.addWidget(up_card)
 
-        # 2. Official Minecraft Capes
+        # 2. Custom Capes (Syncs In-Game via LowCore)
+        cape_card = QFrame()
+        cape_card.setObjectName("glassCard")
+        cl = QVBoxLayout(cape_card)
+        cl.setContentsMargins(16, 14, 16, 14)
+        cl.setSpacing(10)
+
+        ch_row = QHBoxLayout()
+        ch_row.setSpacing(8)
+        self._custom_capes_hdr = QLabel("Custom Capes (Syncs In-Game)")
+        self._custom_capes_hdr.setFont(_wfont(11, 700))
+        ch_row.addWidget(self._custom_capes_hdr, 1)
+
+        self._custom_capes_gif_badge = QLabel("PNG/JPG Free · Animated GIF = PRO")
+        self._custom_capes_gif_badge.setFont(_wfont(8, 700))
+        self._custom_capes_gif_badge.setStyleSheet(
+            "color: #F59E0B; background: rgba(245, 158, 11, 0.12); "
+            "border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 7px; padding: 3px 9px;"
+        )
+        ch_row.addWidget(self._custom_capes_gif_badge)
+        cl.addLayout(ch_row)
+
+        self._custom_capes_sub = QLabel(
+            "Upload your own static .PNG or .JPG cape — syncs straight into Minecraft. Animated .GIF capes require LowCore PRO."
+        )
+        self._custom_capes_sub.setWordWrap(True)
+        self._custom_capes_sub.setFont(_wfont(8, 500))
+        self._custom_capes_sub.setStyleSheet("color: #94A3B8; background: transparent;")
+        cl.addWidget(self._custom_capes_sub)
+
+        c_btn_row = QHBoxLayout()
+        c_btn_row.setSpacing(8)
+        self._btn_upload_cape = QPushButton("Upload Custom Cape...")
+        self._btn_upload_cape.setObjectName("accentBtn")
+        self._btn_upload_cape.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_upload_cape.clicked.connect(self._upload_custom_cape)
+        c_btn_row.addWidget(self._btn_upload_cape)
+
+        self._btn_remove_cape = QPushButton("Remove Custom Cape")
+        self._btn_remove_cape.setObjectName("secondaryBtn")
+        self._btn_remove_cape.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_remove_cape.clicked.connect(self._remove_custom_cape)
+        c_btn_row.addWidget(self._btn_remove_cape)
+        c_btn_row.addStretch()
+        cl.addLayout(c_btn_row)
+
+        self.preset_capes_host = QWidget()
+        self.preset_capes_host.setObjectName("capesHostInner")
+        self.preset_capes_host.setStyleSheet("QWidget#capesHostInner { background: transparent; }")
+        self.preset_capes_grid = QGridLayout(self.preset_capes_host)
+        self.preset_capes_grid.setContentsMargins(0, 0, 0, 0)
+        self.preset_capes_grid.setSpacing(10)
+        self.preset_capes_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
+        cl.addWidget(self.preset_capes_host)
+        lay.addWidget(cape_card)
+
+        # 2b. In-Game Cosmetics Studio (PRO ONLY)
+        pro_card = QFrame()
+        pro_card.setObjectName("glassCard")
+        pl = QVBoxLayout(pro_card)
+        pl.setContentsMargins(16, 14, 16, 14)
+        pl.setSpacing(10)
+
+        ph_row = QHBoxLayout()
+        ph_row.setSpacing(8)
+        self._pro_cos_hdr = QLabel("In-Game Cosmetics Studio (Syncs to Minecraft)")
+        self._pro_cos_hdr.setFont(_wfont(11, 700))
+        ph_row.addWidget(self._pro_cos_hdr, 1)
+
+        self._pro_cos_badge = QLabel("PRO ONLY")
+        self._pro_cos_badge.setFont(_wfont(8, 800))
+        self._pro_cos_badge.setStyleSheet(
+            "color: #F59E0B; background: rgba(245, 158, 11, 0.14); "
+            "border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 7px; padding: 3px 9px;"
+        )
+        ph_row.addWidget(self._pro_cos_badge)
+        pl.addLayout(ph_row)
+
+        self._pro_cos_sub = QLabel(
+            "Equip Animated Elytra Sync, 3D Halo / Crown / Wings, Kill & Totem Pop FX, Custom Hit Flash Tint, and Chroma Enchant Glint in-game."
+        )
+        self._pro_cos_sub.setWordWrap(True)
+        self._pro_cos_sub.setFont(_wfont(8, 500))
+        self._pro_cos_sub.setStyleSheet("color: #94A3B8; background: transparent;")
+        pl.addWidget(self._pro_cos_sub)
+
+        self.chk_pro_elytra = AnimatedToggleSwitch("Animated Elytra Sync (mirror custom cape onto Elytra wings)", self._theme)
+        self.chk_pro_elytra.setFont(_wfont(9, 700))
+        self.chk_pro_elytra.toggled.connect(lambda _c: self._on_pro_cosmetic_edited())
+        pl.addWidget(self.chk_pro_elytra)
+
+        cos3d_row = QHBoxLayout()
+        cos3d_row.setSpacing(8)
+        cos3d_lbl = QLabel("3D Accessory:")
+        cos3d_lbl.setFont(_wfont(9, 700))
+        cos3d_row.addWidget(cos3d_lbl)
+        self.pro_cos3d_cb = AnimatedDropdown(self._theme)
+        self.pro_cos3d_cb.addItems(["None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion"])
+        self.pro_cos3d_cb.setFixedHeight(34)
+        self.pro_cos3d_cb.currentTextChanged.connect(lambda _t: self._on_pro_cosmetic_edited())
+        cos3d_row.addWidget(self.pro_cos3d_cb, 1)
+
+        self.btn_pro_cos_col = QPushButton("Accessory Color...")
+        self.btn_pro_cos_col.setObjectName("secondaryBtn")
+        self.btn_pro_cos_col.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_pro_cos_col.setFixedHeight(34)
+        self.btn_pro_cos_col.clicked.connect(lambda: self._pick_pro_color("pro_cosmetic_color", "Choose 3D Accessory Color", False))
+        cos3d_row.addWidget(self.btn_pro_cos_col)
+        pl.addLayout(cos3d_row)
+
+        pop_row = QHBoxLayout()
+        pop_row.setSpacing(8)
+        pop_lbl = QLabel("Kill & Totem Pop FX:")
+        pop_lbl.setFont(_wfont(9, 700))
+        pop_row.addWidget(pop_lbl)
+        self.pro_pop_fx_cb = AnimatedDropdown(self._theme)
+        self.pro_pop_fx_cb.addItems(["None", "Lightning Strike", "Firework Burst", "Ember Vortex", "Chroma Confetti"])
+        self.pro_pop_fx_cb.setFixedHeight(34)
+        self.pro_pop_fx_cb.currentTextChanged.connect(lambda _t: self._on_pro_cosmetic_edited())
+        pop_row.addWidget(self.pro_pop_fx_cb, 1)
+        pl.addLayout(pop_row)
+
+        hit_row = QHBoxLayout()
+        hit_row.setSpacing(8)
+        self.chk_pro_hit_col = AnimatedToggleSwitch("Custom Hurt / Hit Flash Color", self._theme)
+        self.chk_pro_hit_col.setFont(_wfont(9, 700))
+        self.chk_pro_hit_col.toggled.connect(lambda _c: self._on_pro_cosmetic_edited())
+        hit_row.addWidget(self.chk_pro_hit_col, 1)
+
+        self.btn_pro_hit_col = QPushButton("Hit Tint...")
+        self.btn_pro_hit_col.setObjectName("secondaryBtn")
+        self.btn_pro_hit_col.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_pro_hit_col.setFixedHeight(32)
+        self.btn_pro_hit_col.clicked.connect(lambda: self._pick_pro_color("pro_hit_color", "Choose Hit Flash Tint", True))
+        hit_row.addWidget(self.btn_pro_hit_col)
+        pl.addLayout(hit_row)
+
+        glint_row = QHBoxLayout()
+        glint_row.setSpacing(8)
+        self.chk_pro_glint = AnimatedToggleSwitch("Custom Enchant Glint", self._theme)
+        self.chk_pro_glint.setFont(_wfont(9, 700))
+        self.chk_pro_glint.toggled.connect(lambda _c: self._on_pro_cosmetic_edited())
+        glint_row.addWidget(self.chk_pro_glint, 1)
+
+        self.chk_pro_glint_chroma = AnimatedToggleSwitch("Chroma", self._theme)
+        self.chk_pro_glint_chroma.setFont(_wfont(9, 700))
+        self.chk_pro_glint_chroma.toggled.connect(lambda _c: self._on_pro_cosmetic_edited())
+        glint_row.addWidget(self.chk_pro_glint_chroma)
+
+        self.btn_pro_glint_col = QPushButton("Glint Color...")
+        self.btn_pro_glint_col.setObjectName("secondaryBtn")
+        self.btn_pro_glint_col.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_pro_glint_col.setFixedHeight(32)
+        self.btn_pro_glint_col.clicked.connect(lambda: self._pick_pro_color("pro_glint_color", "Choose Enchant Glint Color", False))
+        glint_row.addWidget(self.btn_pro_glint_col)
+        pl.addLayout(glint_row)
+
+        lay.addWidget(pro_card)
+
+        # 3. Official Minecraft Capes
         off_card = QFrame()
         off_card.setObjectName("glassCard")
         ol = QVBoxLayout(off_card)
@@ -1909,7 +2643,7 @@ class WardrobeView(QWidget):
 
     def apply_language(self) -> None:
         self._title_lbl.setText(_wt("ui_wardrobe_title", "Wardrobe"))
-        self._sub_lbl.setText(_wt("ui_wardrobe_sub", "Preview your character in 3D or 2D, upload skins directly to Minecraft, and equip official Mojang capes."))
+        self._sub_lbl.setText(_wt("ui_wardrobe_sub", "Preview your character in 3D or 2D, upload skins & custom capes, and sync directly into Minecraft."))
         self.btn_refresh.setText(_bt(_wt("ui_sync_mojang", "Sync from Mojang")))
         self.btn_front.setText(_bt(_wt("ui_front", "Front")))
         self.btn_back.setText(_bt(_wt("ui_back_cape", "Back (Cape)")))
@@ -1918,22 +2652,189 @@ class WardrobeView(QWidget):
         self._studio_hdr.setText(_wt("ui_studio_hdr", "Skins & Capes Studio"))
         self._skin_card_hdr.setText(_wt("ui_change_skin_hdr", "Change Your Minecraft Skin Directly"))
         self._btn_pick_skin.setText(_bt(_wt("ui_upload_skin", "Upload .PNG Skin...")))
-        self.btn_apply_skin.setText(_bt(_wt("ui_apply_skin", "Apply Skin to Minecraft Account")))
+        self._sync_account_mode_labels()
         self.uname_in.setPlaceholderText(_wt("ui_fetch_skin_ph", "Import skin from any Minecraft username (e.g. Dream, Technoblade)..."))
         self._btn_fetch_skin.setText(_bt(_wt("ui_fetch_skin", "Fetch Skin")))
         self._saved_skins_hdr.setText(_wt("ui_saved_skins_hdr", "SAVED SKINS LIBRARY"))
         self._off_capes_hdr.setText(_wt("ui_official_capes_hdr", "Official Minecraft Capes (Mojang Account)"))
         self._btn_hide_off.setText(_bt(_wt("ui_hide_official_cape", "Hide Official Cape")))
         self._reload_saved_skins_gallery(force=True)
+        self._reload_cape_presets()
+        self._reload_pro_cosmetics_ui()
         self._render_official_capes(self._official_capes)
         self.stage.update()
+
+    def _reload_pro_cosmetics_ui(self) -> None:
+        """Load PRO In-Game Cosmetics Studio controls cleanly without triggering recursive saves."""
+        if not hasattr(self, "chk_pro_elytra"):
+            return
+        self._pro_ui_loading = True
+        try:
+            data = getattr(self._cfg, "data", {}) or {}
+            is_pro = self._is_pro()
+            ely = bool(data.get("pro_elytra_sync", True))
+            c3d = str(data.get("pro_cosmetic_3d", "None") or "None")
+            if c3d not in ("None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion"):
+                c3d = "None"
+            c_col = int(data.get("pro_cosmetic_color", 0xFFF59E0B)) & 0xFFFFFFFF
+            pop_fx = str(data.get("pro_pop_effect", "None") or "None")
+            if pop_fx not in ("None", "Lightning Strike", "Firework Burst", "Ember Vortex", "Chroma Confetti"):
+                pop_fx = "None"
+            hit_on = bool(data.get("pro_hit_color_enabled", False))
+            glint_on = bool(data.get("pro_glint_enabled", False))
+            glint_chroma = bool(data.get("pro_glint_chroma", False))
+
+            self.chk_pro_elytra.setChecked(ely)
+            self.pro_cos3d_cb.setCurrentText(c3d)
+            self.pro_pop_fx_cb.setCurrentText(pop_fx)
+            self.chk_pro_hit_col.setChecked(hit_on)
+            self.chk_pro_glint.setChecked(glint_on)
+            self.chk_pro_glint_chroma.setChecked(glint_chroma)
+
+            if is_pro:
+                self._pro_cos_badge.setText("PRO ACTIVE")
+                self._pro_cos_badge.setStyleSheet(
+                    "color: #10B981; background: rgba(16, 185, 129, 0.14); "
+                    "border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 7px; padding: 3px 9px;"
+                )
+                self._pro_cos_sub.setText(
+                    "Equip Animated Elytra Sync, 3D Halo / Crown / Wings, Kill & Totem Pop FX, Custom Hit Flash Tint, and Chroma Enchant Glint in-game."
+                )
+                self.stage.set_pro_cosmetics_preview(c3d, c_col, ely)
+            else:
+                self._pro_cos_badge.setText("PRO ONLY")
+                self._pro_cos_badge.setStyleSheet(
+                    "color: #F59E0B; background: rgba(245, 158, 11, 0.14); "
+                    "border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 7px; padding: 3px 9px;"
+                )
+                self._pro_cos_sub.setText(
+                    "Requires LowCore PRO to sync in-game. Static capes & the Zero-Lag Replay Vault stay Free for everyone."
+                )
+                self.stage.set_pro_cosmetics_preview("None", c_col, False)
+
+            self._refresh_pro_color_buttons()
+        finally:
+            self._pro_ui_loading = False
+
+    def _refresh_pro_color_buttons(self) -> None:
+        data = getattr(self._cfg, "data", {}) or {}
+        pairs = (
+            (self.btn_pro_cos_col, "Accessory Color...", int(data.get("pro_cosmetic_color", 0xFFF59E0B))),
+            (self.btn_pro_hit_col, "Hit Tint...", int(data.get("pro_hit_color", 0x99EF4444))),
+            (self.btn_pro_glint_col, "Glint Color...", int(data.get("pro_glint_color", 0xFFA855F7))),
+        )
+        t = self._theme
+        for btn, label, argb in pairs:
+            r, g, b = (argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF
+            btn.setText(label)
+            btn.setStyleSheet(
+                f"QPushButton {{ background: {t['pill_bg']}; color: {t['text']}; "
+                f"border: 1px solid {t['border']}; border-left: 6px solid rgb({r},{g},{b}); "
+                f"border-radius: 9px; padding: 6px 12px; font-weight: 700; }}"
+                f"QPushButton:hover {{ background: {t['pill_hover']}; }}"
+            )
+
+    def _pick_pro_color(self, cfg_key: str, title: str, with_alpha: bool) -> None:
+        if not self._is_pro():
+            self.toast_requested.emit("In-Game Cosmetics Studio requires LowCore PRO!")
+            return
+        cur = int(self._cfg.data.get(cfg_key, 0xFFF59E0B)) & 0xFFFFFFFF
+        init_c = QColor((cur >> 16) & 0xFF, (cur >> 8) & 0xFF, cur & 0xFF, (cur >> 24) & 0xFF if with_alpha else 255)
+        opts = QColorDialog.ColorDialogOption.ShowAlphaChannel if with_alpha else QColorDialog.ColorDialogOption(0)
+        chosen = QColorDialog.getColor(init_c, self, title, opts)
+        if not chosen.isValid():
+            return
+        alpha_val = chosen.alpha() if with_alpha else 255
+        argb_val = ((alpha_val & 0xFF) << 24) | ((chosen.red() & 0xFF) << 16) | ((chosen.green() & 0xFF) << 8) | (chosen.blue() & 0xFF)
+        self._cfg.data[cfg_key] = int(argb_val)
+        self._save_cfg()
+        self._refresh_pro_color_buttons()
+        self._on_pro_cosmetic_edited()
+
+    def _on_pro_cosmetic_edited(self) -> None:
+        if getattr(self, "_pro_ui_loading", False):
+            return
+        if not self._is_pro():
+            self._reload_pro_cosmetics_ui()
+            self.toast_requested.emit("In-Game Cosmetics Studio requires LowCore PRO — Zero-Lag Replay & Static Capes remain Free!")
+            return
+        self._cfg.data["pro_elytra_sync"] = bool(self.chk_pro_elytra.isChecked())
+        self._cfg.data["pro_cosmetic_3d"] = str(self.pro_cos3d_cb.currentText() or "None")
+        self._cfg.data["pro_pop_effect"] = str(self.pro_pop_fx_cb.currentText() or "None")
+        self._cfg.data["pro_hit_color_enabled"] = bool(self.chk_pro_hit_col.isChecked())
+        self._cfg.data["pro_glint_enabled"] = bool(self.chk_pro_glint.isChecked())
+        self._cfg.data["pro_glint_chroma"] = bool(self.chk_pro_glint_chroma.isChecked())
+        self._save_cfg()
+
+        c_col = int(self._cfg.data.get("pro_cosmetic_color", 0xFFF59E0B)) & 0xFFFFFFFF
+        self.stage.set_pro_cosmetics_preview(
+            self._cfg.data["pro_cosmetic_3d"],
+            c_col,
+            self._cfg.data["pro_elytra_sync"],
+        )
+
+        inst = self._get_instance()
+        inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
+        if inst_path and os.path.isdir(inst_path):
+            try:
+                from core.game_launcher import sync_cosmetics_to_instance
+                sync_cosmetics_to_instance(
+                    inst_path,
+                    account=self._get_account(),
+                    cfg_data=getattr(self._cfg, "data", None),
+                )
+            except Exception:
+                pass
+        self.status_lbl.setText("PRO In-Game Cosmetics synced to Minecraft!")
+
+    def _sync_account_mode_labels(self) -> None:
+        acc = self._get_account()
+        is_ms = bool(acc and acc.get("type") in ("ms", "microsoft"))
+        if is_ms:
+            self.btn_apply_skin.setText(_bt(_wt("ui_apply_skin", "Apply Skin to Minecraft Account")))
+            self.btn_refresh.setText(_bt(_wt("ui_sync_mojang", "Sync from Mojang")))
+        elif acc:
+            self.btn_apply_skin.setText("Save & Equip Skin In-Game")
+            self.btn_refresh.setText("Refresh Skin")
+        else:
+            self.btn_apply_skin.setText(_bt(_wt("ui_apply_skin", "Apply Skin to Minecraft Account")))
+            self.btn_refresh.setText(_bt(_wt("ui_sync_mojang", "Sync from Mojang")))
 
     # ------------------------------------------------------------------ Instant Disk Cache & Sync
 
     def _hydrate_from_disk_cache(self) -> bool:
         acc = self._get_account()
         cached = _load_disk_wardrobe_cache(acc)
+        if not cached and isinstance(acc, dict) and acc.get("type") not in ("ms", "microsoft"):
+            aid = str(acc.get("id") or acc.get("name") or "").strip()
+            off_map = self._cfg.data.get("offline_skins") if isinstance(getattr(self._cfg, "data", None), dict) else None
+            entry = off_map.get(aid) if isinstance(off_map, dict) else None
+            skin_fp = str((entry or {}).get("path") or self._cfg.data.get("offline_skin_path") or "")
+            if skin_fp and os.path.isfile(skin_fp):
+                try:
+                    with open(skin_fp, "rb") as f:
+                        sb = f.read()
+                    if not QImage.fromData(sb).isNull():
+                        cached = {
+                            "variant": str((entry or {}).get("variant") or self._variant or "classic").lower(),
+                            "skin_bytes": sb,
+                            "capes": [],
+                            "cape_textures": {},
+                            "active_cape_bytes": b"",
+                            "custom_local_skin": bool((entry or {}).get("custom_local_skin", True)),
+                            "from_cache": True,
+                        }
+                except Exception:
+                    cached = None
         if not cached:
+            if isinstance(acc, dict) and acc.get("type") not in ("ms", "microsoft"):
+                steve_bytes = _default_steve_skin_png_bytes()
+                steve_img = QImage.fromData(steve_bytes)
+                if not steve_img.isNull():
+                    self._staged_skin_bytes = steve_bytes
+                    self.stage.set_skin_image(steve_img, self._variant)
+                    self._emit_character_visuals()
+                    return True
             return False
         self._apply_profile_payload(cached, is_cache=True)
         return True
@@ -1945,9 +2846,9 @@ class WardrobeView(QWidget):
         self._set_variant(variant)
         sb = data.get("skin_bytes") or b""
         if sb:
-            self._staged_skin_bytes = sb
             img = QImage.fromData(sb)
             if not img.isNull():
+                self._staged_skin_bytes = sb
                 self.stage.set_skin_image(img, variant)
         if data.get("capes") is not None:
             self._official_capes = list(data.get("capes") or [])
@@ -1957,16 +2858,40 @@ class WardrobeView(QWidget):
             cimg = QImage.fromData(data["active_cape_bytes"])
             if not cimg.isNull():
                 self.stage.set_cape_image(cimg)
-        else:
+        elif data.get("capes") is not None:
             self.stage.set_cape_image(None)
+        self._load_saved_custom_cape()
         if not is_cache:
             self.stage.set_loading(False)
-            self.status_lbl.setText("Synced with Mojang")
+            acc = self._get_account()
+            is_ms = bool(acc and acc.get("type") in ("ms", "microsoft"))
+            if not is_ms:
+                if data.get("from_offline_local"):
+                    self.status_lbl.setText("Using saved launcher skin (Wardrobe & in-game via LowCore)")
+                elif data.get("using_default_steve"):
+                    self.status_lbl.setText("Showing default Steve — upload a .PNG or fetch a skin below")
+                elif sb:
+                    self.status_lbl.setText("Loaded skin preview (click Save & Equip Skin In-Game to keep)")
+                else:
+                    self.status_lbl.setText("Ready (Launcher Skin Sync)")
+            else:
+                self.status_lbl.setText("Synced with Mojang")
+            if sb and acc:
+                try:
+                    from core.avatar_service import AvatarService
+                    AvatarService.invalidate_avatar(acc)
+                except Exception:
+                    pass
+                self.skin_changed.emit()
         self._emit_character_visuals()
 
     def refresh_profile(self, force: bool = False) -> None:
+        self._sync_account_mode_labels()
+        self._reload_pro_cosmetics_ui()
         acc = self._get_account()
         if not acc:
+            self._profile_seq += 1
+            self._loaded_account_id = ""
             self.player_meta_lbl.setText("Sign in via Settings → Accounts")
             self.status_lbl.setText("No active account")
             self.stage.set_loading(False)
@@ -1974,7 +2899,8 @@ class WardrobeView(QWidget):
             return
 
         aid = str(acc.get("id") or acc.get("name") or "")
-        atype = _wt("ui_microsoft", "Microsoft") if acc.get("type") in ("ms", "microsoft") else _wt("ui_cracked", "Cracked")
+        is_ms = acc.get("type") in ("ms", "microsoft")
+        atype = _wt("ui_microsoft", "Microsoft") if is_ms else _wt("ui_cracked", "Cracked")
         self.player_meta_lbl.setText(f"{acc.get('name', 'Player')}  ·  {atype}")
 
         if not force and aid and aid == self._loaded_account_id and self._staged_skin_bytes:
@@ -1991,11 +2917,38 @@ class WardrobeView(QWidget):
             return
 
         self._loaded_account_id = aid
-        self.status_lbl.setText("Syncing with Mojang..." if not had_cache else "Refreshing in background...")
+        self._profile_seq += 1
+        req_seq = self._profile_seq
+        req_aid = aid
+        if is_ms:
+            self.status_lbl.setText("Syncing with Mojang..." if not had_cache else "Refreshing in background...")
+        else:
+            cached = _load_disk_wardrobe_cache(acc)
+            if cached and cached.get("custom_local_skin"):
+                self.status_lbl.setText("Using saved cracked skin (local preview & avatar)")
+                self.stage.set_loading(False)
+                return
+            self.status_lbl.setText("Checking username skin..." if not had_cache else "Checking username skin in background...")
 
         w = WardrobeProfileWorker(acc, self)
-        w.loaded.connect(lambda d: self._apply_profile_payload(d, is_cache=False))
-        w.failed.connect(lambda err: (self.stage.set_loading(False), self.status_lbl.setText(f"Sync note: {err[:70]}")))
+
+        def _on_loaded(d: dict) -> None:
+            cur_acc = self._get_account()
+            cur_aid = str((cur_acc or {}).get("id") or (cur_acc or {}).get("name") or "")
+            if req_seq != self._profile_seq or cur_aid != req_aid:
+                return
+            self._apply_profile_payload(d, is_cache=False)
+
+        def _on_failed(err: str) -> None:
+            cur_acc = self._get_account()
+            cur_aid = str((cur_acc or {}).get("id") or (cur_acc or {}).get("name") or "")
+            if req_seq != self._profile_seq or cur_aid != req_aid:
+                return
+            self.stage.set_loading(False)
+            self.status_lbl.setText(f"Sync note: {err[:70]}")
+
+        w.loaded.connect(_on_loaded)
+        w.failed.connect(_on_failed)
         self._track_worker(w)
         w.start()
 
@@ -2003,37 +2956,97 @@ class WardrobeView(QWidget):
         fp, _ = QFileDialog.getOpenFileName(self, "Choose Minecraft Skin (.PNG)", "", "PNG Skin (*.png)")
         if not fp:
             return
-        img = QImage(fp)
-        if img.isNull() or img.width() not in (64, 128) or img.height() not in (32, 64, 128):
-            self.status_lbl.setText("Skin must be a valid 64×64 or 64×32 PNG file.")
+        try:
+            with open(fp, "rb") as f:
+                raw = f.read()
+        except OSError as exc:
+            self.status_lbl.setText(f"Could not read skin file: {exc}")
             return
-        with open(fp, "rb") as f:
-            raw = f.read()
+        img = QImage.fromData(raw)
+        if not _is_valid_mc_skin_image(img):
+            self.status_lbl.setText("Skin must be a valid 64×64, 64×32, 128×64, or 128×128 PNG file.")
+            return
         self._staged_skin_bytes = raw
         self.stage.set_skin_image(img, self._variant)
         self._emit_character_visuals()
         base = os.path.basename(fp)
         dst = os.path.join(_wardrobe_dir(), "skins", base)
         try:
-            shutil.copy2(fp, dst)
+            if os.path.abspath(fp) != os.path.abspath(dst):
+                shutil.copy2(fp, dst)
         except Exception:
             pass
         self._reload_saved_skins_gallery()
-        self.status_lbl.setText(f"Loaded '{base}' — click Apply Skin to update Minecraft!")
+        acc = self._get_account()
+        if acc and acc.get("type") not in ("ms", "microsoft"):
+            self.status_lbl.setText(f"Loaded '{base}' — click Save & Equip Cracked Skin!")
+        else:
+            self.status_lbl.setText(f"Loaded '{base}' — click Apply Skin to update Minecraft!")
+
+    def _save_offline_skin_state(self, acc: Optional[Dict[str, Any]], skin_bytes: bytes, variant: str) -> None:
+        clean_var = "slim" if str(variant).lower() == "slim" else "classic"
+        _save_disk_wardrobe_cache(
+            acc,
+            {
+                "variant": clean_var,
+                "skin_bytes": skin_bytes,
+                "capes": [],
+                "custom_local_skin": True,
+            },
+        )
+        cdir = _account_cache_dir(acc)
+        per_acct_fp = os.path.join(cdir, "skin.png")
+        dst = os.path.join(_wardrobe_dir(), "active_offline_skin.png")
+        try:
+            with open(dst, "wb") as f:
+                f.write(skin_bytes)
+        except OSError:
+            pass
+        aid = str((acc or {}).get("id") or (acc or {}).get("name") or "").strip()
+        if isinstance(getattr(self._cfg, "data", None), dict):
+            off_map = self._cfg.data.setdefault("offline_skins", {})
+            if aid:
+                off_map[aid] = {
+                    "path": per_acct_fp if os.path.isfile(per_acct_fp) else dst,
+                    "variant": clean_var,
+                    "custom_local_skin": True,
+                }
+            self._cfg.data["offline_skin_path"] = per_acct_fp if os.path.isfile(per_acct_fp) else dst
+            self._save_cfg()
+        try:
+            inst = self._get_instance()
+            inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
+            if inst_path and os.path.isdir(inst_path):
+                from core.game_launcher import sync_cosmetics_to_instance
+                sync_cosmetics_to_instance(
+                    inst_path,
+                    account=acc,
+                    cfg_data=getattr(self._cfg, "data", None),
+                )
+        except Exception:
+            pass
+        try:
+            from core.avatar_service import AvatarService
+            AvatarService.invalidate_avatar(acc or {})
+        except Exception:
+            pass
 
     def _apply_staged_skin(self) -> None:
         if not self._staged_skin_bytes:
             self.status_lbl.setText("Upload or select a skin first.")
             return
+        img = QImage.fromData(self._staged_skin_bytes)
+        if not _is_valid_mc_skin_image(img):
+            self.status_lbl.setText("Selected skin is invalid. Choose a 64×64, 64×32, 128×64, or 128×128 PNG.")
+            return
         acc = self._get_account()
         if not acc or acc.get("type") not in ("ms", "microsoft"):
-            dst = os.path.join(_wardrobe_dir(), "active_offline_skin.png")
-            with open(dst, "wb") as f:
-                f.write(self._staged_skin_bytes)
-            self._cfg.data["offline_skin_path"] = dst
-            self._save_cfg()
-            self.status_lbl.setText("Saved local skin (Microsoft account required for Mojang servers).")
-            self.toast_requested.emit("Skin saved locally for preview!")
+            self._save_offline_skin_state(acc, self._staged_skin_bytes, self._variant)
+            self._emit_character_visuals()
+            self.skin_changed.emit()
+            name = str((acc or {}).get("name") or "Cracked")
+            self.status_lbl.setText(f"Saved & equipped cracked skin for '{name}' — active in Wardrobe & in-game!")
+            self.toast_requested.emit("Cracked skin saved & synced for in-game rendering!")
             return
 
         self.btn_apply_skin.setEnabled(False)
@@ -2048,6 +3061,36 @@ class WardrobeView(QWidget):
         self.btn_apply_skin.setEnabled(True)
         if res.get("refreshed_account"):
             self.account_refreshed.emit(res["refreshed_account"])
+        acc = self._get_account()
+        if acc and self._staged_skin_bytes:
+            _save_disk_wardrobe_cache(
+                acc,
+                {
+                    "variant": self._variant,
+                    "skin_bytes": self._staged_skin_bytes,
+                    "capes": self._official_capes,
+                },
+            )
+            try:
+                inst = self._get_instance()
+                inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
+                if inst_path and os.path.isdir(inst_path):
+                    from core.game_launcher import sync_cosmetics_to_instance
+                    sync_cosmetics_to_instance(
+                        inst_path,
+                        account=acc,
+                        cfg_data=getattr(self._cfg, "data", None),
+                    )
+            except Exception:
+                pass
+        try:
+            from core.avatar_service import AvatarService
+            if acc:
+                AvatarService.invalidate_avatar(acc)
+        except Exception:
+            pass
+        self._emit_character_visuals()
+        self.skin_changed.emit()
         self.status_lbl.setText("Skin updated on your Minecraft account!")
         self.toast_requested.emit("Minecraft skin updated directly from LowCore!")
 
@@ -2068,17 +3111,26 @@ class WardrobeView(QWidget):
 
     def _on_username_skin_found(self, real_name: str, raw: bytes, variant: str) -> None:
         img = QImage.fromData(raw)
-        if img.isNull():
+        if not _is_valid_mc_skin_image(img):
+            self.status_lbl.setText("Fetched skin has unsupported image dimensions.")
             return
         self._staged_skin_bytes = raw
         self._set_variant(variant)
         self.stage.set_skin_image(img, variant)
         self._emit_character_visuals()
-        dst = os.path.join(_wardrobe_dir(), "skins", f"{real_name}.png")
-        with open(dst, "wb") as f:
-            f.write(raw)
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", real_name) or "imported_skin"
+        dst = os.path.join(_wardrobe_dir(), "skins", f"{safe_name}.png")
+        try:
+            with open(dst, "wb") as f:
+                f.write(raw)
+        except OSError:
+            pass
         self._reload_saved_skins_gallery()
-        self.status_lbl.setText(f"Imported '{real_name}' — click Apply Skin to equip!")
+        acc = self._get_account()
+        if acc and acc.get("type") not in ("ms", "microsoft"):
+            self.status_lbl.setText(f"Imported '{real_name}' — click Save & Equip Cracked Skin to apply!")
+        else:
+            self.status_lbl.setText(f"Imported '{real_name}' — click Apply Skin to equip!")
         self.toast_requested.emit(f"Imported skin for {real_name}")
 
     def _reload_saved_skins_gallery(self, force: bool = False) -> None:
@@ -2127,26 +3179,55 @@ class WardrobeView(QWidget):
                 btn_use.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn_use.clicked.connect(lambda _c=False, path=fp: self._preview_saved_skin(path))
                 tl.addWidget(btn_use)
+
+                btn_equip = QPushButton("Equip")
+                btn_equip.setObjectName("accentBtn")
+                btn_equip.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_equip.clicked.connect(lambda _c=False, path=fp: self._equip_saved_skin(path))
+                tl.addWidget(btn_equip)
                 self.skins_grid.addWidget(tile, idx // 2, idx % 2)
         finally:
             self.skins_host.setUpdatesEnabled(True)
+
+    def _equip_saved_skin(self, fp: str) -> None:
+        try:
+            with open(fp, "rb") as f:
+                raw = f.read()
+            img = QImage.fromData(raw)
+            if not _is_valid_mc_skin_image(img):
+                self.status_lbl.setText("Invalid skin file dimensions (expected 64×64, 64×32, 128×64, or 128×128).")
+                return
+            self._staged_skin_bytes = raw
+            self.stage.set_skin_image(img, self._variant)
+            self._emit_character_visuals()
+            self._apply_staged_skin()
+        except Exception as exc:
+            self.status_lbl.setText(f"Could not equip skin: {exc}")
 
     def _preview_saved_skin(self, fp: str) -> None:
         try:
             with open(fp, "rb") as f:
                 raw = f.read()
             img = QImage.fromData(raw)
-            if not img.isNull():
+            if _is_valid_mc_skin_image(img):
                 self._staged_skin_bytes = raw
                 self.stage.set_skin_image(img, self._variant)
                 self._emit_character_visuals()
-                self.status_lbl.setText(f"Previewing {os.path.basename(fp)} — click Apply Skin to equip.")
+                acc = self._get_account()
+                if acc and acc.get("type") not in ("ms", "microsoft"):
+                    self.status_lbl.setText(f"Previewing {os.path.basename(fp)} — click Save & Equip Skin In-Game.")
+                else:
+                    self.status_lbl.setText(f"Previewing {os.path.basename(fp)} — click Apply Skin to equip.")
+            else:
+                self.status_lbl.setText("Invalid skin file dimensions (expected 64×64, 64×32, 128×64, or 128×128).")
         except Exception:
             pass
 
     # ------------------------------------------------------------------ Capes Actions
 
     def _reload_cape_presets(self) -> None:
+        if not hasattr(self, "preset_capes_grid") or self.preset_capes_grid is None:
+            return
         while self.preset_capes_grid.count():
             it = self.preset_capes_grid.takeAt(0)
             if it.widget():
@@ -2155,20 +3236,25 @@ class WardrobeView(QWidget):
         t = self._theme
         presets = ensure_default_cape_presets()
         capes_dir = os.path.join(_wardrobe_dir(), "capes")
+        is_pro = self._is_pro()
         if os.path.isdir(capes_dir):
             for fn in sorted(os.listdir(capes_dir)):
-                if fn.lower().endswith(".png") and not fn.startswith("preset_"):
+                low = fn.lower()
+                if (low.endswith(".png") or low.endswith(".gif")) and not low.startswith("preset_"):
                     presets.append({
                         "id": fn,
                         "label": os.path.splitext(fn)[0].replace("custom_", "Custom "),
                         "path": os.path.join(capes_dir, fn),
-                        "accent": self._accent,
+                        "accent": "#F59E0B" if low.endswith(".gif") else self._accent,
+                        "is_gif": low.endswith(".gif"),
                     })
 
-        active_custom = str(self._cfg.data.get("custom_cape_path") or "")
+        active_custom = str(self._cfg.data.get("custom_cape_path") or "") if self._cfg.data.get("custom_cape_enabled", False) else ""
         for idx, pr in enumerate(presets):
             card = QFrame()
-            is_sel = os.path.abspath(pr["path"]) == os.path.abspath(active_custom) if active_custom else False
+            is_gif = bool(pr.get("is_gif", False))
+            locked_gif = is_gif and not is_pro
+            is_sel = (os.path.abspath(pr["path"]) == os.path.abspath(active_custom)) if active_custom else False
             card.setObjectName("capeRowActive" if is_sel else "capeRow")
             cl = QHBoxLayout(card)
             cl.setContentsMargins(10, 8, 10, 8)
@@ -2186,39 +3272,82 @@ class WardrobeView(QWidget):
             nl = QLabel(pr["label"])
             nl.setFont(_wfont(9, 700))
             nl.setStyleSheet(f"color: {t['text']}; border: none; background: transparent;")
-            sl = QLabel("Active" if is_sel else "LowCore Cape")
+            sub_txt = "Active (In-Game)" if is_sel else ("Requires LowCore PRO (GIF)" if locked_gif else ("Animated GIF · PRO" if is_gif else "Static Cape · Free"))
+            sl = QLabel(sub_txt)
             sl.setFont(_wfont(8, 500))
-            sl.setStyleSheet(f"color: {pr['accent'] if is_sel else t['text_sub']}; border: none; background: transparent;")
+            sl.setStyleSheet(f"color: {'#F59E0B' if locked_gif else (pr['accent'] if is_sel else t['text_sub'])}; border: none; background: transparent;")
             col.addWidget(nl)
             col.addWidget(sl)
             cl.addLayout(col, 1)
 
             btn = AnimatedEquipButton(is_equipped=is_sel, theme=t, accent_override=pr["accent"])
-            if not is_sel:
+            if locked_gif:
+                btn.setText("PRO Only")
+                btn.clicked.connect(lambda _c=False: self.toast_requested.emit("Animated .GIF capes require LowCore PRO — static .PNG capes are free!"))
+            elif not is_sel:
                 btn.clicked.connect(lambda _c=False, path=pr["path"], name=pr["label"]: self._equip_custom_cape(path, name))
             cl.addWidget(btn)
             self.preset_capes_grid.addWidget(card, idx // 2, idx % 2)
+        self.preset_capes_host.setVisible(bool(presets))
 
     def _upload_custom_cape(self) -> None:
-        fp, _ = QFileDialog.getOpenFileName(self, "Choose Custom Cape (.PNG)", "", "PNG Image (*.png)")
+        is_pro = self._is_pro()
+        filt = "Cape Images (*.png *.jpg *.jpeg *.gif)"
+        fp, _ = QFileDialog.getOpenFileName(self, "Choose Custom Cape (.PNG / .JPG)", "", filt)
         if not fp:
             return
-        img = QImage(fp)
-        if img.isNull():
-            self.status_lbl.setText("Invalid PNG cape image.")
+        try:
+            with open(fp, "rb") as f:
+                head = f.read(16)
+        except OSError as exc:
+            self.status_lbl.setText(f"Could not read cape file: {exc}")
             return
-        dst = os.path.join(_wardrobe_dir(), "capes", f"custom_{int(time.time())}.png")
-        shutil.copy2(fp, dst)
-        self._equip_custom_cape(dst, os.path.splitext(os.path.basename(fp))[0])
+
+        ext = os.path.splitext(fp)[1].lower()
+        is_gif = (ext == ".gif") or head.startswith((b"GIF87a", b"GIF89a"))
+        if is_gif and not is_pro:
+            self.status_lbl.setText("Animated .GIF capes require LowCore PRO — upload a static .PNG or .JPG cape!")
+            self.toast_requested.emit("Animated .GIF capes require LowCore PRO — static .PNG/.JPG capes are free!")
+            return
+
+        img = QImage(fp)
+        if img.isNull() or img.width() <= 0 or img.height() <= 0:
+            self.status_lbl.setText("Invalid cape image file.")
+            return
+
+        label = os.path.splitext(os.path.basename(fp))[0]
+        if is_gif:
+            dst = os.path.join(_wardrobe_dir(), "capes", f"custom_{int(time.time())}.gif")
+            shutil.copy2(fp, dst)
+        else:
+            dst = os.path.join(_wardrobe_dir(), "capes", f"custom_{int(time.time())}.png")
+            if ext == ".png":
+                shutil.copy2(fp, dst)
+            else:
+                img.save(dst, "PNG")
+        self._equip_custom_cape(dst, label)
 
     def _equip_custom_cape(self, cape_path: str, label: str) -> None:
-        img = QImage(cape_path)
-        if img.isNull():
+        if not os.path.isfile(cape_path):
             return
-        self.stage.set_cape_image(img)
+        is_gif = cape_path.lower().endswith(".gif")
+        if is_gif and not self._is_pro():
+            self.status_lbl.setText("Animated .GIF capes require LowCore PRO — static .PNG/.JPG capes are free!")
+            self.toast_requested.emit("Animated .GIF capes require LowCore PRO!")
+            return
+        if not self.stage.set_cape_file(cape_path):
+            return
         self._set_facing(True)
 
-        global_active = os.path.join(_wardrobe_dir(), "custom_cape.png")
+        wdir = _wardrobe_dir()
+        for old_name in ("custom_cape.png", "custom_cape.gif"):
+            old_fp = os.path.join(wdir, old_name)
+            if os.path.isfile(old_fp):
+                try:
+                    os.remove(old_fp)
+                except Exception:
+                    pass
+        global_active = os.path.join(wdir, "custom_cape.gif" if is_gif else "custom_cape.png")
         try:
             shutil.copy2(cape_path, global_active)
         except Exception:
@@ -2230,27 +3359,20 @@ class WardrobeView(QWidget):
         inst = self._get_instance()
         inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
         if inst_path and os.path.isdir(inst_path):
-            cfg_dir = os.path.join(inst_path, "config")
-            os.makedirs(cfg_dir, exist_ok=True)
             try:
-                shutil.copy2(cape_path, os.path.join(cfg_dir, "lowcore_cape.png"))
-                cosmetics_file = os.path.join(cfg_dir, "lowcore_cosmetics.json")
-                data = {}
-                if os.path.isfile(cosmetics_file):
-                    with open(cosmetics_file, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                data["custom_cape_enabled"] = True
-                data["custom_cape_file"] = "lowcore_cape.png"
-                data["custom_cape_label"] = label
-                with open(cosmetics_file, "w", encoding="utf-8") as f:
-                    json.dump(data, f, indent=2)
+                from core.game_launcher import sync_cosmetics_to_instance
+                sync_cosmetics_to_instance(
+                    inst_path,
+                    account=self._get_account(),
+                    cfg_data=getattr(self._cfg, "data", None),
+                )
             except Exception:
                 pass
 
         self._reload_cape_presets()
         self._emit_character_visuals()
-        self.status_lbl.setText(f"Equipped custom cape '{label}' & synced to instance!")
-        self.toast_requested.emit(f"Custom cape '{label}' equipped!")
+        self.status_lbl.setText(f"Equipped custom cape '{label}' & synced to Minecraft!")
+        self.toast_requested.emit(f"Custom cape '{label}' equipped & synced in-game!")
 
     def _get_active_official_cape_image(self) -> Optional[QImage]:
         """Returns the currently equipped official Mojang cape QImage (if any) from memory or disk cache."""
@@ -2274,30 +3396,37 @@ class WardrobeView(QWidget):
         self._cfg.data["custom_cape_path"] = ""
         self._cfg.data["custom_cape_enabled"] = False
         self._save_cfg()
+        wdir = _wardrobe_dir()
+        for old_name in ("custom_cape.png", "custom_cape.gif"):
+            old_fp = os.path.join(wdir, old_name)
+            if os.path.isfile(old_fp):
+                try:
+                    os.remove(old_fp)
+                except Exception:
+                    pass
         # Preserve and restore the user's official Mojang cape instead of wiping it!
         official_img = self._get_active_official_cape_image()
         self.stage.set_cape_image(official_img)
         self._emit_character_visuals()
         inst = self._get_instance()
         inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
-        if inst_path:
-            cfg_dir = os.path.join(inst_path, "config")
-            cp = os.path.join(cfg_dir, "lowcore_cape.png")
-            if os.path.isfile(cp):
-                try:
-                    os.remove(cp)
-                except Exception:
-                    pass
-            cosmetics_file = os.path.join(cfg_dir, "lowcore_cosmetics.json")
-            if os.path.isfile(cosmetics_file):
-                try:
-                    with open(cosmetics_file, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                    data["custom_cape_enabled"] = False
-                    with open(cosmetics_file, "w", encoding="utf-8") as f:
-                        json.dump(data, f, indent=2)
-                except Exception:
-                    pass
+        if inst_path and os.path.isdir(inst_path):
+            for cname in ("lowcore_cape.png", "lowcore_cape.gif"):
+                cp = os.path.join(inst_path, "config", cname)
+                if os.path.isfile(cp):
+                    try:
+                        os.remove(cp)
+                    except Exception:
+                        pass
+            try:
+                from core.game_launcher import sync_cosmetics_to_instance
+                sync_cosmetics_to_instance(
+                    inst_path,
+                    account=self._get_account(),
+                    cfg_data=getattr(self._cfg, "data", None),
+                )
+            except Exception:
+                pass
         self._reload_cape_presets()
         if official_img is not None:
             self.status_lbl.setText("Custom cape removed — restored your official Mojang cape.")
@@ -2310,10 +3439,10 @@ class WardrobeView(QWidget):
         if not self._cfg.data.get("custom_cape_enabled", False):
             return
         cp = str(self._cfg.data.get("custom_cape_path") or "")
+        if cp and cp.lower().endswith(".gif") and not self._is_pro():
+            return
         if cp and os.path.isfile(cp):
-            img = QImage(cp)
-            if not img.isNull():
-                self.stage.set_cape_image(img)
+            if self.stage.set_cape_file(cp):
                 self._emit_character_visuals()
 
     def _preview_official_cape_bytes(self, cid: str, alias: str) -> None:
