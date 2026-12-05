@@ -843,12 +843,18 @@ class FirstRunOnboardingOverlay(QWidget):
             self.offline_err_lbl.show()
             return
         self.offline_err_lbl.hide()
-        acc = {
-            "name": raw,
-            "type": "offline",
-            "id": f"offline-{raw.lower()}",
-            "access_token": "0",
-        }
+        try:
+            from core.auth_service import AuthService
+            acc = AuthService.create_offline_account(raw)
+        except Exception:
+            import uuid
+            acc = {
+                "name": raw,
+                "type": "offline",
+                "id": str(uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{raw}")),
+                "access_token": "0",
+                "refresh_token": "",
+            }
         self.account_created.emit(acc)
         self._mark_account_ready(raw, "Cracked")
 
@@ -960,12 +966,23 @@ class FirstRunOnboardingOverlay(QWidget):
             self.instances_imported.emit(created)
         self._close_and_finish()
 
-    def _close_and_finish(self) -> None:
-        if self._ms_worker is not None:
+    def shutdown_workers(self) -> None:
+        for attr in ("_ms_worker", "_ver_worker", "_scan_worker"):
+            w = getattr(self, attr, None)
+            if w is None:
+                continue
             try:
-                if hasattr(self._ms_worker, "cancel"):
-                    self._ms_worker.cancel()
-            except Exception:
+                if hasattr(w, "cancel"):
+                    w.cancel()
+                w.requestInterruption()
+                w.quit()
+                if w.isRunning():
+                    w.wait(550)
+            except RuntimeError:
                 pass
+            setattr(self, attr, None)
+
+    def _close_and_finish(self) -> None:
+        self.shutdown_workers()
         self.hide()
         self.onboarding_finished.emit()

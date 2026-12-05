@@ -58,7 +58,7 @@ from PyQt6.QtGui import (
     QTransform,
 )
 from PyQt6.QtWidgets import (
-    QColorDialog,
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -134,24 +134,72 @@ def _is_valid_mc_skin_image(img: Optional[QImage]) -> bool:
 
 
 def _quad_to_quad(src_poly: QPolygonF, dst_poly: QPolygonF) -> Optional[QTransform]:
-    """PyQt6-safe wrapper around QTransform.quadToQuad (returns (ok, transform) in PyQt6)."""
+    """PyQt6-safe QTransform.quadToQuad with strict convexity & projective singularity guards."""
+    if len(src_poly) != 4 or len(dst_poly) != 4:
+        return None
+    pts = [dst_poly[i] for i in range(4)]
+    for pt in pts:
+        if not (math.isfinite(pt.x()) and math.isfinite(pt.y())):
+            return None
+
+    # Enforce strict 2D convexity (same winding sign at all 4 corners) & minimum edge/area
+    p0, p1, p2, p3 = pts
+    corners = (p0, p1, p2, p3)
+    cross_signs = 0
+    for idx in range(4):
+        a = corners[idx]
+        b = corners[(idx + 1) % 4]
+        c = corners[(idx + 2) % 4]
+        ex, ey = b.x() - a.x(), b.y() - a.y()
+        if (ex * ex + ey * ey) < 0.36:
+            return None
+        cr = ex * (c.y() - b.y()) - ey * (c.x() - b.x())
+        if abs(cr) < 1.5:
+            return None
+        sgn = 1 if cr > 0.0 else -1
+        if cross_signs == 0:
+            cross_signs = sgn
+        elif sgn != cross_signs:
+            return None
+
+    dst_rect = dst_poly.boundingRect()
+    if dst_rect.width() > 2400.0 or dst_rect.height() > 2400.0:
+        return None
+
+    xform: Optional[QTransform] = None
     try:
         res = QTransform.quadToQuad(src_poly, dst_poly)
         if isinstance(res, tuple):
-            ok, xform = res
-            return xform if ok else None
-        if isinstance(res, QTransform):
-            return res
+            ok, cand = res
+            xform = cand if ok else None
+        elif isinstance(res, QTransform):
+            xform = res
     except TypeError:
-        xform = QTransform()
+        cand = QTransform()
         try:
-            if QTransform.quadToQuad(src_poly, dst_poly, xform):
-                return xform
+            if QTransform.quadToQuad(src_poly, dst_poly, cand):
+                xform = cand
         except Exception:
             return None
     except Exception:
         return None
-    return None
+
+    if xform is None:
+        return None
+
+    # Guard against projective horizon line slicing inside src_poly (causes giant screen-wide wedge bursts!)
+    if hasattr(xform, "m13") and hasattr(xform, "m23") and hasattr(xform, "m33"):
+        m13 = float(xform.m13())
+        m23 = float(xform.m23())
+        m33 = float(xform.m33())
+        ws = [m13 * src_poly[i].x() + m23 * src_poly[i].y() + m33 for i in range(4)]
+        if not (all(w > 1e-4 for w in ws) or all(w < -1e-4 for w in ws)):
+            return None
+        abs_ws = [abs(w) for w in ws]
+        if max(abs_ws) / min(abs_ws) > 6.0:
+            return None
+
+    return xform
 
 
 @lru_cache(maxsize=1)
@@ -301,7 +349,8 @@ def _save_disk_wardrobe_cache(account: Optional[Dict[str, Any]], data: Dict[str,
 @lru_cache(maxsize=64)
 def _wfont(pt: int, wt: int = 500) -> QFont:
     f = QFont()
-    f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Plus Jakarta Sans", "Inter", "Sans Serif"])
+    f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Plus Jakarta Sans", "Inter", "Arial", "Noto Sans"])
+    f.setStyleHint(QFont.StyleHint.SansSerif)
     f.setPointSize(pt)
     f.setWeight(QFont.Weight(wt))
     f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
@@ -762,10 +811,14 @@ class WardrobeProfileWorker(QThread):
 
     def run(self) -> None:
         try:
+            if self.isInterruptionRequested():
+                return
             res = _fetch_profile_blocking(self.account)
-            self.loaded.emit(res)
+            if not self.isInterruptionRequested():
+                self.loaded.emit(res)
         except Exception as exc:
-            self.failed.emit(str(exc))
+            if not self.isInterruptionRequested():
+                self.failed.emit(str(exc))
 
 
 def prewarm_wardrobe_cache(account: Optional[Dict[str, Any]], parent: Optional[QWidget] = None) -> Optional[WardrobeProfileWorker]:
@@ -1291,8 +1344,9 @@ class SkinStageWidget(QWidget):
         self._is_resizing = False
         self._window_active = True
 
-        # Pre-cropped UV texture cache (eliminates ~1,500 QImage.copy() heap allocations/sec!)
+        # Pre-cropped UV texture cache & quantized shaded face cache (eliminates runtime SourceAtop passes!)
         self._crop_cache: Dict[Tuple[int, int, int, int, int], QImage] = {}
+        self._shaded_cache: Dict[Tuple[int, int], QImage] = {}
         self._stage_bg_pm: Optional[QPixmap] = None
         self._stage_bg_key: Optional[Tuple[int, int, str, str, str]] = None
 
@@ -1400,6 +1454,7 @@ class SkinStageWidget(QWidget):
             self._cape_timer.stop()
         self._stage_bg_pm = None
         self._crop_cache.clear()
+        self._shaded_cache.clear()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -1454,6 +1509,7 @@ class SkinStageWidget(QWidget):
             self._has_real_skin = True
             self._loading = False
             self._crop_cache.clear()
+            self._shaded_cache.clear()
         self._variant = "slim" if variant.lower() == "slim" else "classic"
         self._sync_walk_timer()
         self.update()
@@ -1463,6 +1519,7 @@ class SkinStageWidget(QWidget):
         if new_var != self._variant:
             self._variant = new_var
             self._crop_cache.clear()
+            self._shaded_cache.clear()
             self.update()
 
     def set_cape_image(self, img: Optional[QImage]) -> None:
@@ -1471,6 +1528,7 @@ class SkinStageWidget(QWidget):
         self._cape_frame_idx = 0
         self._cape = img.convertToFormat(QImage.Format.Format_ARGB32) if (img and not img.isNull()) else None
         self._crop_cache.clear()
+        self._shaded_cache.clear()
         self.update()
 
     def set_pro_cosmetics_preview(self, cosmetic_3d: str, color_int: int, elytra_sync: bool) -> None:
@@ -1505,6 +1563,7 @@ class SkinStageWidget(QWidget):
                         self._cape_frames = frames
                         self._cape = frames[0][0]
                         self._crop_cache.clear()
+                        self._shaded_cache.clear()
                         self._sync_walk_timer()
                         self.update()
                         return True
@@ -1527,8 +1586,290 @@ class SkinStageWidget(QWidget):
         crop = tex_src.copy(srect)
         if len(self._crop_cache) > 280:
             self._crop_cache.clear()
+            self._shaded_cache.clear()
         self._crop_cache[key] = crop
         return crop
+
+    def _get_cosmetic_textures(self, c_argb: int) -> Dict[str, QImage]:
+        cache = getattr(self, "_cos_tex_cache", None)
+        if cache is None:
+            cache = {}
+            self._cos_tex_cache = cache
+        rgb_key = int(c_argb) & 0xFFFFFF
+        cached = cache.get(rgb_key)
+        if cached is not None:
+            return cached
+        if len(cache) > 24:
+            cache.clear()
+
+        def _mix(a: Tuple[int, int, int], b: Tuple[int, int, int], t: float, alpha: int = 255) -> Tuple[int, int, int, int]:
+            tt = max(0.0, min(1.0, t))
+            rr = max(0, min(255, int(a[0] + (b[0] - a[0]) * tt)))
+            gg = max(0, min(255, int(a[1] + (b[1] - a[1]) * tt)))
+            bb = max(0, min(255, int(a[2] + (b[2] - a[2]) * tt)))
+            return (rr, gg, bb, max(0, min(255, alpha)))
+
+        def _col(r: int, g: int, b: int, a: int = 255) -> Tuple[int, int, int, int]:
+            return (max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)), max(0, min(255, a)))
+
+        uc = ((rgb_key >> 16) & 0xFF, (rgb_key >> 8) & 0xFF, rgb_key & 0xFF)
+        uc_bright = (min(255, int(uc[0] * 0.7 + 95)), min(255, int(uc[1] * 0.7 + 95)), min(255, int(uc[2] * 0.7 + 95)))
+        uc_dark = (int(uc[0] * 0.42), int(uc[1] * 0.42), int(uc[2] * 0.42))
+        uc_deep = _col(int(uc[0] * 0.22), int(uc[1] * 0.22), int(uc[2] * 0.22))
+
+        class _PxBuf:
+            __slots__ = ("w", "h", "buf")
+
+            def __init__(self, w: int, h: int) -> None:
+                self.w = w
+                self.h = h
+                self.buf = bytearray(w * h * 4)
+
+            def put(self, x: int, y: int, rgba: Tuple[int, ...]) -> None:
+                if 0 <= x < self.w and 0 <= y < self.h:
+                    o = (y * self.w + x) * 4
+                    self.buf[o] = rgba[0]
+                    self.buf[o + 1] = rgba[1]
+                    self.buf[o + 2] = rgba[2]
+                    self.buf[o + 3] = rgba[3] if len(rgba) > 3 else 255
+
+            def to_qimage(self, mult: float = 1.0) -> QImage:
+                if abs(mult - 1.0) < 1e-3:
+                    return QImage(bytes(self.buf), self.w, self.h, self.w * 4, QImage.Format.Format_RGBA8888).copy()
+                out = bytearray(self.buf)
+                for i in range(0, len(out), 4):
+                    if out[i + 3] > 0:
+                        out[i] = min(255, int(out[i] * mult))
+                        out[i + 1] = min(255, int(out[i + 1] * mult))
+                        out[i + 2] = min(255, int(out[i + 2] * mult))
+                return QImage(bytes(out), self.w, self.h, self.w * 4, QImage.Format.Format_RGBA8888).copy()
+
+        # 1) Royal Crown (rich gold filigree + crimson/accent velvet + inlaid multi-gems)
+        crown_band = _PxBuf(16, 4)
+        gold_outline = _col(116, 62, 12)
+        gold_dark = _col(172, 102, 14)
+        gold_mid = _col(234, 168, 28)
+        gold_hi = _col(253, 224, 102)
+        gold_spec = _col(255, 248, 200)
+        gems = [
+            (_col(239, 68, 68), _col(252, 165, 165)),
+            (_col(16, 185, 129), _col(167, 243, 208)),
+            (_col(56, 189, 248), _col(186, 230, 253)),
+            (_mix(uc, uc_bright, 0.35), _mix(uc_bright, (255, 255, 255), 0.45)),
+        ]
+        for x in range(16):
+            crown_band.put(x, 0, gold_hi if (x % 4 in (1, 2)) else gold_mid)
+            crown_band.put(x, 1, gold_spec if x in (7, 8) else (gold_mid if (x + 1) % 3 else gold_hi))
+            crown_band.put(x, 2, gold_dark if x % 2 == 0 else gold_mid)
+            crown_band.put(x, 3, gold_outline if x % 4 in (0, 3) else gold_dark)
+        for idx_g, gx in enumerate((2, 6, 9, 13)):
+            g_col, g_hi = gems[3] if gx in (6, 9) else gems[idx_g % 3]
+            crown_band.put(gx, 1, g_hi)
+            crown_band.put(gx, 2, g_col)
+
+        crown_spire = _PxBuf(3, 4)
+        for yy in range(4):
+            for xx in range(3):
+                if yy == 0 and xx != 1:
+                    continue
+                if yy == 0:
+                    crown_spire.put(xx, yy, gold_spec)
+                elif yy == 1 and xx == 1:
+                    crown_spire.put(xx, yy, _mix(uc, (255, 255, 255), 0.28))
+                elif xx == 1:
+                    crown_spire.put(xx, yy, gold_hi)
+                else:
+                    crown_spire.put(xx, yy, gold_dark if yy == 3 else gold_mid)
+
+        crown_velvet = _PxBuf(8, 8)
+        v_dark = _mix((76, 5, 25), uc_deep, 0.45)
+        v_mid = _mix((127, 15, 45), uc_dark, 0.45)
+        v_hi = _mix((168, 28, 66), uc, 0.40)
+        for yy in range(8):
+            for xx in range(8):
+                if xx in (0, 7) or yy in (0, 7):
+                    crown_velvet.put(xx, yy, gold_mid if (xx + yy) % 2 == 0 else gold_hi)
+                elif 2 <= xx <= 5 and 2 <= yy <= 5:
+                    crown_velvet.put(xx, yy, v_hi if (xx + yy) % 2 else v_mid)
+                else:
+                    crown_velvet.put(xx, yy, v_dark if (xx + yy) % 2 else v_mid)
+
+        # 2) Dragon Wing Obsidian Bone + Veined Leather Membrane (24x24 scalloped silhouette)
+        dragon_bone = _PxBuf(8, 4)
+        for yy in range(4):
+            for xx in range(8):
+                if yy == 0:
+                    dragon_bone.put(xx, yy, _col(68, 76, 102) if xx % 3 == 1 else _col(48, 54, 74))
+                elif yy == 3:
+                    dragon_bone.put(xx, yy, _col(12, 14, 20))
+                else:
+                    dragon_bone.put(xx, yy, _col(28, 32, 46) if (xx + yy) % 2 == 0 else _col(20, 23, 34))
+
+        dragon_mem = _PxBuf(24, 24)
+        for yy in range(24):
+            for xx in range(24):
+                t_x = xx / 23.0
+                t_y = yy / 23.0
+                scallop = 0.08 * abs(math.sin(t_x * math.pi * 2.5))
+                if t_y > 0.94 - scallop - (1.0 - t_x) * 0.14:
+                    continue
+                if t_x < 0.06 and t_y > 0.72:
+                    continue
+                dist_top = t_y
+                rib1 = abs(yy - int(xx * 0.48)) <= 0
+                rib2 = abs(yy - int(xx * 0.88)) <= 0
+                rib3 = abs(xx - 1) == 0 and yy < 18
+                is_trim = t_y > 0.87 - scallop - (1.0 - t_x) * 0.14
+                noise = ((xx * 17 + yy * 31) % 5) / 14.0
+                if is_trim:
+                    dragon_mem.put(xx, yy, _col(10, 11, 17, 245))
+                elif rib1 or rib2 or rib3:
+                    dragon_mem.put(xx, yy, _mix(uc, uc_bright, max(0.0, 0.75 - t_x * 0.5), 240))
+                else:
+                    base_mix = max(0.0, 0.65 - dist_top * 0.70 - noise * 0.35)
+                    dark_leather = _mix((18, 21, 32), uc_dark, base_mix * 0.85, 224)
+                    if base_mix > 0.25:
+                        dark_leather = _mix((22, 24, 36), uc, (base_mix - 0.15) * 0.65, 228)
+                    dragon_mem.put(xx, yy, dark_leather)
+
+        # 3) Angel Wing Layered Feathers (24x24 primary flight sheet + 16x14 covert plume)
+        angel_prim = _PxBuf(24, 24)
+        for yy in range(24):
+            for xx in range(24):
+                t_x = xx / 23.0
+                t_y = yy / 23.0
+                feather_idx = xx // 4
+                max_y_f = 0.96 - (feather_idx * 0.045 if xx < 12 else (23 - xx) * 0.025)
+                if yy % 4 == 0 and t_y > max_y_f - 0.10:
+                    continue
+                if t_y > max_y_f:
+                    continue
+                if t_x > 0.88 and t_y > 0.55 - (t_x - 0.88) * 2.4:
+                    continue
+                quill = (xx % 4 == 1)
+                edge_shadow = (xx % 4 == 3) or (t_y > max_y_f - 0.08)
+                tip_glow = t_y > max_y_f - 0.18
+                if quill and yy < 18:
+                    angel_prim.put(xx, yy, _col(255, 255, 255, 248))
+                elif tip_glow:
+                    angel_prim.put(xx, yy, _mix((228, 238, 250), uc_bright, 0.35, 238))
+                elif edge_shadow:
+                    angel_prim.put(xx, yy, _col(168, 184, 208, 235))
+                else:
+                    angel_prim.put(xx, yy, _col(241, 246, 252, 244) if (xx + yy) % 2 == 0 else _col(226, 234, 246, 242))
+
+        angel_cov = _PxBuf(16, 14)
+        for yy in range(14):
+            for xx in range(16):
+                t_y = yy / 13.0
+                step_cap = 0.92 - ((xx // 4) * 0.07)
+                if t_y > step_cap:
+                    continue
+                if yy == 0:
+                    angel_cov.put(xx, yy, _col(255, 255, 255, 250))
+                elif t_y > step_cap - 0.16:
+                    angel_cov.put(xx, yy, _mix((210, 224, 242), uc, 0.28, 240))
+                elif xx % 4 == 3:
+                    angel_cov.put(xx, yy, _col(176, 192, 214, 236))
+                else:
+                    angel_cov.put(xx, yy, _col(248, 251, 255, 246))
+
+        # 4) Halo Ring Segment (8x4 glowing gold-core gradient) + Sparkle (5x5)
+        halo_seg = _PxBuf(8, 4)
+        for yy in range(4):
+            for xx in range(8):
+                if yy in (1, 2):
+                    halo_seg.put(xx, yy, _mix((255, 252, 228), uc_bright, 0.35 if xx % 2 == 0 else 0.20, 250))
+                else:
+                    halo_seg.put(xx, yy, _mix(uc, uc_dark, 0.25, 235))
+
+        halo_spark = _PxBuf(5, 5)
+        for yy in range(5):
+            for xx in range(5):
+                dist = abs(xx - 2) + abs(yy - 2)
+                if dist == 0:
+                    halo_spark.put(xx, yy, _col(255, 255, 255, 255))
+                elif dist == 1:
+                    halo_spark.put(xx, yy, _mix(uc_bright, (255, 255, 255), 0.55, 230))
+                elif dist == 2 and (xx == 2 or yy == 2):
+                    halo_spark.put(xx, yy, _mix(uc, uc_bright, 0.3, 150))
+
+        # 5) Shoulder Companion (8x8 Face, Side, Body, Mini-Wing)
+        comp_face = _PxBuf(8, 8)
+        for yy in range(8):
+            for xx in range(8):
+                is_rim = xx in (0, 7) or yy in (0, 7)
+                if is_rim:
+                    comp_face.put(xx, yy, _mix(uc_dark, uc, 0.45))
+                else:
+                    comp_face.put(xx, yy, _mix(uc, uc_bright, max(0.0, 0.42 - yy * 0.06)))
+        eye_socket = _col(15, 20, 32)
+        eye_glow = _col(224, 248, 255)
+        eye_white = _col(255, 255, 255)
+        for ex in (1, 5):
+            comp_face.put(ex, 3, eye_white)
+            comp_face.put(ex + 1, 3, eye_glow)
+            comp_face.put(ex, 4, eye_glow)
+            comp_face.put(ex + 1, 4, eye_socket)
+        comp_face.put(1, 5, _mix(uc_bright, (255, 145, 175), 0.45))
+        comp_face.put(6, 5, _mix(uc_bright, (255, 145, 175), 0.45))
+        comp_face.put(3, 6, uc_deep)
+        comp_face.put(4, 6, uc_deep)
+
+        comp_side = _PxBuf(8, 8)
+        for yy in range(8):
+            for xx in range(8):
+                comp_side.put(xx, yy, _mix(uc_dark, uc, 0.55 - yy * 0.04) if (xx + yy) % 2 == 0 else _mix(uc_dark, uc, 0.72 - yy * 0.04))
+
+        comp_body = _PxBuf(6, 6)
+        for yy in range(6):
+            for xx in range(6):
+                if xx in (2, 3) and yy in (1, 2, 3):
+                    comp_body.put(xx, yy, _mix(uc_bright, (255, 255, 255), 0.35))
+                else:
+                    comp_body.put(xx, yy, _mix(uc, uc_dark, 0.35 if yy > 3 else 0.12))
+
+        comp_wing = _PxBuf(8, 8)
+        for yy in range(8):
+            for xx in range(8):
+                if xx + yy < 2 or yy > 6 or (xx > 5 and yy > 4):
+                    continue
+                comp_wing.put(xx, yy, _mix(uc_bright, (255, 255, 255), 0.65, 215 if yy < 5 else 185))
+
+        d_mem_img = dragon_mem.to_qimage()
+        d_mem_back_img = dragon_mem.to_qimage(0.72)
+        a_prim_img = angel_prim.to_qimage()
+        a_prim_back_img = angel_prim.to_qimage(0.80)
+        a_cov_img = angel_cov.to_qimage()
+        a_cov_back_img = angel_cov.to_qimage(0.82)
+        c_wing_img = comp_wing.to_qimage()
+        bundle = {
+            "crown_band": crown_band.to_qimage(),
+            "crown_spire": crown_spire.to_qimage(),
+            "crown_velvet": crown_velvet.to_qimage(),
+            "dragon_bone": dragon_bone.to_qimage(),
+            "dragon_mem": d_mem_img,
+            "dragon_mem_back": d_mem_back_img,
+            "dragon_mem_mir": d_mem_img.mirrored(True, False),
+            "dragon_mem_back_mir": d_mem_back_img.mirrored(True, False),
+            "angel_prim": a_prim_img,
+            "angel_prim_back": a_prim_back_img,
+            "angel_prim_mir": a_prim_img.mirrored(True, False),
+            "angel_prim_back_mir": a_prim_back_img.mirrored(True, False),
+            "angel_cov": a_cov_img,
+            "angel_cov_back": a_cov_back_img,
+            "angel_cov_mir": a_cov_img.mirrored(True, False),
+            "angel_cov_back_mir": a_cov_back_img.mirrored(True, False),
+            "halo_seg": halo_seg.to_qimage(),
+            "halo_spark": halo_spark.to_qimage(),
+            "comp_face": comp_face.to_qimage(),
+            "comp_side": comp_side.to_qimage(),
+            "comp_body": comp_body.to_qimage(),
+            "comp_wing": c_wing_img,
+            "comp_wing_mir": c_wing_img.mirrored(True, False),
+        }
+        cache[rgb_key] = bundle
+        return bundle
 
     def _get_stage_bg(self, w: int, h: int) -> QPixmap:
         key = (w, h, self._bg_hex, self._accent, self._border_hex)
@@ -1675,8 +2016,27 @@ class SkinStageWidget(QWidget):
         # Light direction in camera space (slight top-left key light)
         lx, ly, lz = -0.35, -0.55, 0.76
 
-        # Collect renderable faces: (avg_z, layer_bias, quad_pts, tex_img, shade)
-        faces_to_draw: List[Tuple[float, int, List[QPointF], QImage, float]] = []
+        # Collect renderable faces: (avg_z, layer_bias, quad_pts, tex_img, shade, is_cutout)
+        faces_to_draw: List[Tuple[float, int, List[QPointF], QImage, float, bool]] = []
+
+        def _rot_pt_pivot(
+            vx: float, vy: float, vz: float,
+            tilt_x_deg: float, tilt_z_deg: float,
+            pivot: Optional[Tuple[float, float, float]],
+        ) -> Tuple[float, float, float]:
+            if pivot is None or (abs(tilt_x_deg) <= 0.01 and abs(tilt_z_deg) <= 0.01):
+                return vx, vy, vz
+            px0, py0, pz0 = pivot
+            dx_p, dy_p, dz_p = vx - px0, vy - py0, vz - pz0
+            if abs(tilt_z_deg) > 0.01:
+                tz = math.radians(tilt_z_deg)
+                ctz, stz = math.cos(tz), math.sin(tz)
+                dx_p, dy_p = dx_p * ctz - dy_p * stz, dx_p * stz + dy_p * ctz
+            if abs(tilt_x_deg) > 0.01:
+                tx = math.radians(tilt_x_deg)
+                ctx, stx = math.cos(tx), math.sin(tx)
+                dy_p, dz_p = dy_p * ctx - dz_p * stx, dy_p * stx + dz_p * ctx
+            return px0 + dx_p, py0 + dy_p, pz0 + dz_p
 
         def _add_cuboid(
             x0: float,
@@ -1706,28 +2066,7 @@ class SkinStageWidget(QWidget):
                 (x0, y1, z0),  # 7: back-bot-left
             ]
             if pivot is not None and (abs(tilt_x_deg) > 0.01 or abs(tilt_z_deg) > 0.01):
-                tx = math.radians(tilt_x_deg)
-                tz = math.radians(tilt_z_deg)
-                ctx, stx = math.cos(tx), math.sin(tx)
-                ctz, stz = math.cos(tz), math.sin(tz)
-                px0, py0, pz0 = pivot
-                rot_c = []
-                for vx, vy, vz in corners:
-                    dx_p = vx - px0
-                    dy_p = vy - py0
-                    dz_p = vz - pz0
-                    # Rotate around Z (slight outward arm sway)
-                    if abs(tilt_z_deg) > 0.01:
-                        nx_z = dx_p * ctz - dy_p * stz
-                        ny_z = dx_p * stz + dy_p * ctz
-                        dx_p, dy_p = nx_z, ny_z
-                    # Rotate around X (limb walking swing forward/back)
-                    if abs(tilt_x_deg) > 0.01:
-                        ny_x = dy_p * ctx - dz_p * stx
-                        nz_x = dy_p * stx + dz_p * ctx
-                        dy_p, dz_p = ny_x, nz_x
-                    rot_c.append((px0 + dx_p, py0 + dy_p, pz0 + dz_p))
-                corners = rot_c
+                corners = [_rot_pt_pivot(vx, vy, vz, tilt_x_deg, tilt_z_deg, pivot) for (vx, vy, vz) in corners]
 
             tc = [_xform_pt(vx, vy, vz) for (vx, vy, vz) in corners]
 
@@ -1751,7 +2090,7 @@ class SkinStageWidget(QWidget):
                 q2 = _project(*p2)
                 q3 = _project(*p3)
                 area = (q1.x() - q0.x()) * (q2.y() - q0.y()) - (q1.y() - q0.y()) * (q2.x() - q0.x())
-                if area <= 0.15:
+                if area <= 1.0:
                     continue
 
                 ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
@@ -1769,7 +2108,126 @@ class SkinStageWidget(QWidget):
                     continue
 
                 avg_z = (p0[2] + p1[2] + p2[2] + p3[2]) * 0.25
-                faces_to_draw.append((avg_z, layer_bias, [q0, q1, q2, q3], crop, shade))
+                faces_to_draw.append((avg_z, layer_bias, [q0, q1, q2, q3], crop, shade, False))
+
+        def _add_tex_cuboid(
+            x0: float,
+            y0: float,
+            z0: float,
+            w: float,
+            h: float,
+            d: float,
+            face_imgs: Dict[str, QImage],
+            layer_bias: int = 2,
+            tilt_x_deg: float = 0.0,
+            tilt_z_deg: float = 0.0,
+            pivot: Optional[Tuple[float, float, float]] = None,
+            yaw_y_deg: float = 0.0,
+            yaw_pivot: Optional[Tuple[float, float, float]] = None,
+        ) -> None:
+            x1, y1, z1 = x0 + w, y0 + h, z0 + d
+            corners = [
+                (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
+                (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+            ]
+            if yaw_pivot is not None and abs(yaw_y_deg) > 0.01:
+                yr = math.radians(yaw_y_deg)
+                cyr, syr = math.cos(yr), math.sin(yr)
+                ypx, ypy, ypz = yaw_pivot
+                corners = [
+                    (
+                        ypx + (vx - ypx) * cyr + (vz - ypz) * syr,
+                        vy,
+                        ypz - (vx - ypx) * syr + (vz - ypz) * cyr,
+                    )
+                    for (vx, vy, vz) in corners
+                ]
+            if pivot is not None and (abs(tilt_x_deg) > 0.01 or abs(tilt_z_deg) > 0.01):
+                corners = [_rot_pt_pivot(vx, vy, vz, tilt_x_deg, tilt_z_deg, pivot) for (vx, vy, vz) in corners]
+            tc = [_xform_pt(vx, vy, vz) for (vx, vy, vz) in corners]
+            face_defs = (
+                ("front", (0, 1, 2, 3)),
+                ("back", (5, 4, 7, 6)),
+                ("right", (4, 0, 3, 7)),
+                ("left", (1, 5, 6, 2)),
+                ("top", (4, 5, 1, 0)),
+                ("bottom", (3, 2, 6, 7)),
+            )
+            for fname, (i0, i1, i2, i3) in face_defs:
+                img = face_imgs.get(fname) or face_imgs.get("all")
+                if img is None or img.isNull():
+                    continue
+                p0, p1, p2, p3 = tc[i0], tc[i1], tc[i2], tc[i3]
+                q0, q1, q2, q3 = _project(*p0), _project(*p1), _project(*p2), _project(*p3)
+                area = (q1.x() - q0.x()) * (q2.y() - q0.y()) - (q1.y() - q0.y()) * (q2.x() - q0.x())
+                if area <= 1.0:
+                    continue
+                ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+                vx, vy, vz = p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]
+                nx = -(uy * vz - uz * vy)
+                ny = -(uz * vx - ux * vz)
+                nz = -(ux * vy - uy * vx)
+                nlen = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+                dot = (nx * lx + ny * ly + nz * lz) / nlen
+                shade = max(0.68, min(1.04, 0.85 + 0.22 * dot))
+                avg_z = (p0[2] + p1[2] + p2[2] + p3[2]) * 0.25
+                faces_to_draw.append((avg_z, layer_bias, [q0, q1, q2, q3], img, shade, False))
+
+        def _add_double_quad(
+            pts3: List[Tuple[float, float, float]],
+            img_front: QImage,
+            img_back: Optional[QImage] = None,
+            layer_bias: int = 2,
+            tilt_x_deg: float = 0.0,
+            tilt_z_deg: float = 0.0,
+            pivot: Optional[Tuple[float, float, float]] = None,
+            is_cutout: bool = True,
+            img_back_mir: Optional[QImage] = None,
+        ) -> None:
+            if pivot is not None and (abs(tilt_x_deg) > 0.01 or abs(tilt_z_deg) > 0.01):
+                pts3 = [_rot_pt_pivot(vx, vy, vz, tilt_x_deg, tilt_z_deg, pivot) for (vx, vy, vz) in pts3]
+            tc = [_xform_pt(vx, vy, vz) for (vx, vy, vz) in pts3]
+            qs = [_project(*pt) for pt in tc]
+            area = (qs[1].x() - qs[0].x()) * (qs[2].y() - qs[0].y()) - (qs[1].y() - qs[0].y()) * (qs[2].x() - qs[0].x())
+            if abs(area) <= 1.2:
+                return
+            avg_z = (tc[0][2] + tc[1][2] + tc[2][2] + tc[3][2]) * 0.25
+            if area > 0:
+                faces_to_draw.append((avg_z, layer_bias, qs, img_front, 1.0, is_cutout))
+            else:
+                rev_img = img_back_mir if img_back_mir is not None else (img_back or img_front)
+                faces_to_draw.append((avg_z, layer_bias, [qs[1], qs[0], qs[3], qs[2]], rev_img, 1.0 if is_cutout else 0.84, is_cutout))
+
+        def _add_beam_3d(
+            a: Tuple[float, float, float],
+            b: Tuple[float, float, float],
+            radius: float,
+            tex: QImage,
+            layer_bias: int = 3,
+        ) -> None:
+            dx_b, dy_b, dz_b = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+            blen = math.sqrt(dx_b * dx_b + dy_b * dy_b + dz_b * dz_b) or 1.0
+            tx, ty, tz = dx_b / blen, dy_b / blen, dz_b / blen
+            up = (0.0, 1.0, 0.0) if abs(ty) < 0.9 else (1.0, 0.0, 0.0)
+            nx = ty * up[2] - tz * up[1]
+            ny = tz * up[0] - tx * up[2]
+            nz = tx * up[1] - ty * up[0]
+            nl = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+            nx, ny, nz = nx / nl, ny / nl, nz / nl
+            bx = ty * nz - tz * ny
+            by = tz * nx - tx * nz
+            bz = tx * ny - ty * nx
+            offsets = (
+                ((nx + bx) * radius, (ny + by) * radius, (nz + bz) * radius),
+                ((-nx + bx) * radius, (-ny + by) * radius, (-nz + bz) * radius),
+                ((-nx - bx) * radius, (-ny - by) * radius, (-nz - bz) * radius),
+                ((nx - bx) * radius, (ny - by) * radius, (nz - bz) * radius),
+            )
+            ring_a = [(a[0] + o[0], a[1] + o[1], a[2] + o[2]) for o in offsets]
+            ring_b = [(b[0] + o[0], b[1] + o[1], b[2] + o[2]) for o in offsets]
+            for idx_s in range(4):
+                nxt = (idx_s + 1) % 4
+                _add_double_quad([ring_a[idx_s], ring_b[idx_s], ring_b[nxt], ring_a[nxt]], tex, tex, layer_bias=layer_bias, is_cutout=False)
 
         # --- Articulated Character Cuboids (Walking / Hero Stride Pose) ---
         head_pivot = (0.0, 8.0, 0.0)
@@ -1807,8 +2265,8 @@ class SkinStageWidget(QWidget):
         if is_modern:
             _add_cuboid(-0.24, 19.76, -2.24, 4.48, 12.48, 4.48, _box_faces_uv(0, 48, 4, 12, 4), skin, scale_uv, 1, tilt_x_deg=leg_swing, pivot=l_leg_piv)
 
-        # --- 3D Dynamic Billowing Cape Behind Shoulders ---
-        if self._cape is not None and not self._cape.isNull():
+        # --- 3D Dynamic Billowing Cape Behind Shoulders (hidden while Elytra Sync preview is active) ---
+        if self._cape is not None and not self._cape.isNull() and not self._pro_elytra_sync:
             cw, ch = self._cape.width(), self._cape.height()
             is_std_cape = cw >= 64 and ch >= 32 and abs((cw / float(ch)) - 2.0) < 0.15
             if is_std_cape:
@@ -1838,12 +2296,178 @@ class SkinStageWidget(QWidget):
                     only_back_and_front=True,
                 )
 
+        # --- PRO 3D Cosmetics (True Depth-Sorted Pixel-Art Textured Geometry) ---
+        cos_kind = self._pro_cosmetic_3d
+        # 1) Elytra Sync: Cape-mapped 3D folded Elytra wings flanking the spine
+        if self._pro_elytra_sync and self._cape is not None and not self._cape.isNull():
+            cw, ch = self._cape.width(), self._cape.height()
+            is_std_c = cw >= 64 and ch >= 32 and abs((cw / float(ch)) - 2.0) < 0.15
+            if is_std_c:
+                cs = max(1, cw // 64)
+                wing_crop_l = self._get_cached_crop(self._cape, 1, 1, 5, 16, cs)
+                wing_crop_r = self._get_cached_crop(self._cape, 6, 1, 5, 16, cs)
+            else:
+                wing_crop_l = self._get_cached_crop(self._cape, 0, 0, max(1, cw // 2), ch, 1)
+                wing_crop_r = self._get_cached_crop(self._cape, max(0, cw // 2), 0, max(1, cw - cw // 2), ch, 1)
+            if wing_crop_l is not None and wing_crop_r is not None:
+                for side in (-1.0, 1.0):
+                    wc = wing_crop_l if side < 0 else wing_crop_r
+                    piv_e = (side * 1.4, 8.8, -2.8)
+                    _add_tex_cuboid(
+                        (side * 1.6) - (0.0 if side > 0 else 4.8),
+                        8.8, -3.65, 4.8, 13.6, 0.75,
+                        {"all": wc},
+                        layer_bias=2,
+                        tilt_x_deg=-10.0,
+                        tilt_z_deg=-side * 12.0,
+                        pivot=piv_e,
+                    )
+
+        # 2) Textured 3D Accessories synced into depth-sorted faces
+        if cos_kind != "None":
+            cos_tex = self._get_cosmetic_textures(self._pro_cosmetic_color)
+
+            if cos_kind == "Royal Crown":
+                c_band = cos_tex["crown_band"]
+                c_spire = cos_tex["crown_spire"]
+                c_velvet = cos_tex["crown_velvet"]
+                _add_tex_cuboid(
+                    -4.62, -1.35, -4.62, 9.24, 1.72, 9.24,
+                    {"front": c_band, "back": c_band, "left": c_band, "right": c_band, "top": c_velvet, "bottom": c_velvet},
+                    layer_bias=3, tilt_x_deg=head_nod, pivot=head_pivot,
+                )
+                spire_coords = [
+                    (-4.65, -4.65, 1.45, True), (3.20, -4.65, 1.45, True),
+                    (-4.65, 3.20, 1.45, True), (3.20, 3.20, 1.45, True),
+                    (-0.78, -4.65, 1.56, False), (-0.78, 3.09, 1.56, False),
+                    (-4.65, -0.78, 1.56, False), (3.09, -0.78, 1.56, False),
+                ]
+                for sx, sz, sw, is_corner in spire_coords:
+                    sh = 2.05 if not is_corner else 1.72
+                    _add_tex_cuboid(
+                        sx, -1.35 - sh, sz, sw, sh, sw,
+                        {"all": c_spire},
+                        layer_bias=4, tilt_x_deg=head_nod, pivot=head_pivot,
+                    )
+
+            elif cos_kind == "Halo":
+                h_seg = cos_tex["halo_seg"]
+                bob_h = math.sin(phase * 1.6) * 0.25
+                spin_h = (phase * 0.35) % math.tau
+                ring_r = 4.65
+                segs = 8
+                for idx_h in range(segs):
+                    ang_m = ((idx_h + 0.5) / segs) * math.tau + spin_h
+                    seg_len = 2.0 * ring_r * math.tan(math.pi / segs) * 0.96
+                    cx_h = math.cos(ang_m) * ring_r
+                    cz_h = math.sin(ang_m) * ring_r
+                    _add_tex_cuboid(
+                        cx_h - seg_len * 0.5, -2.75 + bob_h, cz_h - 0.45,
+                        seg_len, 0.72, 0.90,
+                        {"all": h_seg},
+                        layer_bias=3,
+                        tilt_x_deg=head_nod, pivot=head_pivot,
+                        yaw_y_deg=-math.degrees(ang_m) + 90.0, yaw_pivot=(cx_h, -2.4, cz_h),
+                    )
+                h_spk = cos_tex["halo_spark"]
+                for idx_s in range(4):
+                    ang_s = (idx_s / 4.0) * math.tau - spin_h * 1.4
+                    sx_s = math.cos(ang_s) * 5.7
+                    sz_s = math.sin(ang_s) * 5.7
+                    sy_s = -2.45 + bob_h + math.sin(phase * 2.2 + idx_s) * 0.38
+                    pts_s = [
+                        _rot_pt_pivot(sx_s - 0.7, sy_s - 0.7, sz_s, head_nod, 0.0, head_pivot),
+                        _rot_pt_pivot(sx_s + 0.7, sy_s - 0.7, sz_s, head_nod, 0.0, head_pivot),
+                        _rot_pt_pivot(sx_s + 0.7, sy_s + 0.7, sz_s, head_nod, 0.0, head_pivot),
+                        _rot_pt_pivot(sx_s - 0.7, sy_s + 0.7, sz_s, head_nod, 0.0, head_pivot),
+                    ]
+                    _add_double_quad(pts_s, h_spk, h_spk, layer_bias=4, is_cutout=True)
+
+            elif cos_kind == "Dragon Wings":
+                d_bone = cos_tex["dragon_bone"]
+                d_mem = cos_tex["dragon_mem"]
+                d_mem_b = cos_tex["dragon_mem_back"]
+                d_mem_bm = cos_tex["dragon_mem_back_mir"]
+                flap = math.sin(phase * 1.4) * 1.35
+                for side in (-1.0, 1.0):
+                    sh_pt = (side * 2.1, 9.2, -2.4)
+                    elb = (side * 6.8, 5.4 + flap * 0.45, -5.0)
+                    tip = (side * 15.2, 4.1 + flap, -7.8)
+                    mid_f = (side * 11.4, 15.8 + flap * 0.65, -6.5)
+                    inn_f = (side * 6.8, 17.6 + flap * 0.3, -5.0)
+                    root_l = (side * 2.1, 16.0, -2.4)
+                    _add_beam_3d(sh_pt, elb, 0.56, d_bone, layer_bias=4)
+                    _add_beam_3d(elb, tip, 0.44, d_bone, layer_bias=4)
+                    _add_beam_3d(elb, mid_f, 0.32, d_bone, layer_bias=4)
+                    _add_beam_3d(elb, inn_f, 0.30, d_bone, layer_bias=4)
+                    _add_beam_3d(elb, (side * 7.1, 3.8 + flap * 0.5, -5.3), 0.34, d_bone, layer_bias=4)
+                    _add_double_quad([sh_pt, elb, inn_f, root_l], d_mem, d_mem_b, layer_bias=3, is_cutout=True, img_back_mir=d_mem_bm)
+                    _add_double_quad([elb, tip, mid_f, inn_f], d_mem, d_mem_b, layer_bias=3, is_cutout=True, img_back_mir=d_mem_bm)
+
+            elif cos_kind == "Angel Wings":
+                a_prim = cos_tex["angel_prim"]
+                a_prim_b = cos_tex["angel_prim_back"]
+                a_prim_bm = cos_tex["angel_prim_back_mir"]
+                a_cov = cos_tex["angel_cov"]
+                a_cov_b = cos_tex["angel_cov_back"]
+                a_cov_bm = cos_tex["angel_cov_back_mir"]
+                flap = math.sin(phase * 1.4) * 1.15
+                for side in (-1.0, 1.0):
+                    sh_pt = (side * 2.0, 9.1, -2.45)
+                    up_out = (side * 13.8, 4.0 + flap, -7.2)
+                    lo_out = (side * 12.6, 18.8 + flap * 0.55, -6.6)
+                    lo_in = (side * 2.2, 17.2, -2.8)
+                    _add_double_quad([sh_pt, up_out, lo_out, lo_in], a_prim, a_prim_b, layer_bias=3, is_cutout=True, img_back_mir=a_prim_bm)
+                    c_sh = (side * 2.2, 8.6, -2.75)
+                    c_out = (side * 9.8, 5.2 + flap * 0.65, -6.4)
+                    c_lo = (side * 9.0, 13.2 + flap * 0.4, -5.8)
+                    c_in = (side * 2.3, 12.6, -3.0)
+                    _add_double_quad([c_sh, c_out, c_lo, c_in], a_cov, a_cov_b, layer_bias=4, is_cutout=True, img_back_mir=a_cov_bm)
+
+            elif cos_kind == "Shoulder Companion":
+                bob_c = math.sin(phase * 2.0) * 0.65
+                cy_c = 4.6 + bob_c
+                cx_c = -7.0
+                cz_c = 0.3
+                c_face = cos_tex["comp_face"]
+                c_side = cos_tex["comp_side"]
+                c_body = cos_tex["comp_body"]
+                c_wing = cos_tex["comp_wing"]
+                c_wing_m = cos_tex["comp_wing_mir"]
+                _add_tex_cuboid(
+                    cx_c - 1.8, cy_c - 1.8, cz_c - 1.8, 3.6, 3.6, 3.6,
+                    {"front": c_face, "back": c_side, "left": c_side, "right": c_side, "top": c_side, "bottom": c_side},
+                    layer_bias=3, yaw_y_deg=12.0, yaw_pivot=(cx_c, cy_c, cz_c),
+                )
+                for es in (-1.05, 0.35):
+                    _add_tex_cuboid(
+                        cx_c + es, cy_c - 2.6, cz_c - 0.35, 0.75, 0.9, 0.75,
+                        {"all": c_side}, layer_bias=4, yaw_y_deg=12.0, yaw_pivot=(cx_c, cy_c, cz_c),
+                    )
+                _add_tex_cuboid(
+                    cx_c - 1.15, cy_c + 1.85, cz_c - 0.95, 2.3, 2.6, 1.9,
+                    {"all": c_body}, layer_bias=3, yaw_y_deg=12.0, yaw_pivot=(cx_c, cy_c, cz_c),
+                )
+                w_flap = math.sin(phase * 4.5) * 0.7
+                for ws in (-1.0, 1.0):
+                    p_w = [
+                        (cx_c + ws * 0.5, cy_c + 1.9, cz_c - 1.0),
+                        (cx_c + ws * 3.1, cy_c + 0.6 + w_flap, cz_c - 2.3),
+                        (cx_c + ws * 2.8, cy_c + 3.6 + w_flap * 0.6, cz_c - 2.1),
+                        (cx_c + ws * 0.6, cy_c + 3.8, cz_c - 1.0),
+                    ]
+                    _add_double_quad(p_w, c_wing, c_wing, layer_bias=4, is_cutout=True, img_back_mir=c_wing_m)
+
         # Painter's algorithm: back-to-front by avg_z, then base layer before overlay
         faces_to_draw.sort(key=lambda item: (item[0], item[1]))
 
+        shaded_cache = self._shaded_cache
+        if len(shaded_cache) > 220:
+            shaded_cache.clear()
+
         p.save()
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-        for _az, _lb, pts, crop, shade in faces_to_draw:
+        for _az, _lb, pts, crop, shade, is_cutout in faces_to_draw:
             src_poly = QPolygonF([
                 QPointF(0.0, 0.0),
                 QPointF(float(crop.width()), 0.0),
@@ -1852,99 +2476,27 @@ class SkinStageWidget(QWidget):
             ])
             dst_poly = QPolygonF(pts)
             xform = _quad_to_quad(src_poly, dst_poly)
-            if xform is not None:
-                p.save()
-                p.setTransform(xform, True)
-                p.drawImage(0, 0, crop)
-                if shade < 0.99:
-                    dark_a = int(min(95, (1.0 - shade) * 230))
-                    if dark_a > 2:
-                        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
-                        p.fillRect(0, 0, crop.width(), crop.height(), QColor(0, 0, 0, dark_a))
-                p.restore()
-
-        # --- PRO 3D Cosmetics Overlay Preview (Halo, Royal Crown, Wings, Shoulder Companion, Elytra Sync) ---
-        cos_kind = self._pro_cosmetic_3d
-        if cos_kind != "None" or (self._pro_elytra_sync and self._cape is not None and not self._cape.isNull()):
-            c_argb = self._pro_cosmetic_color
-            c_main = QColor((c_argb >> 16) & 0xFF, (c_argb >> 8) & 0xFF, c_argb & 0xFF, 235)
-            c_fill = QColor(c_main.red(), c_main.green(), c_main.blue(), 110)
-
-            def _head_xform(x: float, y: float, z: float) -> Tuple[float, float, float]:
-                hx, hy, hz = head_pivot
-                dy_h = y - hy
-                dz_h = z - hz
-                nr = math.radians(head_nod)
-                cn, sn = math.cos(nr), math.sin(nr)
-                ry_n = dy_h * cn - dz_h * sn + hy
-                rz_n = dy_h * sn + dz_h * cn + hz
-                return _xform_pt(x, ry_n, rz_n)
-
-            if self._pro_elytra_sync and self._cape is not None and not self._cape.isNull():
-                # Subtle twin elytra wing outlines peeking beside the cape when synced
-                for side in (-1.0, 1.0):
-                    w_pts_3d = [
-                        _xform_pt(side * 1.2, 8.8, -2.5),
-                        _xform_pt(side * 6.8, 11.4, -4.6),
-                        _xform_pt(side * 7.4, 21.8, -6.4),
-                        _xform_pt(side * 1.6, 20.5, -4.1),
-                    ]
-                    if all(pt[2] < 8.0 for pt in w_pts_3d):
-                        p.setPen(QPen(_hex_col(self._accent, 150), 1.4))
-                        p.setBrush(_hex_col(self._accent, 40))
-                        p.drawPolygon(QPolygonF([_project(*pt) for pt in w_pts_3d]))
-
-            if cos_kind == "Halo":
-                ring_pts = []
-                for idx_h in range(18):
-                    ang = (idx_h / 18.0) * math.tau
-                    ring_pts.append(_project(*_head_xform(math.cos(ang) * 4.8, -2.6, math.sin(ang) * 4.8)))
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(QColor(c_main.red(), c_main.green(), c_main.blue(), 85), 5.0))
-                p.drawPolygon(QPolygonF(ring_pts))
-                p.setPen(QPen(c_main, 2.2))
-                p.drawPolygon(QPolygonF(ring_pts))
-            elif cos_kind == "Royal Crown":
-                base_y, tip_y = -0.35, -2.15
-                pts_2d = []
-                for idx_c in range(16):
-                    ang = (idx_c / 16.0) * math.tau
-                    yy = tip_y if (idx_c % 2 == 0) else base_y
-                    pts_2d.append(_project(*_head_xform(math.cos(ang) * 4.45, yy, math.sin(ang) * 4.45)))
-                p.setPen(QPen(c_main, 2.0))
-                p.setBrush(c_fill)
-                p.drawPolygon(QPolygonF(pts_2d))
-            elif cos_kind in ("Dragon Wings", "Angel Wings"):
-                is_angel = (cos_kind == "Angel Wings")
-                w_col = QColor(244, 247, 255, 225) if is_angel else c_main
-                w_fill = QColor(226, 236, 255, 95) if is_angel else c_fill
-                flap = math.sin(phase * 1.4) * 1.4
-                for side in (-1.0, 1.0):
-                    poly3 = [
-                        _xform_pt(side * 2.0, 9.5, -2.6),
-                        _xform_pt(side * 12.8, 4.4 + flap, -6.2),
-                        _xform_pt(side * 15.2, 11.8 + flap * 0.7, -7.8),
-                        _xform_pt(side * 11.4, 19.8, -6.0),
-                        _xform_pt(side * 2.2, 16.2, -2.8),
-                    ]
-                    p.setPen(QPen(w_col, 2.0))
-                    p.setBrush(w_fill)
-                    p.drawPolygon(QPolygonF([_project(*pt) for pt in poly3]))
-                    # Rib struts
-                    root2 = _project(*poly3[0])
-                    p.setPen(QPen(QColor(w_col.red(), w_col.green(), w_col.blue(), 160), 1.3))
-                    p.drawLine(root2, _project(*poly3[2]))
-                    p.drawLine(root2, _project(*poly3[3]))
-            elif cos_kind == "Shoulder Companion":
-                bob_c = math.sin(phase * 2.0) * 0.7
-                comp_c = _project(*_xform_pt(-7.2, 4.8 + bob_c, 0.2))
-                p.setPen(QPen(c_main, 2.0))
-                p.setBrush(c_fill)
-                p.drawRoundedRect(QRectF(comp_c.x() - 9.0, comp_c.y() - 9.0, 18.0, 18.0), 4.0, 4.0)
-                p.setBrush(QColor("#FFFFFF"))
-                p.setPen(Qt.PenStyle.NoPen)
-                p.drawEllipse(QPointF(comp_c.x() - 3.2, comp_c.y() - 1.2), 2.0, 2.0)
-                p.drawEllipse(QPointF(comp_c.x() + 3.2, comp_c.y() - 1.2), 2.0, 2.0)
+            if xform is None:
+                continue
+            tex_draw = crop
+            if not is_cutout and shade < 0.99:
+                dark_a = (int(min(95, (1.0 - shade) * 230)) // 8) * 8
+                if dark_a >= 8:
+                    s_key = (id(crop), dark_a)
+                    cached_s = shaded_cache.get(s_key)
+                    if cached_s is None:
+                        cached_s = crop.copy()
+                        sp = QPainter(cached_s)
+                        sp.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+                        sp.fillRect(0, 0, cached_s.width(), cached_s.height(), QColor(0, 0, 0, dark_a))
+                        sp.end()
+                        shaded_cache[s_key] = cached_s
+                    tex_draw = cached_s
+            p.save()
+            p.setClipRect(dst_poly.boundingRect().adjusted(-1.0, -1.0, 1.0, 1.0), Qt.ClipOperation.IntersectClip)
+            p.setTransform(xform, True)
+            p.drawImage(0, 0, tex_draw)
+            p.restore()
         p.restore()
 
     def paintEvent(self, event) -> None:
@@ -2031,7 +2583,7 @@ class SkinStageWidget(QWidget):
         l_leg_r = QRect(cx - 4 * px, top_y + 20 * px, 4 * px, 12 * px)
         r_leg_r = QRect(cx, top_y + 20 * px, 4 * px, 12 * px)
 
-        if not show_back_now and self._cape is not None:
+        if not show_back_now and self._cape is not None and not self._pro_elytra_sync:
             cape_tex = _extract_cape_rect(self._cape)
             if not cape_tex.isNull():
                 cape_dst = QRect(cx - 5 * px, top_y + 9 * px, 10 * px, 16 * px)
@@ -2079,7 +2631,7 @@ class SkinStageWidget(QWidget):
                 self._draw_part_2d(p, QRect(12, 20, 4, 12), l_leg_r)
                 self._draw_part_2d(p, QRect(12, 20, 4, 12), r_leg_r)
 
-            if self._cape is not None:
+            if self._cape is not None and not self._pro_elytra_sync:
                 cape_tex = _extract_cape_rect(self._cape)
                 if not cape_tex.isNull():
                     cape_dst = QRect(cx - 5 * px, top_y + 8 * px, 10 * px, 16 * px)
@@ -2090,7 +2642,424 @@ class SkinStageWidget(QWidget):
                     p.setPen(QPen(QColor(0, 0, 0, 85), 1.0))
                     p.setBrush(Qt.BrushStyle.NoBrush)
                     p.drawRect(cape_dst)
+        # 2D Cosmetics badge/preview overlay so 2D stage also matches textured accessories
+        cos_kind = self._pro_cosmetic_3d
+        if cos_kind != "None":
+            cos_tex = self._get_cosmetic_textures(self._pro_cosmetic_color)
+            if cos_kind == "Dragon Wings" and (show_back_now or not show_back_now):
+                w_img = cos_tex["dragon_mem"]
+                w_px = int(8.5 * px)
+                w_py = int(11.0 * px)
+                p.drawImage(QRect(cx + 3 * px, top_y + 7 * px, w_px, w_py), w_img)
+                p.drawImage(QRect(cx - 3 * px - w_px, top_y + 7 * px, w_px, w_py), w_img.mirrored(True, False))
+            elif cos_kind == "Angel Wings":
+                w_img = cos_tex["angel_prim"]
+                w_px = int(8.5 * px)
+                w_py = int(11.0 * px)
+                p.drawImage(QRect(cx + 3 * px, top_y + 7 * px, w_px, w_py), w_img)
+                p.drawImage(QRect(cx - 3 * px - w_px, top_y + 7 * px, w_px, w_py), w_img.mirrored(True, False))
+            elif cos_kind == "Royal Crown":
+                p.drawImage(QRect(cx - 4 * px, top_y - int(1.6 * px), 8 * px, int(2.2 * px)), cos_tex["crown_band"])
+                for sx in (-4, -1, 2):
+                    p.drawImage(QRect(cx + sx * px, top_y - int(3.2 * px), int(1.6 * px), int(1.8 * px)), cos_tex["crown_spire"])
+            elif cos_kind == "Halo":
+                p.drawImage(QRect(cx - 4 * px, top_y - int(2.8 * px), 8 * px, int(1.1 * px)), cos_tex["halo_seg"])
+            elif cos_kind == "Shoulder Companion":
+                cw_s = int(3.8 * px)
+                p.drawImage(QRect(cx - (6 + 3) * px, top_y + int(3.6 * px), cw_s, cw_s), cos_tex["comp_face"])
         p.restore()
+
+
+# ---------------------------------------------------------------------------
+# Custom Obsidian Glass Color Picker Dialog (Replaces legacy Windows QColorDialog)
+# ---------------------------------------------------------------------------
+
+class _SVCanvas(QWidget):
+    changed = pyqtSignal(float, float)
+
+    def __init__(self, hue: float = 0.0, sat: float = 1.0, val: float = 1.0, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._hue = hue
+        self._sat = sat
+        self._val = val
+        self.setFixedSize(256, 176)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def set_hsv(self, hue: float, sat: float, val: float) -> None:
+        self._hue = max(0.0, min(1.0, hue))
+        self._sat = max(0.0, min(1.0, sat))
+        self._val = max(0.0, min(1.0, val))
+        self.update()
+
+    def _pick_at(self, pos: QPointF) -> None:
+        w = max(1, self.width() - 1)
+        h = max(1, self.height() - 1)
+        self._sat = max(0.0, min(1.0, pos.x() / w))
+        self._val = max(0.0, min(1.0, 1.0 - (pos.y() / h)))
+        self.update()
+        self.changed.emit(self._sat, self._val)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pick_at(event.position())
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            self._pick_at(event.position())
+            event.accept()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(0.0, 0.0, float(self.width()), float(self.height()))
+        clip = QPainterPath()
+        clip.addRoundedRect(r, 10.0, 10.0)
+        p.setClipPath(clip)
+
+        base_hue = QColor.fromHsvF(self._hue, 1.0, 1.0)
+        h_grad = QLinearGradient(r.topLeft(), r.topRight())
+        h_grad.setColorAt(0.0, QColor(255, 255, 255))
+        h_grad.setColorAt(1.0, base_hue)
+        p.fillRect(r, h_grad)
+
+        v_grad = QLinearGradient(r.topLeft(), r.bottomLeft())
+        v_grad.setColorAt(0.0, QColor(0, 0, 0, 0))
+        v_grad.setColorAt(1.0, QColor(0, 0, 0, 255))
+        p.fillRect(r, v_grad)
+
+        kx = self._sat * r.width()
+        ky = (1.0 - self._val) * r.height()
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(0, 0, 0, 210), 3.0))
+        p.drawEllipse(QPointF(kx, ky), 6.5, 6.5)
+        p.setPen(QPen(QColor(255, 255, 255, 250), 1.8))
+        p.drawEllipse(QPointF(kx, ky), 6.5, 6.5)
+
+        p.setClipping(False)
+        p.setPen(QPen(QColor(255, 255, 255, 38), 1.0))
+        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 10.0, 10.0)
+        p.end()
+
+
+class _SpectrumSlider(QWidget):
+    changed = pyqtSignal(float)
+
+    def __init__(self, mode: str = "hue", value: float = 0.0, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._mode = mode
+        self._value = max(0.0, min(1.0, value))
+        self._tint = QColor("#EF4444")
+        self.setFixedSize(256, 18)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_value(self, val: float) -> None:
+        self._value = max(0.0, min(1.0, val))
+        self.update()
+
+    def set_tint(self, col: QColor) -> None:
+        self._tint = QColor(col.red(), col.green(), col.blue())
+        self.update()
+
+    def _pick_at(self, pos: QPointF) -> None:
+        self._value = max(0.0, min(1.0, pos.x() / max(1, self.width() - 1)))
+        self.update()
+        self.changed.emit(self._value)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pick_at(event.position())
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            self._pick_at(event.position())
+            event.accept()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(0.0, 2.0, float(self.width()), float(self.height() - 4))
+        clip = QPainterPath()
+        clip.addRoundedRect(r, 7.0, 7.0)
+        p.setClipPath(clip)
+
+        if self._mode == "hue":
+            grad = QLinearGradient(r.topLeft(), r.topRight())
+            for i in range(7):
+                grad.setColorAt(i / 6.0, QColor.fromHsvF(min(0.999, i / 6.0), 1.0, 1.0))
+            p.fillRect(r, grad)
+        else:
+            for xx in range(0, self.width(), 6):
+                for yy in range(0, self.height(), 6):
+                    c = QColor("#2A3142") if ((xx // 6 + yy // 6) % 2 == 0) else QColor("#181D28")
+                    p.fillRect(xx, yy, 6, 6, c)
+            grad = QLinearGradient(r.topLeft(), r.topRight())
+            grad.setColorAt(0.0, QColor(self._tint.red(), self._tint.green(), self._tint.blue(), 0))
+            grad.setColorAt(1.0, QColor(self._tint.red(), self._tint.green(), self._tint.blue(), 255))
+            p.fillRect(r, grad)
+
+        p.setClipping(False)
+        p.setPen(QPen(QColor(255, 255, 255, 36), 1.0))
+        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 7.0, 7.0)
+
+        kx = max(6.0, min(float(self.width()) - 6.0, self._value * self.width()))
+        p.setPen(QPen(QColor(0, 0, 0, 210), 1.5))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(QRectF(kx - 4.0, 0.5, 8.0, float(self.height()) - 1.0), 4.0, 4.0)
+        p.end()
+
+
+class LowCoreColorPickerDialog(QDialog):
+    """Sleek LowCore Obsidian Glass color picker replacing legacy OS QColorDialog."""
+
+    SWATCHES = (
+        "#EF4444", "#F59E0B", "#10B981", "#06B6D4",
+        "#3B82F6", "#A855F7", "#EC4899", "#F8FAFC",
+    )
+
+    def __init__(
+        self,
+        initial: QColor,
+        title: str,
+        theme: Dict[str, Any],
+        with_alpha: bool = False,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._with_alpha = bool(with_alpha)
+        self._theme = theme
+        self._drag_pos: Optional[QPoint] = None
+        self._updating_hex = False
+
+        h, s, v, a = initial.getHsvF()
+        self._h = 0.0 if h < 0 else float(h)
+        self._s = float(s)
+        self._v = float(v)
+        self._a = float(a) if self._with_alpha else 1.0
+
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setModal(True)
+
+        bg = str(theme.get("card_bg", "#121721"))
+        bd = str(theme.get("border", "#243044"))
+        txt = str(theme.get("text", "#F8FAFC"))
+        sub = str(theme.get("text_sub", "#94A3B8"))
+        ac = str(theme.get("accent", "#EF4444"))
+        ac_txt = _contrast_ink(ac)
+        inp = str(theme.get("input_bg", "#0B0E14"))
+        pill = str(theme.get("pill_bg", "#161D29"))
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+
+        shell = QFrame()
+        shell.setObjectName("lcColorModal")
+        shell.setStyleSheet(
+            f"QFrame#lcColorModal {{ background: {bg}; border: 1px solid {bd}; border-radius: 16px; }}"
+        )
+        root = QVBoxLayout(shell)
+        root.setContentsMargins(16, 14, 16, 16)
+        root.setSpacing(12)
+
+        # Custom draggable header
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        dot = QLabel("◆")
+        dot.setFont(_wfont(10, 800))
+        dot.setStyleSheet(f"color: {ac}; background: transparent; border: none;")
+        hdr.addWidget(dot)
+
+        title_lbl = QLabel(title or "Choose Color")
+        title_lbl.setFont(_wfont(11, 800))
+        title_lbl.setStyleSheet(f"color: {txt}; background: transparent; border: none;")
+        hdr.addWidget(title_lbl, 1)
+
+        btn_x = QPushButton("✕")
+        btn_x.setFixedSize(26, 26)
+        btn_x.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_x.setStyleSheet(
+            f"QPushButton {{ background: {pill}; color: {sub}; border: 1px solid {bd}; border-radius: 13px; font-weight: 800; }}"
+            f"QPushButton:hover {{ color: {txt}; border-color: {ac}; }}"
+        )
+        btn_x.clicked.connect(self.reject)
+        hdr.addWidget(btn_x)
+        root.addLayout(hdr)
+
+        # SV Square + Hue + optional Alpha
+        self._sv = _SVCanvas(self._h, self._s, self._v)
+        self._sv.changed.connect(self._on_sv_changed)
+        root.addWidget(self._sv)
+
+        self._hue_bar = _SpectrumSlider("hue", self._h)
+        self._hue_bar.changed.connect(self._on_hue_changed)
+        root.addWidget(self._hue_bar)
+
+        self._alpha_bar: Optional[_SpectrumSlider] = None
+        if self._with_alpha:
+            self._alpha_bar = _SpectrumSlider("alpha", self._a)
+            self._alpha_bar.changed.connect(self._on_alpha_changed)
+            root.addWidget(self._alpha_bar)
+
+        # Quick curated presets
+        sw_row = QHBoxLayout()
+        sw_row.setSpacing(6)
+        for sw_hex in self.SWATCHES:
+            sb = QPushButton("")
+            sb.setFixedSize(25, 22)
+            sb.setCursor(Qt.CursorShape.PointingHandCursor)
+            sb.setStyleSheet(
+                f"QPushButton {{ background: {sw_hex}; border: 1px solid rgba(255,255,255,0.22); border-radius: 6px; }}"
+                f"QPushButton:hover {{ border: 2px solid #FFFFFF; }}"
+            )
+            sb.clicked.connect(lambda _c=False, hx=sw_hex: self._apply_hex_str(hx))
+            sw_row.addWidget(sb)
+        sw_row.addStretch(1)
+        root.addLayout(sw_row)
+
+        # Live Swatch + Full-Width Hex Input + RGB Info
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(10)
+
+        self._preview = QFrame()
+        self._preview.setFixedSize(36, 36)
+        meta_row.addWidget(self._preview)
+
+        self._hex_edit = QLineEdit()
+        self._hex_edit.setFixedHeight(36)
+        self._hex_edit.setMinimumWidth(118)
+        self._hex_edit.setFont(_wfont(10, 700))
+        self._hex_edit.setStyleSheet(
+            f"QLineEdit {{ background: {inp}; color: {txt}; border: 1px solid {bd}; "
+            f"border-radius: 9px; padding: 0 10px; font-family: 'Consolas', monospace; }}"
+            f"QLineEdit:focus {{ border-color: {ac}; }}"
+        )
+        self._hex_edit.textEdited.connect(self._on_hex_typed)
+        meta_row.addWidget(self._hex_edit, 1)
+
+        self._rgb_lbl = QLabel("")
+        self._rgb_lbl.setFont(_wfont(8, 700))
+        self._rgb_lbl.setStyleSheet(f"color: {sub}; background: transparent; border: none;")
+        meta_row.addWidget(self._rgb_lbl)
+        root.addLayout(meta_row)
+
+        # Footer Cancel / Apply buttons
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        foot.addStretch(1)
+
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_cancel.setFixedHeight(34)
+        btn_cancel.setStyleSheet(
+            f"QPushButton {{ background: {pill}; color: {txt}; border: 1px solid {bd}; "
+            f"border-radius: 9px; padding: 0 16px; font-weight: 700; }}"
+            f"QPushButton:hover {{ border-color: {ac}; }}"
+        )
+        btn_cancel.clicked.connect(self.reject)
+        foot.addWidget(btn_cancel)
+
+        btn_ok = QPushButton("Apply Color")
+        btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_ok.setFixedHeight(34)
+        btn_ok.setStyleSheet(
+            f"QPushButton {{ background: {ac}; color: {ac_txt}; border: none; "
+            f"border-radius: 9px; padding: 0 18px; font-weight: 800; }}"
+        )
+        btn_ok.clicked.connect(self.accept)
+        foot.addWidget(btn_ok)
+        root.addLayout(foot)
+
+        outer.addWidget(shell)
+        self._sync_displays(update_hex=True)
+
+    def selected_color(self) -> QColor:
+        c = QColor.fromHsvF(max(0.0, min(0.9999, self._h)), self._s, self._v)
+        c.setAlphaF(self._a if self._with_alpha else 1.0)
+        return c
+
+    def _on_sv_changed(self, s: float, v: float) -> None:
+        self._s, self._v = s, v
+        self._sync_displays(update_hex=True)
+
+    def _on_hue_changed(self, h: float) -> None:
+        self._h = min(0.9999, h)
+        self._sv.set_hsv(self._h, self._s, self._v)
+        self._sync_displays(update_hex=True)
+
+    def _on_alpha_changed(self, a: float) -> None:
+        self._a = a
+        self._sync_displays(update_hex=True)
+
+    def _apply_hex_str(self, hx: str) -> None:
+        c = QColor(hx)
+        if not c.isValid():
+            return
+        h, s, v, _ = c.getHsvF()
+        if h >= 0:
+            self._h = float(h)
+        self._s = float(s)
+        self._v = float(v)
+        self._sv.set_hsv(self._h, self._s, self._v)
+        self._hue_bar.set_value(self._h)
+        self._sync_displays(update_hex=True)
+
+    def _on_hex_typed(self, text: str) -> None:
+        raw = text.strip().lstrip("#")
+        if len(raw) not in (6, 8):
+            return
+        try:
+            int(raw, 16)
+        except ValueError:
+            return
+        c = QColor("#" + raw)
+        if not c.isValid():
+            return
+        self._updating_hex = True
+        h, s, v, a = c.getHsvF()
+        if h >= 0:
+            self._h = float(h)
+        self._s = float(s)
+        self._v = float(v)
+        if self._with_alpha and len(raw) == 8:
+            self._a = float(a)
+            if self._alpha_bar is not None:
+                self._alpha_bar.set_value(self._a)
+        self._sv.set_hsv(self._h, self._s, self._v)
+        self._hue_bar.set_value(self._h)
+        self._sync_displays(update_hex=False)
+        self._updating_hex = False
+
+    def _sync_displays(self, update_hex: bool) -> None:
+        col = self.selected_color()
+        bd = str(self._theme.get("border", "#243044"))
+        if self._alpha_bar is not None:
+            self._alpha_bar.set_tint(col)
+        self._preview.setStyleSheet(
+            f"background: rgba({col.red()},{col.green()},{col.blue()},{col.alpha()}); "
+            f"border: 1px solid {bd}; border-radius: 9px;"
+        )
+        self._rgb_lbl.setText(f"{col.red()}, {col.green()}, {col.blue()}")
+        if update_hex and not self._updating_hex:
+            if self._with_alpha:
+                self._hex_edit.setText(f"#{col.alpha():02X}{col.red():02X}{col.green():02X}{col.blue():02X}")
+            else:
+                self._hex_edit.setText(f"#{col.red():02X}{col.green():02X}{col.blue():02X}")
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 48:
+            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_pos is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
+            event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_pos = None
+        super().mouseReleaseEvent(event)
 
 
 # ---------------------------------------------------------------------------
@@ -2101,6 +3070,7 @@ class WardrobeView(QWidget):
     toast_requested = pyqtSignal(str)
     account_refreshed = pyqtSignal(dict)
     character_visual_changed = pyqtSignal(object, object, str)  # (skin_QImage_or_None, cape_QImage_or_None, variant)
+    cosmetics_changed = pyqtSignal(str, int, bool)  # (cosmetic_3d, color_argb, elytra_sync)
     skin_changed = pyqtSignal()
 
     def __init__(
@@ -2370,6 +3340,17 @@ class WardrobeView(QWidget):
                 pass
 
         w.finished.connect(_cleanup)
+
+    def shutdown_workers(self) -> None:
+        for w in list(getattr(self, "_workers", []) or []):
+            try:
+                w.requestInterruption()
+                w.quit()
+                if w.isRunning():
+                    w.wait(500)
+            except RuntimeError:
+                pass
+        self._workers.clear()
 
     @staticmethod
     def _repolish(*widgets: QWidget) -> None:
@@ -2701,6 +3682,7 @@ class WardrobeView(QWidget):
                     "Equip Animated Elytra Sync, 3D Halo / Crown / Wings, Kill & Totem Pop FX, Custom Hit Flash Tint, and Chroma Enchant Glint in-game."
                 )
                 self.stage.set_pro_cosmetics_preview(c3d, c_col, ely)
+                self.cosmetics_changed.emit(c3d, c_col, ely)
             else:
                 self._pro_cos_badge.setText("PRO ONLY")
                 self._pro_cos_badge.setStyleSheet(
@@ -2711,6 +3693,7 @@ class WardrobeView(QWidget):
                     "Requires LowCore PRO to sync in-game. Static capes & the Zero-Lag Replay Vault stay Free for everyone."
                 )
                 self.stage.set_pro_cosmetics_preview("None", c_col, False)
+                self.cosmetics_changed.emit("None", c_col, False)
 
             self._refresh_pro_color_buttons()
         finally:
@@ -2740,8 +3723,10 @@ class WardrobeView(QWidget):
             return
         cur = int(self._cfg.data.get(cfg_key, 0xFFF59E0B)) & 0xFFFFFFFF
         init_c = QColor((cur >> 16) & 0xFF, (cur >> 8) & 0xFF, cur & 0xFF, (cur >> 24) & 0xFF if with_alpha else 255)
-        opts = QColorDialog.ColorDialogOption.ShowAlphaChannel if with_alpha else QColorDialog.ColorDialogOption(0)
-        chosen = QColorDialog.getColor(init_c, self, title, opts)
+        dlg = LowCoreColorPickerDialog(init_c, title, self._theme, with_alpha=with_alpha, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        chosen = dlg.selected_color()
         if not chosen.isValid():
             return
         alpha_val = chosen.alpha() if with_alpha else 255
@@ -2768,6 +3753,11 @@ class WardrobeView(QWidget):
 
         c_col = int(self._cfg.data.get("pro_cosmetic_color", 0xFFF59E0B)) & 0xFFFFFFFF
         self.stage.set_pro_cosmetics_preview(
+            self._cfg.data["pro_cosmetic_3d"],
+            c_col,
+            self._cfg.data["pro_elytra_sync"],
+        )
+        self.cosmetics_changed.emit(
             self._cfg.data["pro_cosmetic_3d"],
             c_col,
             self._cfg.data["pro_elytra_sync"],

@@ -40,6 +40,7 @@ class ConfigManager:
         return {
             "game_dir": os.path.join(user_home, ".lowcoreclient"),
             "allocated_ram_mb": 4096,
+            "custom_jvm_args": "",
             "theme_name": "Dark Mode",
             "on_launch_behavior": "minimize_to_tray",
             "close_button_behavior": "tray",

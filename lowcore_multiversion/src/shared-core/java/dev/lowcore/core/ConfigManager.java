@@ -97,6 +97,7 @@ public final class ConfigManager {
     private static boolean skinElyFallback = false;
     private static String cosmeticsSyncId = "";
     private static boolean launcherCosmeticsSynced = false;
+    private static boolean welcomeHintShown = false;
 
     private static boolean proElytraSync = false;
     private static int proCosmetic3d = 0; // 0=None, 1=Halo, 2=Royal Crown, 3=Dragon Wings, 4=Angel Wings, 5=Shoulder Companion
@@ -117,6 +118,17 @@ public final class ConfigManager {
 
     public static boolean isLoading() {
         return loading;
+    }
+
+    public static boolean hasSeenWelcomeHint() {
+        return welcomeHintShown;
+    }
+
+    public static void markWelcomeHintShown() {
+        if (!welcomeHintShown) {
+            welcomeHintShown = true;
+            save();
+        }
     }
 
     public static String themeId() {
@@ -569,6 +581,9 @@ public final class ConfigManager {
             if (root.has("cosmeticsSyncId") && root.get("cosmeticsSyncId").isJsonPrimitive()) {
                 cosmeticsSyncId = root.get("cosmeticsSyncId").getAsString();
             }
+            if (root.has("welcomeHintShown") && root.get("welcomeHintShown").isJsonPrimitive()) {
+                welcomeHintShown = root.get("welcomeHintShown").getAsBoolean();
+            }
             if (root.has("modules") && root.get("modules").isJsonObject()) {
                 JsonObject mods = root.getAsJsonObject("modules");
                 for (Module m : ModuleManager.modules()) {
@@ -713,6 +728,7 @@ public final class ConfigManager {
             pc.addProperty("glintChroma", LauncherGuard.isPremium() && proGlintChroma);
             root.add("proCosmetics", pc);
             root.addProperty("cosmeticsSyncId", cosmeticsSyncId);
+            root.addProperty("welcomeHintShown", welcomeHintShown);
 
             JsonObject mods = new JsonObject();
             for (Module m : ModuleManager.modules()) {

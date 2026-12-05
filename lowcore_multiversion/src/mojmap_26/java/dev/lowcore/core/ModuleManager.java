@@ -2,6 +2,7 @@ package dev.lowcore.core;
 
 import dev.lowcore.client.VersionScreenBridge;
 import dev.lowcore.gui.GuiUtil;
+import dev.lowcore.gui.ScreenWatermark;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -164,6 +165,7 @@ public final class ModuleManager {
             int ry = m.resolvedY(sh);
             drawHudModule(graphics, m, rx, ry, m.scale, m.hudPanel, false);
         }
+        ScreenWatermark.renderFirstLaunchHint(graphics, sw, sh, true);
     }
 
     public static void drawHudModule(GuiGraphicsExtractor graphics, Module m, int x, int y, float scale, boolean drawPanel, boolean selectedInEditor) {

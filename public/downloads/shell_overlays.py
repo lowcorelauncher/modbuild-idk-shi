@@ -58,7 +58,8 @@ from PyQt6.QtWidgets import (
 @lru_cache(maxsize=64)
 def _sfont(pt: int, wt: int = 500) -> QFont:
     f = QFont()
-    f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Plus Jakarta Sans", "Inter", "Sans Serif"])
+    f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Plus Jakarta Sans", "Inter", "Arial", "Noto Sans"])
+    f.setStyleHint(QFont.StyleHint.SansSerif)
     f.setPointSize(pt)
     f.setWeight(QFont.Weight(wt))
     f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
@@ -1812,6 +1813,19 @@ class InAppModalOverlay(QWidget):
             worker.finished.connect(_cleanup)
         except Exception:
             pass
+
+    def shutdown_workers(self) -> None:
+        for w in list(getattr(self, "_active_workers", []) or []):
+            try:
+                if hasattr(w, "cancel"):
+                    w.cancel()
+                w.requestInterruption()
+                w.quit()
+                if w.isRunning():
+                    w.wait(500)
+            except RuntimeError:
+                pass
+        self._active_workers.clear()
 
 
 # ---------------------------------------------------------------------------

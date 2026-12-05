@@ -8,7 +8,7 @@ Complete feature parity with LowCore Client + modern Obsidian UI:
 - Strictly bounded LeanPixmapCache + OS working-set trim (targets < 60–80 MB idle RAM).
 - Full feature set: Microsoft Device-Code & Offline accounts + live 2D Minecraft skin avatar,
   all Mojang Minecraft versions fetched live, Import Instances (Prism/MultiMC/Modrinth/CurseForge/Lunar/Vanilla),
-  1-Click Full FPS Optimizer with Safe Multiplayer Mode, v1.3.3 Risky Mod Scanner & Cleanup,
+  1-Click Full FPS Optimizer with Safe Multiplayer Mode, v1.3.4 Risky Mod Scanner & Cleanup,
   Mod Hub (Mods / Shaders / Resource Packs) with Ban-Risk Warning, Kill Running Process,
   Multicore/GC/Hardware Auto-Tune, Quick-Play Server + Live Ping, Discord Rich Presence + Privacy,
   Horizon (Rust) bridge, LowCore Pro / Experimental license redemption, Proxy settings, and In-Place Auto-Updater.
@@ -66,6 +66,7 @@ from PyQt6.QtGui import (
     QPixmapCache,
     QPolygonF,
     QRadialGradient,
+    QRegion,
 )
 from PyQt6.QtWidgets import (
     QApplication,
@@ -213,17 +214,19 @@ def _get_spotify_mod() -> Any:
     return _lazy_import("core.spotify_presence")
 
 
-V133_CHANGELOG = (
+_DETACHED_THREADS: List[QThread] = []
+
+V134_CHANGELOG = (
     f"LowCore Client v{APP_VERSION} — Full Changelog\n"
+    "• Zero-Lag Replay Mod (Free) & PRO In-Game Cosmetics Studio: Lock-free binary .lcr replay capture + launcher Replay Vault is free for everyone, plus PRO Animated Elytra Cape Sync, 3D Halo/Crown/Wings/Shoulder Pet, Kill & Totem Pop FX, Hit Tint & Chroma Glint.\n"
+    "• Windows Startup & Shutdown Stability: Fixed 'QThread: Destroyed while thread is still running' crashes when closing the launcher during background tasks or active sessions, and resolved Windows DirectWrite legacy .FON font warnings.\n"
     "• Ultra-Low RAM & Lag-Free Engine: Reduced idle memory under ~40 MB, lazy-mounted secondary tabs, eliminated 1-minute lag spikes, and sped up boot time.\n"
     "• Smooth Resizing & Wardrobe: Throttled window resize and Wardrobe repaints so dragging or resizing the client stays buttery smooth.\n"
-    "• Old PC & Linux Compatibility: Built Linux on Ubuntu 22.04 (GLIBC 2.35) with strict x86-64-v1 baseline + PyQt6 6.7.1 (runs on Intel Pentium B950, Core 2 Duo & older CPUs), Intel HD 2000 Qt GUI safeguards, and full Qt6 XCB installer + crash dialog.\n"
+    "• Old PC & Linux Compatibility: Built Linux on Ubuntu 22.04 (GLIBC 2.35) with strict x86-64-v1 baseline + PyQt6 6.7.1, Intel HD 2000 Qt GUI safeguards, and full Qt6 XCB installer + crash dialog.\n"
     "• Reliable Auto-Updater: Always checks for updates on launch & in the background, always prompts when a newer release is available, and automatically applies Windows/Linux updates with clean relaunch.\n"
-    "• Cracked Accounts: Offline profiles are now clearly labeled as Cracked accounts across onboarding, account switcher, and settings.\n"
-    "• Mod Hub Upgrades: Added Read More project details with real icons & crisp globe link button, Installed-mod detection badges, and a Mod Hub instance selector dropdown.\n"
-    "• Home Scene & Premium Features: Added 1.21-style 3D Plains Village (Premium) & clean Instance Cover Art (Free), mouse-tracking idle Minecraft character pose, free Discord Rich Presence, Premium Custom Discord Status & Spotify RPC with vinyl bar, full-surface RGB themes, and fixed Mojang cape preservation.\n"
-    "• Instances & Launcher Polish: Added 1-click custom instance images right in the Instances menu & editor, saved active instance selection across restarts, Settings Language selector, pre-launch idle confirmation + auto-Console redirect toggle, working X-button minimize-to-tray background mode, Safe Multiplayer Mode, and 1-Click Risky Mod Scanner."
+    "• Mod Hub, Home Scene & Launcher Polish: Added Read More project details, Installed badges, 3D Villages + Instance Cover Art, Free Discord RPC & PRO Spotify vinyl bar, custom instance images, Language selector, Safe Multiplayer Mode, and 1-Click Risky Mod Scanner."
 )
+V133_CHANGELOG = V134_CHANGELOG
 
 
 # ---------------------------------------------------------------------------
@@ -456,7 +459,8 @@ def _contrast_ink(hex_str: str) -> str:
 @lru_cache(maxsize=64)
 def _make_font(size_pt: int, weight: int = 500, letter_spacing: float = 0.0) -> QFont:
     f = QFont()
-    f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Plus Jakarta Sans", "Inter", "Sans Serif"])
+    f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Plus Jakarta Sans", "Inter", "Arial", "Noto Sans"])
+    f.setStyleHint(QFont.StyleHint.SansSerif)
     f.setPointSize(size_pt)
     f.setWeight(QFont.Weight(weight))
     f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
@@ -1150,9 +1154,13 @@ class MojangVersionArtWorker(QThread):
             return
         hdrs = {"User-Agent": f"LowCoreLauncher/{APP_VERSION} (Minecraft Key Art Cache)"}
         for k in keys_needed:
+            if self.isInterruptionRequested():
+                return
             url = OFFICIAL_KEY_ART_URLS.get(k) or OFFICIAL_KEY_ART_URLS["classic_overworld"]
             try:
                 ir = req.get(url, headers=hdrs, timeout=14)
+                if self.isInterruptionRequested():
+                    return
                 if ir.status_code == 200 and len(ir.content) > 8192:
                     ext = ".png" if ir.content.startswith(b"\x89PNG") else ".jpg"
                     dst = os.path.join(cache_dir, f"{k}{ext}")
@@ -1160,7 +1168,8 @@ class MojangVersionArtWorker(QThread):
                     with open(tmp, "wb") as f:
                         f.write(ir.content)
                     os.replace(tmp, dst)
-                    self.art_updated.emit(k)
+                    if not self.isInterruptionRequested():
+                        self.art_updated.emit(k)
             except Exception:
                 continue
 
@@ -1337,9 +1346,12 @@ class LaunchWorker(QThread):
                 self._proc = proc
                 self.progress.emit("Running Horizon", 100)
                 self.launched.emit(proc, t0)
-                if proc is not None and hasattr(proc, "wait"):
-                    proc.wait()
-                self.finished_session.emit(inst_name, max(1, int(time.time() - t0)))
+                while proc is not None and hasattr(proc, "poll") and proc.poll() is None:
+                    if self.isInterruptionRequested():
+                        return
+                    self.msleep(200)
+                if not self.isInterruptionRequested():
+                    self.finished_session.emit(inst_name, max(1, int(time.time() - t0)))
                 return
 
             # 2. Refresh Microsoft token if needed
@@ -1403,6 +1415,11 @@ class LaunchWorker(QThread):
             cpu_threads = int(self.config.get("cpu_threads", 0) or 0)
             cpu_cores = int(self.config.get("cpu_cores", 0) or 0)
             gc_mode = str(self.config.get("gc_mode", "auto") or "auto")
+            custom_jvm_args = str(
+                self.instance.get("custom_jvm_args")
+                or self.config.get("custom_jvm_args")
+                or ""
+            ).strip()
             jvm_args = OptimizationEngine.build_high_tier_jvm_args(
                 ram_mb=ram_mb,
                 multicore_enabled=multicore,
@@ -1410,7 +1427,12 @@ class LaunchWorker(QThread):
                 cpu_cores=cpu_cores,
                 gc_mode=gc_mode,
                 java_bin=java_bin,
+                custom_args=custom_jvm_args,
             )
+            if custom_jvm_args:
+                parsed_cnt = len(OptimizationEngine.parse_custom_jvm_args(custom_jvm_args))
+                if parsed_cnt:
+                    self.log_line.emit(f"[OPT] Applied {parsed_cnt} custom Java (JVM) argument(s)")
 
             # Custom resolution & Quick-Play server
             custom_res = None
@@ -1444,11 +1466,15 @@ class LaunchWorker(QThread):
             self._proc = proc
             self.progress.emit("Game Running", 100)
             self.launched.emit(proc, t0)
-            if proc is not None:
-                proc.wait()
-            self.finished_session.emit(inst_name, max(1, int(time.time() - t0)))
+            while proc is not None and hasattr(proc, "poll") and proc.poll() is None:
+                if self.isInterruptionRequested():
+                    return
+                self.msleep(200)
+            if not self.isInterruptionRequested():
+                self.finished_session.emit(inst_name, max(1, int(time.time() - t0)))
         except Exception as exc:
-            self.error.emit(str(exc))
+            if not self.isInterruptionRequested():
+                self.error.emit(str(exc))
 
 
 class VersionsFetchWorker(QThread):
@@ -1720,7 +1746,8 @@ class ModIconBatchWorker(QThread):
         try:
             with ThreadPoolExecutor(max_workers=4) as pool:
                 for res in pool.map(_fetch_one, self._items):
-                    if self._cancel.is_set():
+                    if self._cancel.is_set() or self.isInterruptionRequested():
+                        self._cancel.set()
                         break
                     if res is not None:
                         pid, scaled, blurred = res
@@ -2509,6 +2536,8 @@ class SpotifyPollWorker(QThread):
     detected = pyqtSignal(object)
 
     def run(self) -> None:
+        if self.isInterruptionRequested():
+            return
         track = None
         sp = _get_spotify_mod()
         fn = getattr(sp, "get_spotify_now_playing", None) if sp is not None else None
@@ -2517,7 +2546,8 @@ class SpotifyPollWorker(QThread):
                 track = fn()
             except Exception:
                 track = None
-        self.detected.emit(track)
+        if not self.isInterruptionRequested():
+            self.detected.emit(track)
 
 
 class _SpotifyBadgeWidget(QWidget):
@@ -2897,6 +2927,7 @@ class SpotifyNowPlayingBar(QFrame):
         self._ready_hint = "Play a song on Spotify"
         self._poll_worker: Optional[SpotifyPollWorker] = None
         self._art_worker: Optional[SpotifyArtWorker] = None
+        self._art_workers: List[QThread] = []
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 10, 14, 10)
@@ -3038,6 +3069,7 @@ class SpotifyNowPlayingBar(QFrame):
                 pass
         w = SpotifyArtWorker(track_key, artist, title, art_url, self)
         self._art_worker = w
+        self._art_workers.append(w)
 
         def _on_art(key: str, img: QImage, tint: str) -> None:
             if key != self._track_key:
@@ -3050,6 +3082,11 @@ class SpotifyNowPlayingBar(QFrame):
         def _on_fin() -> None:
             if self._art_worker is w:
                 self._art_worker = None
+            try:
+                if w in self._art_workers:
+                    self._art_workers.remove(w)
+            except Exception:
+                pass
             w.deleteLater()
 
         w.ready.connect(_on_art)
@@ -3232,6 +3269,25 @@ class SpotifyNowPlayingBar(QFrame):
     def shutdown(self) -> None:
         self._poll_timer.stop()
         self._spin_timer.stop()
+        workers: List[QThread] = []
+        if self._poll_worker is not None:
+            workers.append(self._poll_worker)
+        if self._art_worker is not None and self._art_worker not in workers:
+            workers.append(self._art_worker)
+        for aw in list(self._art_workers):
+            if aw is not None and aw not in workers:
+                workers.append(aw)
+        for w in workers:
+            try:
+                w.requestInterruption()
+                w.quit()
+                if w.isRunning():
+                    w.wait(450)
+            except RuntimeError:
+                pass
+        self._poll_worker = None
+        self._art_worker = None
+        self._art_workers.clear()
 
 
 class _VillageBakeWorker(QThread):
@@ -3263,11 +3319,14 @@ class _VillageBakeWorker(QThread):
 
     def run(self) -> None:
         try:
+            if self.isInterruptionRequested():
+                return
             vmod = _get_village_mod()
-            if vmod is None:
+            if vmod is None or self.isInterruptionRequested():
                 return
             img = vmod.bake_village_image(self._biome, self._w, self._h, self._bg_hex, dpr=self._dpr)
-            self.ready.emit(self._seq, self._ckey, img, self._animate)
+            if not self.isInterruptionRequested():
+                self.ready.emit(self._seq, self._ckey, img, self._animate)
         except Exception:
             pass
 
@@ -3301,6 +3360,14 @@ class HeroBackdropCanvas(QWidget):
         self._pending_skin: Optional[QImage] = None
         self._pending_cape: Optional[QImage] = None
         self._pending_skin_variant: str = "classic"
+        self._pending_cosmetic_3d: str = "None"
+        self._pending_cosmetic_color: int = 0xFFF59E0B
+        self._pending_elytra_sync: bool = False
+        self._entrance_walk_done: bool = False
+        self._pending_entrance_walk: bool = False
+        self._prev_char_dirty: QRect = QRect()
+        self._idle_tick_n: int = 0
+        self._overlay_widgets: List[Tuple[QWidget, int]] = []
         self._dragging_char = False
         self._last_drag_x = 0.0
         self._village_cache: OrderedDict[Tuple[str, int, int, str], QPixmap] = OrderedDict()
@@ -3337,19 +3404,32 @@ class HeroBackdropCanvas(QWidget):
                 cr.set_skin(self._pending_skin, variant=self._pending_skin_variant)
             if self._pending_cape is not None and not self._pending_cape.isNull():
                 cr.set_cape(self._pending_cape)
+            if hasattr(cr, "set_pro_cosmetics"):
+                cr.set_pro_cosmetics(
+                    self._pending_cosmetic_3d,
+                    self._pending_cosmetic_color,
+                    self._pending_elytra_sync,
+                )
             self._char_renderer = cr
         return self._char_renderer
 
     def _char_rect(self) -> QRectF:
         w = float(self.width() or 1260)
         h = float(self.height() or 704)
+        if self._char_renderer is not None and hasattr(self._char_renderer, "get_dynamic_stage_rect"):
+            return self._char_renderer.get_dynamic_stage_rect(w, h)
         vmod = _get_village_mod()
         if vmod is not None:
             return vmod.get_player_stage_rect(w, h)
         return QRectF(w * 0.35, h * 0.55, 160.0, 200.0)
 
     def _char_dirty_rect(self) -> QRect:
-        return self._char_rect().toAlignedRect().adjusted(-78, -48, 120, 44)
+        return self._char_rect().toAlignedRect().adjusted(-125, -70, 125, 56).intersected(self.rect())
+
+    def set_overlay_widgets(self, *widgets_with_inset: Tuple[QWidget, int]) -> None:
+        self._overlay_widgets = [
+            (w, max(0, int(ins))) for (w, ins) in widgets_with_inset if w is not None
+        ]
 
     def release_buffers(self) -> None:
         """Frees cached village/hero pixmaps while hidden in background tray to minimize idle RAM."""
@@ -3388,15 +3468,17 @@ class HeroBackdropCanvas(QWidget):
         if self._is_resizing or not self._ambient_active or not self.isVisible() or self._biome_mode == "instance_art":
             self._idle_timer.stop()
             return
+        if self._curr_pm is None or self._pending_entrance_walk:
+            return
         cr = self._ensure_char_renderer()
         if cr is None:
             self._idle_timer.stop()
             return
-        # Track cursor smoothly across the entire launcher window (works even over Launch button & docks!)
+        # Track cursor smoothly across the launcher window for natural head follow
         w = float(self.width() or 1260)
         h = float(self.height() or 704)
         win = self.window()
-        if not self._dragging_char and win is not None and win.isActiveWindow():
+        if win is not None and win.isActiveWindow():
             local_pt = self.mapFromGlobal(QCursor.pos())
             if -60 <= local_pt.x() <= w + 60 and -80 <= local_pt.y() <= h + 60:
                 head_pt = cr.get_head_screen_pos(w, h)
@@ -3407,12 +3489,42 @@ class HeroBackdropCanvas(QWidget):
                 cr.set_look_target(None, None)
         else:
             cr.set_look_target(None, None)
-        cr.step_idle(0.045)
-        self.update(self._char_dirty_rect())
+
+        self._idle_tick_n += 1
+        active_anim = cr.is_actively_animating() if hasattr(cr, "is_actively_animating") else True
+        # Throttle gentle settled breathing to ~6 FPS (near 0% CPU!) while keeping walk-in, wave & mouse-look at ~18 FPS
+        if not active_anim and (self._idle_tick_n % 3 != 0):
+            return
+
+        prev_r = self._prev_char_dirty
+        cr.step_idle(0.045 if active_anim else 0.135)
+        cur_r = self._char_dirty_rect()
+        self._prev_char_dirty = cur_r
+
+        char_u = prev_r.united(cur_r) if not prev_r.isEmpty() else cur_r
+        if not char_u.isEmpty():
+            reg = QRegion(char_u)
+            for ov, inset in self._overlay_widgets:
+                if ov is not None and ov.isVisible() and ov.width() > inset * 2 + 8 and ov.height() > inset * 2 + 8:
+                    tl = ov.mapTo(self, QPoint(0, 0))
+                    ov_r = QRect(tl.x() + inset, tl.y() + inset, ov.width() - inset * 2, ov.height() - inset * 2)
+                    if ov_r.isValid() and ov_r.intersects(char_u):
+                        reg = reg.subtracted(QRegion(ov_r))
+            if not reg.isEmpty():
+                self.update(reg)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._sync_idle_timer()
+        if self._biome_mode != "instance_art" and not self._entrance_walk_done:
+            if self._curr_pm is not None:
+                self._entrance_walk_done = True
+                self._pending_entrance_walk = False
+                cr = self._ensure_char_renderer()
+                if cr is not None and hasattr(cr, "start_entrance_walk"):
+                    cr.start_entrance_walk()
+            else:
+                self._pending_entrance_walk = True
         if self._curr_pm is None:
             QTimer.singleShot(15, lambda: self._reload_pixmap(animate=True))
 
@@ -3431,22 +3543,33 @@ class HeroBackdropCanvas(QWidget):
                 w.ready.disconnect()
             except Exception:
                 pass
-            if w.isRunning():
-                w.wait(600)
+            try:
+                w.requestInterruption()
+                w.quit()
+                if w.isRunning():
+                    w.wait(600)
+            except RuntimeError:
+                pass
         self._bake_workers.clear()
 
     def set_biome(self, biome: str, animate: bool = True) -> None:
         b = str(biome or "instance_art").strip().lower()
+        was_different = (b != self._biome_mode)
+        if b == self._biome_mode and self._curr_pm is not None:
+            return
+        self._biome_mode = b
         if b != "instance_art":
             cr = self._ensure_char_renderer()
             if cr is not None:
                 cr.set_biome(b)
+                if animate or was_different or not self._entrance_walk_done:
+                    self._entrance_walk_done = False
+                    self._pending_entrance_walk = True
         else:
             # Free any cached 3D village pixmap when switching to lightweight Instance Cover Art
             self._village_cache.clear()
-        if b == self._biome_mode and self._curr_pm is not None:
-            return
-        self._biome_mode = b
+            self._entrance_walk_done = False
+            self._pending_entrance_walk = False
         self._sync_idle_timer()
         if not self.isVisible():
             # Defer baking until the window is actually shown -> instant startup!
@@ -3459,7 +3582,7 @@ class HeroBackdropCanvas(QWidget):
         if self._char_renderer is not None:
             self._char_renderer.set_player_identity(self._player_name, self._accent)
         if self.isVisible() and self._biome_mode != "instance_art":
-            self.update(self._char_dirty_rect())
+            self.update()
 
     def set_character_visuals(self, skin: Optional[QImage], cape: Optional[QImage], variant: str = "classic") -> None:
         if skin is not None and not skin.isNull():
@@ -3471,7 +3594,20 @@ class HeroBackdropCanvas(QWidget):
                 self._char_renderer.set_skin(skin, variant=variant)
             self._char_renderer.set_cape(self._pending_cape)
         if self.isVisible() and self._biome_mode != "instance_art":
-            self.update(self._char_dirty_rect())
+            self.update()
+
+    def set_pro_cosmetics(self, cosmetic_3d: str, color_argb: int = 0xFFF59E0B, elytra_sync: bool = False) -> None:
+        self._pending_cosmetic_3d = str(cosmetic_3d or "None")
+        self._pending_cosmetic_color = int(color_argb or 0xFFF59E0B) & 0xFFFFFFFF
+        self._pending_elytra_sync = bool(elytra_sync)
+        if self._char_renderer is not None and hasattr(self._char_renderer, "set_pro_cosmetics"):
+            self._char_renderer.set_pro_cosmetics(
+                self._pending_cosmetic_3d,
+                self._pending_cosmetic_color,
+                self._pending_elytra_sync,
+            )
+        if self.isVisible() and self._biome_mode != "instance_art":
+            self.update()
 
     def set_ambient_colors(self, accent: str, companion: str, bg_hex: str = "#121316") -> None:
         bg_changed = bg_hex != self._bg_hex
@@ -3619,6 +3755,12 @@ class HeroBackdropCanvas(QWidget):
         if animate and self._curr_pm is not None:
             self._prev_pm = self._curr_pm
             self._curr_pm = pm
+            if self._pending_entrance_walk and self._biome_mode != "instance_art":
+                self._pending_entrance_walk = False
+                self._entrance_walk_done = True
+                cr = self._ensure_char_renderer()
+                if cr is not None and hasattr(cr, "start_entrance_walk"):
+                    cr.start_entrance_walk()
             self._anim.stop()
             self._fade = 0.0
             self._anim.setStartValue(0.0)
@@ -3628,6 +3770,12 @@ class HeroBackdropCanvas(QWidget):
             self._prev_pm = None
             self._curr_pm = pm
             self._fade = 1.0
+            if self._pending_entrance_walk and self._biome_mode != "instance_art":
+                self._pending_entrance_walk = False
+                self._entrance_walk_done = True
+                cr = self._ensure_char_renderer()
+                if cr is not None and hasattr(cr, "start_entrance_walk"):
+                    cr.start_entrance_walk()
             self.update()
 
     def _bake_hero_pixmap(self, base_pm: QPixmap, w: int, h: int, dpr: float = 1.5) -> QPixmap:
@@ -3755,46 +3903,23 @@ class HeroBackdropCanvas(QWidget):
             self._resize_timer.start()
 
     def mousePressEvent(self, event) -> None:
-        if (
-            self._biome_mode != "instance_art"
-            and event.button() == Qt.MouseButton.LeftButton
-            and self._char_rect().contains(event.position())
-        ):
-            self._dragging_char = True
-            self._last_drag_x = event.position().x()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            event.accept()
-            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
-        if self._dragging_char and self._biome_mode != "instance_art":
-            cr = self._ensure_char_renderer()
-            if cr is not None:
-                dx = event.position().x() - self._last_drag_x
-                self._last_drag_x = event.position().x()
-                cr.add_yaw(dx * 0.9)
-                self.update(self._char_dirty_rect())
-                event.accept()
-                return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        if self._dragging_char:
-            self._dragging_char = False
-            self.unsetCursor()
-            event.accept()
-            return
         super().mouseReleaseEvent(event)
 
     def paintEvent(self, event) -> None:
-        p = QPainter(self)
-        if not self._is_resizing:
-            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         r = self.rect()
+        ev_r = event.rect().intersected(r)
+        if ev_r.isEmpty():
+            return
+        p = QPainter(self)
 
         if self._corner_radius > 0.5:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             rad = self._corner_radius
             clip = QPainterPath()
             clip.moveTo(0, 0)
@@ -3805,6 +3930,8 @@ class HeroBackdropCanvas(QWidget):
             clip.quadTo(0, r.height(), 0, r.height() - rad)
             clip.closeSubpath()
             p.setClipPath(clip)
+        elif ev_r != r:
+            p.setClipRect(ev_r)
 
         if self._curr_pm is None:
             # Ultra-fast sky gradient placeholder while async QThread finishes (~100ms) -> zero startup freeze!
@@ -3812,26 +3939,45 @@ class HeroBackdropCanvas(QWidget):
             ph_sky.setColorAt(0.0, QColor("#283E5E"))
             ph_sky.setColorAt(0.55, QColor("#1D2E42"))
             ph_sky.setColorAt(1.0, _hex_to_qcolor(self._bg_hex))
-            p.fillRect(r, ph_sky)
+            p.fillRect(ev_r, ph_sky)
         else:
-            p.fillRect(r, _hex_to_qcolor(self._bg_hex))
-            if self._prev_pm is not None and self._fade < 0.99 and not self._is_resizing:
-                p.drawPixmap(r, self._prev_pm, self._prev_pm.rect())
-                p.setOpacity(self._fade)
-            p.drawPixmap(r, self._curr_pm, self._curr_pm.rect())
-            p.setOpacity(1.0)
+            same_size = (self._curr_pm.size() == r.size())
+            crossfading = (self._prev_pm is not None and self._fade < 0.99 and not self._is_resizing)
+            if not self._is_resizing and (not same_size or crossfading):
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            else:
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+
+            if same_size and not crossfading:
+                p.drawPixmap(ev_r, self._curr_pm, ev_r)
+            else:
+                p.fillRect(ev_r, _hex_to_qcolor(self._bg_hex))
+                if crossfading:
+                    p.drawPixmap(r, self._prev_pm, self._prev_pm.rect())
+                    p.setOpacity(self._fade)
+                p.drawPixmap(r, self._curr_pm, self._curr_pm.rect())
+                p.setOpacity(1.0)
 
         # Flowing pre-baked RGB aurora wash over Home backdrop when an RGB theme is active (zero lag!)
         if self._rgb_overlay_frames and not self._is_resizing:
             rgb_pm = self._rgb_overlay_frames[self._rgb_frame_idx % len(self._rgb_overlay_frames)]
             p.save()
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
             p.drawPixmap(r, rgb_pm, rgb_pm.rect())
             p.restore()
 
-        # Draw standing 3D player character BUILT DIRECTLY IN THE 3D VILLAGE WORLD (Premium only; paused while resizing!)
-        if self._biome_mode != "instance_art" and not self._is_resizing:
-            if event.rect().intersects(self._char_dirty_rect()):
+        # Draw standing 3D player character BUILT DIRECTLY IN THE 3D VILLAGE WORLD (Premium only)
+        if (
+            self._biome_mode != "instance_art"
+            and not self._is_resizing
+            and self._curr_pm is not None
+            and not self._pending_entrance_walk
+        ):
+            dirty_char = self._char_dirty_rect()
+            if dirty_char.isEmpty() or ev_r.intersects(dirty_char):
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
                 cr = self._ensure_char_renderer()
                 if cr is not None:
                     cr.paint_in_world(p, float(r.width()), float(r.height()), self._biome_mode)
@@ -4554,6 +4700,7 @@ class LowCoreShellWindow(QMainWindow):
         self._mod_loaded_once: bool = False
         self._art_worker: Optional[MojangVersionArtWorker] = None
         self._wardrobe_prewarm: Any = None
+        self._threads_shut_down: bool = False
         self._pending_update_info: Optional[dict] = None
         self._update_check_worker: Optional[UpdateCheckWorker] = None
         self._update_apply_worker: Optional[UpdateApplyWorker] = None
@@ -4778,6 +4925,7 @@ class LowCoreShellWindow(QMainWindow):
             except Exception:
                 pass
         self.close()
+        self._shutdown_all_threads()
         app = QApplication.instance()
         if app is not None:
             app.quit()
@@ -4963,21 +5111,36 @@ class LowCoreShellWindow(QMainWindow):
                 img = QImage(skin_fp)
                 if not img.isNull():
                     skin_img = img
+            if isinstance(getattr(self.cfg, "data", None), dict) and self.cfg.data.get("custom_cape_enabled", False):
+                cp = str(self.cfg.data.get("custom_cape_path") or "").strip()
+                if not cp or not os.path.isfile(cp):
+                    wdir = os.path.join(os.path.expanduser("~"), ".lowcorelauncher", "wardrobe")
+                    for cand_name in ("custom_cape.png", "custom_cape.gif"):
+                        cand_fp = os.path.join(wdir, cand_name)
+                        if os.path.isfile(cand_fp):
+                            cp = cand_fp
+                            break
+                if cp and os.path.isfile(cp):
+                    if not (cp.lower().endswith(".gif") and not self._is_premium_user()):
+                        cimg = QImage(cp)
+                        if not cimg.isNull():
+                            cape_img = cimg
             meta_fp = os.path.join(cdir, "meta.json")
             if os.path.isfile(meta_fp):
                 with open(meta_fp, "r", encoding="utf-8") as f:
                     meta = json.load(f)
                 variant = str(meta.get("variant") or "classic").lower()
-                for cape in (meta.get("capes") or []):
-                    if cape.get("state") == "ACTIVE":
-                        cid = str(cape.get("id") or "")
-                        if cid:
-                            cfp = os.path.join(cdir, f"cape_{re.sub(r'[^A-Za-z0-9_-]', '_', cid)}.png")
-                            if os.path.isfile(cfp):
-                                cimg = QImage(cfp)
-                                if not cimg.isNull():
-                                    cape_img = cimg
-                                    break
+                if cape_img is None:
+                    for cape in (meta.get("capes") or []):
+                        if cape.get("state") == "ACTIVE":
+                            cid = str(cape.get("id") or "")
+                            if cid:
+                                cfp = os.path.join(cdir, f"cape_{re.sub(r'[^A-Za-z0-9_-]', '_', cid)}.png")
+                                if os.path.isfile(cfp):
+                                    cimg = QImage(cfp)
+                                    if not cimg.isNull():
+                                        cape_img = cimg
+                                        break
         except Exception:
             pass
         return (skin_img, cape_img, variant)
@@ -4990,9 +5153,16 @@ class LowCoreShellWindow(QMainWindow):
             sk_img, cp_img, sk_var = self._load_cached_home_skin(acc)
         self.hero_canvas.set_character_visuals(sk_img, cp_img, sk_var)
         self.hero_canvas.set_player_identity(acc.get("name", "Player"))
+        if self._is_premium_user() and isinstance(getattr(self.cfg, "data", None), dict):
+            cos_3d = str(self.cfg.data.get("pro_cosmetic_3d") or "None")
+            cos_col = int(self.cfg.data.get("pro_cosmetic_color", 0xFFF59E0B)) & 0xFFFFFFFF
+            ely_sync = bool(self.cfg.data.get("pro_elytra_sync", True))
+            self.hero_canvas.set_pro_cosmetics(cos_3d, cos_col, ely_sync)
+        else:
+            self.hero_canvas.set_pro_cosmetics("None", 0xFFF59E0B, False)
 
     def _post_startup_checks(self) -> None:
-        # 1. One-time v1.3.3 risky-mod migration prompt if user hasn't dismissed it yet (after ToS & onboarding)
+        # 1. One-time v1.3.4 risky-mod migration prompt if user hasn't dismissed it yet (after ToS & onboarding)
         if self._is_tos_accepted() and not (self.onboarding is not None and self.onboarding.isVisible()):
             self._maybe_run_risky_mod_startup_check()
 
@@ -5454,12 +5624,16 @@ class LowCoreShellWindow(QMainWindow):
             page.toast_requested.connect(self._show_toast)
             page.account_refreshed.connect(lambda acc: _cfg_put_account(self.cfg, acc, set_active=True))
             page.character_visual_changed.connect(self._on_character_visual_changed)
+            if hasattr(page, "cosmetics_changed"):
+                page.cosmetics_changed.connect(self._on_cosmetics_changed)
             if hasattr(page, "skin_changed"):
                 page.skin_changed.connect(self._on_wardrobe_skin_changed)
             page.set_theme(self._theme)
             self._wardrobe_slot.layout().addWidget(page)
             self.wardrobe_page = page
             page.apply_language()
+            if self._is_premium_user() and self.hero_canvas._biome_mode != "instance_art":
+                self._hydrate_home_character_from_cache()
         return self.wardrobe_page
 
     def _ensure_replay_page(self) -> Any:
@@ -5501,7 +5675,7 @@ class LowCoreShellWindow(QMainWindow):
                 cfg_mgr=self.cfg,
                 base_dir=self.base_dir,
                 theme=self._theme,
-                changelog_text=V133_CHANGELOG,
+                changelog_text=V134_CHANGELOG,
                 icon_fn=make_vector_pixmap,
                 helpers={
                     "get_accounts": _cfg_get_accounts_dict,
@@ -5889,6 +6063,11 @@ class LowCoreShellWindow(QMainWindow):
         dock_outer.addWidget(dock_scroll, 1)
 
         split.addWidget(self.home_inst_dock)
+        self.hero_canvas.set_overlay_widgets(
+            (self.home_inst_dock, 6),
+            (self.spotify_bar, 4),
+            (self.biome_pill_frame, 4),
+        )
 
         return self.hero_canvas
 
@@ -5988,6 +6167,16 @@ class LowCoreShellWindow(QMainWindow):
             cape if isinstance(cape, QImage) else None,
             variant or "classic",
         )
+
+    def _on_cosmetics_changed(self, cosmetic_3d: Any, color_argb: Any, elytra_sync: Any) -> None:
+        if self._is_premium_user():
+            self.hero_canvas.set_pro_cosmetics(
+                str(cosmetic_3d or "None"),
+                int(color_argb or 0xFFF59E0B) & 0xFFFFFFFF,
+                bool(elytra_sync),
+            )
+        else:
+            self.hero_canvas.set_pro_cosmetics("None", 0xFFF59E0B, False)
 
     def _on_wardrobe_skin_changed(self) -> None:
         self._refresh_profile_chip()
@@ -6715,6 +6904,40 @@ class LowCoreShellWindow(QMainWindow):
         ram_row.addWidget(btn_save_ram)
         cl.addLayout(ram_row)
 
+        jvm_hdr = QHBoxLayout()
+        jvm_hdr.setSpacing(8)
+        self.inst_jvm_lbl = QLabel("Java (JVM) Arguments Override")
+        self.inst_jvm_lbl.setFont(_make_font(10, 700))
+        jvm_hdr.addWidget(self.inst_jvm_lbl)
+        jvm_hdr.addStretch(1)
+        btn_clear_inst_jvm = QPushButton("Clear")
+        btn_clear_inst_jvm.setObjectName("ghostBtn")
+        btn_clear_inst_jvm.setFixedHeight(26)
+        btn_clear_inst_jvm.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_clear_inst_jvm.clicked.connect(lambda: self.inst_jvm_in.clear())
+        self.det_btn_clear_jvm = btn_clear_inst_jvm
+        jvm_hdr.addWidget(btn_clear_inst_jvm)
+        btn_save_jvm = QPushButton("Save Java Args")
+        btn_save_jvm.setObjectName("accentBtn")
+        btn_save_jvm.setFixedHeight(28)
+        btn_save_jvm.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_save_jvm.clicked.connect(self._save_instance_jvm_args)
+        self.det_btn_save_jvm = btn_save_jvm
+        jvm_hdr.addWidget(btn_save_jvm)
+        cl.addLayout(jvm_hdr)
+
+        self.inst_jvm_in = QPlainTextEdit()
+        self.inst_jvm_in.setPlaceholderText(
+            "Optional per-instance Java flags (e.g. -Xms512M -Xmx2G -XX:+UseG1GC ...) — leave blank to use Global Settings"
+        )
+        _inst_jvm_font = QFont()
+        _inst_jvm_font.setFamilies(["Cascadia Mono", "Consolas", "JetBrains Mono", "DejaVu Sans Mono", "Segoe UI"])
+        _inst_jvm_font.setPointSize(9)
+        self.inst_jvm_in.setFont(_inst_jvm_font)
+        self.inst_jvm_in.setTabChangesFocus(True)
+        self.inst_jvm_in.setFixedHeight(72)
+        cl.addWidget(self.inst_jvm_in)
+
         row = QHBoxLayout()
         row.setSpacing(10)
         btn_edit = QPushButton("Rename / Change Version")
@@ -7127,6 +7350,14 @@ class LowCoreShellWindow(QMainWindow):
             _repolish(self.det_btn_browse)
         if hasattr(self, "det_btn_save_ram"):
             _repolish(self.det_btn_save_ram)
+        if hasattr(self, "det_btn_save_jvm"):
+            _repolish(self.det_btn_save_jvm)
+        if hasattr(self, "inst_jvm_in"):
+            self.inst_jvm_in.setStyleSheet(
+                f"QPlainTextEdit {{ background: {input_bg}; border: 1px solid {border}; border-radius: 10px; "
+                f"color: {text}; font-family: 'Cascadia Mono', 'Consolas', monospace; font-size: 11px; padding: 8px 10px; }}"
+                f"QPlainTextEdit:focus {{ border-color: {self._accent}; }}"
+            )
         self.det_title.setStyleSheet(f"color: {text}; background: transparent;")
         self.det_sub.setStyleSheet(f"color: {text_sub}; background: transparent;")
         self.logs_view.setStyleSheet(
@@ -7215,6 +7446,8 @@ class LowCoreShellWindow(QMainWindow):
         if index == 0:
             if self._home_dirty:
                 self._refresh_home(animate_hero=False)
+            if self._is_premium_user() and self.hero_canvas._biome_mode != "instance_art":
+                self._hydrate_home_character_from_cache()
         elif index == 1:
             self._refresh_instances_view()
         elif index == 2:
@@ -7648,6 +7881,8 @@ class LowCoreShellWindow(QMainWindow):
                     best_i = i
             matched_idx = best_i
         self.inst_ram_cb.setCurrentIndex(max(0, matched_idx))
+        if hasattr(self, "inst_jvm_in"):
+            self.inst_jvm_in.setPlainText(str(inst.get("custom_jvm_args") or ""))
 
         self.det_cover_preview.set_instance(self._detail_inst_idx, custom_image=custom_img, mc_version=ver)
         if custom_img and os.path.isfile(custom_img):
@@ -8689,7 +8924,7 @@ class LowCoreShellWindow(QMainWindow):
             self._show_toast(f"Safely removed {removed} risky mod file(s)!")
 
         self.modal.show_message(
-            title="Multiplayer Ban-Risk Mod Cleanup (v1.3.3)",
+            title="Multiplayer Ban-Risk Mod Cleanup (v1.3.4)",
             body=(
                 "Some older LowCore updates installed optimization mods that may trigger "
                 "anticheats on certain multiplayer servers:\n\n"
@@ -9067,6 +9302,24 @@ class LowCoreShellWindow(QMainWindow):
         except Exception as exc:
             self.modal.show_message("Save Failed", str(exc), icon_kind="shield", tone="danger")
 
+    def _save_instance_jvm_args(self) -> None:
+        inst = self._instances[max(0, min(self._detail_inst_idx, len(self._instances) - 1))]
+        raw = self.inst_jvm_in.toPlainText().strip() if hasattr(self, "inst_jvm_in") else ""
+        if not raw:
+            inst.pop("custom_jvm_args", None)
+            toast_msg = "Instance Java arguments reset to Global Launcher Default"
+        else:
+            inst["custom_jvm_args"] = raw
+            toast_msg = "Saved custom Java arguments for this instance"
+        cfg_file = os.path.join(inst.get("path", ""), "instance.json")
+        try:
+            with open(cfg_file, "w", encoding="utf-8") as f:
+                json.dump(inst, f, indent=4)
+            self._show_toast(toast_msg)
+            self._refresh_all_views(animate_hero=False)
+        except Exception as exc:
+            self.modal.show_message("Save Failed", str(exc), icon_kind="shield", tone="danger")
+
     def _pick_instance_cover_image(self, idx: Optional[int] = None) -> None:
         if not self._instances:
             return
@@ -9321,6 +9574,19 @@ class LowCoreShellWindow(QMainWindow):
             self.inst_ram_lbl.setText(self._tr("ui_inst_ram_title", "Instance Memory Allocation (RAM Override)"))
         if hasattr(self, "det_btn_save_ram"):
             self.det_btn_save_ram.setText(self._tr("ui_save_inst_ram", "Save Instance RAM"))
+        if hasattr(self, "inst_jvm_lbl"):
+            self.inst_jvm_lbl.setText(self._tr("ui_inst_jvm_title", "Java (JVM) Arguments Override"))
+        if hasattr(self, "det_btn_clear_jvm"):
+            self.det_btn_clear_jvm.setText(self._tr("ui_clear", "Clear"))
+        if hasattr(self, "det_btn_save_jvm"):
+            self.det_btn_save_jvm.setText(self._tr("ui_save_inst_jvm", "Save Java Args"))
+        if hasattr(self, "inst_jvm_in"):
+            self.inst_jvm_in.setPlaceholderText(
+                self._tr(
+                    "ui_inst_jvm_ph",
+                    "Optional per-instance Java flags (e.g. -Xms512M -Xmx2G -XX:+UseG1GC ...) — leave blank to use Global Settings",
+                )
+            )
         if hasattr(self, "det_btn_rename"):
             self.det_btn_rename.setText(self._tr("ui_rename_ver", "Rename / Change Version"))
         if hasattr(self, "det_btn_delete"):
@@ -9451,7 +9717,7 @@ class LowCoreShellWindow(QMainWindow):
     def _show_notifications(self) -> None:
         self.btn_alerts.set_dot(False)
         anchor_x = self.btn_alerts.mapTo(self.shell_frame, QPoint(self.btn_alerts.width(), 0)).x()
-        self.notif_drawer.toggle(self._notifications, V133_CHANGELOG, anchor_x)
+        self.notif_drawer.toggle(self._notifications, V134_CHANGELOG, anchor_x)
 
     # ------------------------------------------------------------------ Frameless Rounded Resizable Window & Lifecycle
 
@@ -9819,6 +10085,104 @@ class LowCoreShellWindow(QMainWindow):
             self._toggle_maximize()
         super().mouseDoubleClickEvent(event)
 
+    def _shutdown_all_threads(self) -> None:
+        """Stop timers and gracefully cancel/wait on every QThread so Qt never aborts on exit."""
+        if getattr(self, "_threads_shut_down", False):
+            return
+        self._threads_shut_down = True
+
+        self._cancel_icon_batch_worker()
+        for tmr_name in ("_idle_trim_timer", "_periodic_update_timer", "_rgb_timer"):
+            tmr = getattr(self, tmr_name, None)
+            if tmr is not None:
+                try:
+                    if tmr.isActive():
+                        tmr.stop()
+                except Exception:
+                    pass
+
+        for widget, method in (
+            (getattr(self, "hero_canvas", None), "set_ambient_active"),
+            (getattr(self, "hero_canvas", None), "shutdown"),
+            (getattr(self, "spotify_bar", None), "shutdown"),
+            (getattr(self, "wardrobe_page", None), "shutdown_workers"),
+            (getattr(self, "settings_page", None), "shutdown_workers"),
+            (getattr(self, "onboarding", None), "shutdown_workers"),
+            (getattr(self, "modal", None), "shutdown_workers"),
+        ):
+            if widget is not None and hasattr(widget, method):
+                try:
+                    if method == "set_ambient_active":
+                        getattr(widget, method)(False)
+                    else:
+                        getattr(widget, method)()
+                except Exception:
+                    pass
+
+        seen: set[int] = set()
+        threads: List[QThread] = []
+
+        def _add_thread(obj: Any) -> None:
+            if isinstance(obj, QThread) and id(obj) not in seen:
+                seen.add(id(obj))
+                threads.append(obj)
+
+        for attr in (
+            "_launch_worker",
+            "_opt_worker",
+            "_mod_worker",
+            "_icon_batch_worker",
+            "_art_worker",
+            "_wardrobe_prewarm",
+            "_update_check_worker",
+            "_update_apply_worker",
+        ):
+            _add_thread(getattr(self, attr, None))
+
+        for lst_attr in ("_mod_install_workers", "_icon_workers"):
+            for item in list(getattr(self, lst_attr, []) or []):
+                _add_thread(item)
+
+        try:
+            for child_t in self.findChildren(QThread):
+                _add_thread(child_t)
+        except Exception:
+            pass
+
+        for t in threads:
+            try:
+                if hasattr(t, "cancel"):
+                    t.cancel()
+            except Exception:
+                pass
+            try:
+                t.requestInterruption()
+                t.quit()
+            except RuntimeError:
+                pass
+
+        for t in threads:
+            try:
+                if not t.isRunning():
+                    continue
+                if t.wait(650):
+                    continue
+                # If a network socket call in a worker is still blocked past shutdown timeout,
+                # detach it from the QWidget tree so ~QObject never destroys a running QThread.
+                try:
+                    t.terminate()
+                    t.wait(200)
+                except Exception:
+                    pass
+                if t.isRunning():
+                    try:
+                        t.setParent(None)
+                        _DETACHED_THREADS.append(t)
+                    except Exception:
+                        pass
+            except RuntimeError:
+                pass
+
     def closeEvent(self, event) -> None:
         # Clicking ( X ) hides LowCore into ultra-low-RAM background idle tray mode by default
         close_mode = str(self.cfg.data.get("close_button_behavior") or "tray").lower()
@@ -9832,17 +10196,8 @@ class LowCoreShellWindow(QMainWindow):
             self._enter_background_idle_tray()
             return
 
-        self._cancel_icon_batch_worker()
-        if hasattr(self, "_idle_trim_timer") and self._idle_trim_timer.isActive():
-            self._idle_trim_timer.stop()
-        if hasattr(self, "_periodic_update_timer") and self._periodic_update_timer.isActive():
-            self._periodic_update_timer.stop()
-        if self._rgb_timer.isActive():
-            self._rgb_timer.stop()
-        self.hero_canvas.set_ambient_active(False)
-        self.hero_canvas.shutdown()
-        if hasattr(self, "spotify_bar"):
-            self.spotify_bar.shutdown()
+        self._shutdown_all_threads()
+        self._release_single_instance_socket()
         if self.tray is not None:
             try:
                 self.tray.hide()

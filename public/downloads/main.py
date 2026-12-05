@@ -257,6 +257,14 @@ def _configure_windows_qt_bootstrap() -> None:
     os.environ.setdefault("QT_QUICK_BACKEND", "software")
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
+    # Prevent DirectWrite warnings from Windows legacy raster .FON fonts (e.g. 8514oem / Fixedsys)
+    _existing_rules = str(os.environ.get("QT_LOGGING_RULES") or "").strip()
+    _font_rules = "qt.qpa.fonts=false;qt.qpa.fonts.warning=false"
+    if _existing_rules:
+        if "qt.qpa.fonts" not in _existing_rules:
+            os.environ["QT_LOGGING_RULES"] = f"{_existing_rules};{_font_rules}"
+    else:
+        os.environ["QT_LOGGING_RULES"] = _font_rules
 
 
 _ensure_std_streams()
@@ -277,7 +285,7 @@ import gc
 try:
     from PyQt6.QtCore import Qt, QTimer
     from PyQt6.QtWidgets import QApplication
-    from PyQt6.QtGui import QIcon, QPixmapCache
+    from PyQt6.QtGui import QFont, QIcon, QPixmapCache
     from PyQt6.QtNetwork import QLocalServer, QLocalSocket
     from core.config import ConfigManager
 except Exception as _boot_exc:
@@ -422,6 +430,11 @@ def main():
     try:
         app = QApplication(sys.argv)
         app.setStyle("Fusion")
+        if platform.system() == "Windows":
+            _default_font = QFont("Segoe UI", 9)
+            _default_font.setStyleHint(QFont.StyleHint.SansSerif)
+            _default_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+            app.setFont(_default_font)
         app.setQuitOnLastWindowClosed(False)
         QPixmapCache.setCacheLimit(32)  # Keep Qt internal pixmap cache ultra-lean!
     except Exception as exc:
@@ -479,7 +492,16 @@ def main():
         except Exception:
             pass
 
-    app.aboutToQuit.connect(_release_instance_server)
+    def _on_about_to_quit():
+        win = state.get("window")
+        if win is not None and hasattr(win, "_shutdown_all_threads"):
+            try:
+                win._shutdown_all_threads()
+            except Exception:
+                pass
+        _release_instance_server()
+
+    app.aboutToQuit.connect(_on_about_to_quit)
 
     candidate_roots = [
         getattr(sys, "_MEIPASS", None),
@@ -525,7 +547,13 @@ def main():
 
     # Single clean post-boot working-set trim once initial frame & imports settle (zero repeated foreground thrashing)
     QTimer.singleShot(2600, lambda: _trim_ram_windows(empty_working_set=True))
-    sys.exit(app.exec())
+    exit_code = app.exec()
+    if state.get("window") is not None and hasattr(state["window"], "_shutdown_all_threads"):
+        try:
+            state["window"]._shutdown_all_threads()
+        except Exception:
+            pass
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

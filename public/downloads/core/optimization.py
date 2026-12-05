@@ -551,6 +551,179 @@ class OptimizationEngine:
         return ""
 
     @staticmethod
+    def parse_custom_jvm_args(raw: str) -> List[str]:
+        """Split a user-entered JVM argument string into clean tokens while preserving quotes & Windows paths."""
+        text = str(raw or "").replace("\r", " ").replace("\n", " ").replace("\t", " ").strip()
+        if not text:
+            return []
+        tokens: List[str] = []
+        buf: List[str] = []
+        quote_char: Optional[str] = None
+        in_token = False
+        for ch in text:
+            if quote_char is not None:
+                if ch == quote_char:
+                    quote_char = None
+                else:
+                    buf.append(ch)
+                in_token = True
+            elif ch in ('"', "'"):
+                quote_char = ch
+                in_token = True
+            elif ch.isspace():
+                if in_token:
+                    tok = "".join(buf).strip()
+                    if tok:
+                        tokens.append(tok)
+                    buf.clear()
+                    in_token = False
+            else:
+                buf.append(ch)
+                in_token = True
+        if in_token:
+            tok = "".join(buf).strip()
+            if tok:
+                tokens.append(tok)
+        return tokens
+
+    @staticmethod
+    def _jvm_arg_key(flag: str) -> str:
+        s = str(flag or "").strip()
+        if not s:
+            return ""
+        if s.startswith("-Xms"):
+            return "Xms"
+        if s.startswith("-Xmx"):
+            return "Xmx"
+        if s.startswith("-Xss"):
+            return "Xss"
+        if s.startswith("-Xmn"):
+            return "Xmn"
+        if s.startswith("-XX:"):
+            body = s[4:]
+            if body.startswith("+") or body.startswith("-"):
+                return f"XX:{body[1:].split('=', 1)[0]}"
+            if "=" in body:
+                return f"XX:{body.split('=', 1)[0]}"
+            return f"XX:{body}"
+        if s.startswith("-D"):
+            prop = s[2:].split("=", 1)[0]
+            if prop:
+                return f"D:{prop}"
+        return ""
+
+    @staticmethod
+    def _parse_jvm_mem_mb(flag: str, prefix: str) -> Optional[int]:
+        s = str(flag or "").strip()
+        if not s.startswith(prefix):
+            return None
+        val = s[len(prefix):].strip()
+        m = re.fullmatch(r"(\d+)\s*([kKmMgG]?)", val)
+        if not m:
+            return None
+        num = int(m.group(1))
+        unit = m.group(2).lower()
+        if unit == "g":
+            return num * 1024
+        if unit == "k":
+            return max(1, num // 1024)
+        if unit == "":
+            return max(1, num // (1024 * 1024))
+        return num
+
+    @staticmethod
+    def merge_custom_jvm_args(base_args: List[str], custom_args: str) -> List[str]:
+        """Merge user custom JVM arguments cleanly on top of auto-tuned flags without GC or heap conflicts."""
+        user_tokens = OptimizationEngine.parse_custom_jvm_args(custom_args)
+        if not user_tokens:
+            return list(base_args)
+
+        gc_selector_flags = {
+            "-XX:+UseG1GC",
+            "-XX:+UseZGC",
+            "-XX:+UseShenandoahGC",
+            "-XX:+UseParallelGC",
+            "-XX:+UseParallelOldGC",
+            "-XX:+UseSerialGC",
+            "-XX:+UseConcMarkSweepGC",
+            "-XX:+UseEpsilonGC",
+        }
+        gc_specific_prefixes = (
+            "-XX:G1",
+            "-XX:MaxGCPauseMillis=",
+            "-XX:InitiatingHeapOccupancyPercent=",
+            "-XX:MaxTenuringThreshold=",
+            "-XX:SurvivorRatio=",
+            "-XX:ConcGCThreads=",
+            "-XX:ParallelGCThreads=",
+            "-Dlowcore.gc=",
+        )
+        gc_specific_keys = {
+            "XX:UseG1GC",
+            "XX:UseZGC",
+            "XX:ZGenerational",
+            "XX:UseShenandoahGC",
+            "XX:UseParallelGC",
+            "XX:UseParallelOldGC",
+            "XX:UseSerialGC",
+            "XX:UseConcMarkSweepGC",
+            "XX:UseEpsilonGC",
+            "XX:UseStringDeduplication",
+            "XX:AlwaysPreTouch",
+        }
+
+        # Deduplicate user tokens by key keeping last occurrence while preserving order
+        last_idx_for_key: Dict[str, int] = {}
+        for idx, tok in enumerate(user_tokens):
+            k = OptimizationEngine._jvm_arg_key(tok)
+            if k:
+                last_idx_for_key[k] = idx
+
+        clean_user_tokens: List[str] = []
+        for idx, tok in enumerate(user_tokens):
+            k = OptimizationEngine._jvm_arg_key(tok)
+            if not k or last_idx_for_key.get(k) == idx:
+                clean_user_tokens.append(tok)
+
+        user_keys = {OptimizationEngine._jvm_arg_key(tok) for tok in clean_user_tokens}
+        user_keys.discard("")
+
+        user_chose_gc = any(tok in gc_selector_flags for tok in clean_user_tokens)
+        user_xmx_mb: Optional[int] = None
+        for tok in clean_user_tokens:
+            parsed_xmx = OptimizationEngine._parse_jvm_mem_mb(tok, "-Xmx")
+            if parsed_xmx is not None:
+                user_xmx_mb = parsed_xmx
+
+        filtered_base: List[str] = []
+        for arg in base_args:
+            s = str(arg).strip()
+            k = OptimizationEngine._jvm_arg_key(s)
+            if k and k in user_keys:
+                continue
+            if user_chose_gc and (
+                k in gc_specific_keys or any(s.startswith(pfx) for pfx in gc_specific_prefixes)
+            ):
+                continue
+            # Prevent JVM startup failure if user lowered -Xmx below LowCore's auto -Xms
+            if user_xmx_mb is not None and k == "Xms":
+                auto_xms_mb = OptimizationEngine._parse_jvm_mem_mb(s, "-Xms")
+                if auto_xms_mb is not None and auto_xms_mb > user_xmx_mb:
+                    filtered_base.append(f"-Xms{max(128, user_xmx_mb)}M")
+                    continue
+            filtered_base.append(arg)
+
+        if user_chose_gc and "D:lowcore.gc" not in user_keys:
+            if "-XX:+UseG1GC" in clean_user_tokens:
+                filtered_base.append("-Dlowcore.gc=g1gc")
+            elif "-XX:+UseZGC" in clean_user_tokens:
+                filtered_base.append("-Dlowcore.gc=zgc")
+            else:
+                filtered_base.append("-Dlowcore.gc=custom")
+
+        return filtered_base + clean_user_tokens
+
+    @staticmethod
     def build_high_tier_jvm_args(
         ram_mb: int,
         multicore_enabled: bool = True,
@@ -558,6 +731,7 @@ class OptimizationEngine:
         cpu_cores: int = 0,
         gc_mode: str = "auto",
         java_bin: str = "",
+        custom_args: str = "",
     ) -> List[str]:
         total_cores = OptimizationEngine.detect_cpu_count()
         active_cores = OptimizationEngine.resolve_core_count(multicore_enabled, cpu_cores)
@@ -661,6 +835,8 @@ class OptimizationEngine:
             "-Djdk.tls.client.protocols=TLSv1.2,TLSv1.3",
             "-Dlog4j2.formatMsgNoLookups=true",
         ]
+        if custom_args and str(custom_args).strip():
+            return OptimizationEngine.merge_custom_jvm_args(args, str(custom_args))
         return args
 
     @staticmethod

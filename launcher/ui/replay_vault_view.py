@@ -67,7 +67,8 @@ EV_COLORS = {
 @lru_cache(maxsize=48)
 def _rfont(pt: int, wt: int = 500) -> QFont:
     f = QFont()
-    f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Plus Jakarta Sans", "Inter", "Sans Serif"])
+    f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Plus Jakarta Sans", "Inter", "Arial", "Noto Sans"])
+    f.setStyleHint(QFont.StyleHint.SansSerif)
     f.setPointSize(pt)
     f.setWeight(QFont.Weight(wt))
     f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
@@ -607,6 +608,7 @@ class ReplayVaultView(QWidget):
         self._sub_lbl = QLabel(
             "Lock-free binary .lcr captures with zero frame drops — inspect paths, PvP hits, totem pops & bookmarks."
         )
+        self._sub_lbl.setWordWrap(True)
         self._sub_lbl.setFont(_rfont(9, 500))
         t_col.addWidget(self._sub_lbl)
         hdr.addLayout(t_col, 1)
@@ -657,9 +659,8 @@ class ReplayVaultView(QWidget):
         self._clips_host = QWidget()
         self._clips_host.setStyleSheet("background: transparent;")
         self._clips_box = QVBoxLayout(self._clips_host)
-        self._clips_box.setContentsMargins(0, 0, 4, 0)
+        self._clips_box.setContentsMargins(2, 4, 6, 4)
         self._clips_box.setSpacing(8)
-        self._clips_box.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._clips_scroll.setWidget(self._clips_host)
         ll.addWidget(self._clips_scroll, 1)
         body.addWidget(left_card)
@@ -899,15 +900,37 @@ class ReplayVaultView(QWidget):
                 it.widget().deleteLater()
 
         if not self._clips:
-            empty = QLabel(
-                "No replays saved in this instance yet.\n\n"
+            bd = str(t.get("border", "#243044"))
+            empty_card = QFrame()
+            empty_card.setStyleSheet(
+                f"QFrame {{ background: rgba(255,255,255,0.025); border: 1px dashed {bd}; border-radius: 10px; }}"
+            )
+            empty_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            el = QVBoxLayout(empty_card)
+            el.setContentsMargins(14, 14, 14, 16)
+            el.setSpacing(8)
+
+            e_title = QLabel("No replays saved in this instance yet.")
+            e_title.setWordWrap(True)
+            e_title.setFont(_rfont(9, 700))
+            e_title.setStyleSheet(f"color: {txt}; background: transparent; border: none;")
+            e_title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            e_title.setMinimumHeight(max(20, e_title.heightForWidth(228) + 4))
+            el.addWidget(e_title)
+
+            e_body = QLabel(
                 "Open LowCore in-game (Right Shift) -> Replays -> Start REC, "
                 "or enable Zero-Lag Replay in Utility."
             )
-            empty.setWordWrap(True)
-            empty.setFont(_rfont(9, 500))
-            empty.setStyleSheet(f"color: {sub}; padding: 14px; background: transparent;")
-            self._clips_box.addWidget(empty)
+            e_body.setWordWrap(True)
+            e_body.setFont(_rfont(9, 500))
+            e_body.setStyleSheet(f"color: {sub}; background: transparent; border: none;")
+            e_body.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            e_body.setMinimumHeight(max(44, e_body.heightForWidth(228) + 8))
+            el.addWidget(e_body)
+
+            self._clips_box.addWidget(empty_card)
+            self._clips_box.addStretch(1)
             return
 
         sel_path = self._selected_clip["path"] if self._selected_clip else ""
@@ -947,6 +970,7 @@ class ReplayVaultView(QWidget):
 
             card.mousePressEvent = lambda _e, c=clip: self._select_clip(c)
             self._clips_box.addWidget(card)
+        self._clips_box.addStretch(1)
 
     def _select_clip(self, clip: Dict[str, Any]) -> None:
         self._selected_clip = clip

@@ -44,17 +44,17 @@ from core.i18n import I18n, LANGUAGE_META
 
 
 TOS_VERSION = "1.2"
-WHATS_NEW_KEY = "update_changelog_shown_v1_3_3"
-RISKY_MOD_CLEANUP_KEY = "risky_mod_cleanup_shown_v1_3_3"
+WHATS_NEW_KEY = "update_changelog_shown_v1_3_4"
+RISKY_MOD_CLEANUP_KEY = "risky_mod_cleanup_shown_v1_3_4"
 SUPPORTED_MC_VERSIONS = ("1.21.1", "1.21.4", "1.21.5", "1.21.8", "1.21.11", "26.1.2", "26.2", "26.3")
 
 IN_APP_CHANGELOG_SECTIONS = (
     (
-        "NEW IN v1.3.3",
+        "NEW IN v1.3.4",
         (
-            "Server Ban Risk Warnings & Safe Multiplayer Mode: Added clear warning confirmations before installing anticheat/server-sensitive optimization mods (Debugify, BadOptimizations, Krypton, ModernFix, Lithium/Radium, Remove Reloading Screen, Fastload) or restricted Modrinth mods. First-launch auto-optimization and Pro Kits now default to Safe Multiplayer Mode.",
-            "Existing-Instance Risky Mod Cleanup: Right after closing this v1.3.3 changelog, LowCore scans all of your existing instances for previously auto-installed server-sensitive mods and lets you remove them in one click so you stay safe on multiplayer servers.",
-            "LowCore Android v1.3.3 Updates: Native Android APK now ships with the official LowCore app icon, full Mojang Minecraft version selector, true background downloads with live notification progress, account-gated Play, collapsible instance mod lists, and the same server-risk warnings & 1-click cleanup tool.",
+            "Zero-Lag Replay Mod (Free) & PRO In-Game Cosmetics Studio: Added lock-free binary .lcr replay capture + launcher Replay Vault free for everyone, plus PRO Animated Elytra Cape Sync, 3D Halo/Crown/Wings/Shoulder Pet, Kill & Totem Pop FX, Hit Tint & Chroma Glint.",
+            "Windows Stability & Risky Mod Cleanup: Fixed 'QThread: Destroyed while thread is still running' shutdown crashes and DirectWrite legacy font warnings, and automatically scans instances for server-sensitive mods.",
+            "LowCore Android v1.3.4 Updates: Native Android APK now ships with the official LowCore app icon, full Mojang Minecraft version selector, true background downloads with live notification progress, account-gated Play, collapsible instance mod lists, and the same server-risk warnings & 1-click cleanup tool.",
         ),
     ),
 )
@@ -3444,6 +3444,7 @@ class LaunchWorker(QRunnable):
             except (TypeError, ValueError):
                 multicore_cores = 0
 
+            custom_jvm_args = str(cfg.get("custom_jvm_args", "") or "") if cfg else ""
             try:
                 jvm_flags = OptimizationEngine.build_high_tier_jvm_args(
                     self.ram_mb,
@@ -3451,6 +3452,7 @@ class LaunchWorker(QRunnable):
                     cpu_threads=multicore_threads,
                     cpu_cores=multicore_cores,
                     java_bin=java_bin or "",
+                    custom_args=custom_jvm_args,
                 )
             except TypeError:
                 try:

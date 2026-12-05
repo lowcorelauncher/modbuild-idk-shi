@@ -25,6 +25,7 @@ from functools import lru_cache
 import math
 import os
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 import zipfile
 
@@ -1425,24 +1426,68 @@ def _resolve_block_textures(btype: str, theme: Dict[str, Any]) -> Tuple[str, str
 
 
 def _quad_to_quad(src: QPolygonF, dst: QPolygonF) -> Optional[QTransform]:
-    """PyQt6-safe wrapper around QTransform.quadToQuad (returns (ok, transform) in PyQt6)."""
+    """PyQt6-safe QTransform.quadToQuad with strict convexity & projective singularity guards."""
+    if len(src) != 4 or len(dst) != 4:
+        return None
+    pts = [dst[i] for i in range(4)]
+    for pt in pts:
+        if not (math.isfinite(pt.x()) and math.isfinite(pt.y())):
+            return None
+
+    cross_signs = 0
+    for idx in range(4):
+        a = pts[idx]
+        b = pts[(idx + 1) % 4]
+        c = pts[(idx + 2) % 4]
+        ex, ey = b.x() - a.x(), b.y() - a.y()
+        if (ex * ex + ey * ey) < 0.36:
+            return None
+        cr = ex * (c.y() - b.y()) - ey * (c.x() - b.x())
+        if abs(cr) < 1.5:
+            return None
+        sgn = 1 if cr > 0.0 else -1
+        if cross_signs == 0:
+            cross_signs = sgn
+        elif sgn != cross_signs:
+            return None
+
+    dst_rect = dst.boundingRect()
+    if dst_rect.width() > 2600.0 or dst_rect.height() > 2600.0:
+        return None
+
+    tr: Optional[QTransform] = None
     try:
         res = QTransform.quadToQuad(src, dst)
         if isinstance(res, tuple):
-            ok, tr = res
-            return tr if ok else None
-        if isinstance(res, QTransform):
-            return res
+            ok, cand = res
+            tr = cand if ok else None
+        elif isinstance(res, QTransform):
+            tr = res
     except TypeError:
-        tr = QTransform()
+        cand = QTransform()
         try:
-            if QTransform.quadToQuad(src, dst, tr):
-                return tr
+            if QTransform.quadToQuad(src, dst, cand):
+                tr = cand
         except Exception:
             return None
     except Exception:
         return None
-    return None
+
+    if tr is None:
+        return None
+
+    if hasattr(tr, "m13") and hasattr(tr, "m23") and hasattr(tr, "m33"):
+        m13 = float(tr.m13())
+        m23 = float(tr.m23())
+        m33 = float(tr.m33())
+        ws = [m13 * src[i].x() + m23 * src[i].y() + m33 for i in range(4)]
+        if not (all(w > 1e-4 for w in ws) or all(w < -1e-4 for w in ws)):
+            return None
+        abs_ws = [abs(w) for w in ws]
+        if max(abs_ws) / min(abs_ws) > 6.0:
+            return None
+
+    return tr
 
 
 def _draw_quad_fast(
@@ -1462,10 +1507,12 @@ def _draw_quad_fast(
         QPointF(float(tw), float(th)),
         QPointF(0.0, float(th)),
     ])
-    tr = _quad_to_quad(src, QPolygonF(pts))
+    dst = QPolygonF(pts)
+    tr = _quad_to_quad(src, dst)
     if tr is None:
         return
     p.save()
+    p.setClipRect(dst.boundingRect().adjusted(-1.0, -1.0, 1.0, 1.0), Qt.ClipOperation.IntersectClip)
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
     p.setTransform(tr, combine=True)
     p.drawImage(0, 0, tex)
@@ -1586,20 +1633,13 @@ def bake_village_image(
     sq = max(20.0, w * 0.022)
     p.drawRect(QRectF(sun_x - sq * 0.5, sun_y - sq * 0.5, sq, sq))
 
-    # Crisp Minecraft 3D-shaded blocky clouds
-    cloud_c = _hex(theme["cloud_col"], 224 if not theme["is_night"] else 130)
-    cloud_sh = _hex(theme["cloud_col"], 145 if not theme["is_night"] else 74)
-    for cx_f, cy_f, cw_f, ch_f in (
-        (0.04, 0.07, 0.15, 0.026),
-        (0.28, 0.04, 0.19, 0.030),
-        (0.52, 0.09, 0.14, 0.024),
-        (0.68, 0.05, 0.17, 0.028),
-    ):
-        cr = QRectF(w * cx_f, h * cy_f, w * cw_f, h * ch_f)
-        p.setBrush(cloud_c)
-        p.drawRect(cr)
-        p.setBrush(cloud_sh)
-        p.drawRect(QRectF(cr.left(), cr.bottom() - cr.height() * 0.30, cr.width(), cr.height() * 0.30))
+    # Soft atmospheric horizon shader scatter (smooth gradient — zero blocky fake clouds!)
+    sun_rgb = theme.get("sun_tint", (255, 246, 224))
+    hor_glow = QLinearGradient(0.0, h * 0.12, 0.0, h * 0.34)
+    hor_glow.setColorAt(0.0, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], 0))
+    hor_glow.setColorAt(0.55, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], 46 if not theme["is_night"] else 24))
+    hor_glow.setColorAt(1.0, QColor(fog_rgb[0], fog_rgb[1], fog_rgb[2], 0))
+    p.fillRect(QRectF(0.0, h * 0.12, float(w), h * 0.22), hor_glow)
 
     # 2. Exact Back-to-Front Integer Grid Traversal (ZERO Clipping + Atmospheric Distance Fog!)
     ex, ey, ez = cam.eye
@@ -1613,17 +1653,17 @@ def bake_village_image(
     for (bx, by, bz), bt in world.items():
         xs_by_z.setdefault(bz, []).append((bx, by, bt))
 
-    sh_top = min(1.0, (amb + (1.0 - amb) * max(0.0, ld[1])) * 1.04)
+    sh_top = min(1.0, (amb + (1.0 - amb) * max(0.0, ld[1])) * 1.05)
     sh_front = max(0.58, min(1.0, (amb + (1.0 - amb) * max(0.0, -ld[2])) * 0.96))
     sh_left = max(0.54, min(1.0, (amb + (1.0 - amb) * max(0.0, -ld[0])) * 0.90))
-    sh_right = max(0.50, min(1.0, (amb + (1.0 - amb) * max(0.0, ld[0])) * 0.84))
-    sh_back = max(0.48, min(1.0, (amb + (1.0 - amb) * max(0.0, ld[2])) * 0.82))
+    sh_right = max(0.48, min(1.0, (amb + (1.0 - amb) * max(0.0, ld[0])) * 0.83))
+    sh_back = max(0.46, min(1.0, (amb + (1.0 - amb) * max(0.0, ld[2])) * 0.80))
 
     for bz in zs:
         cells = xs_by_z[bz]
         cells.sort(key=lambda item: (-abs(item[0] + 0.5 - ex), item[1]))
-        # Smooth Minecraft Fancy distance fog from z=12..25 (blends distant hills seamlessly into the sky!)
-        fog_t = max(0.0, min(0.58, (bz - 11.5) / 24.0)) if bz > 11 else 0.0
+        # Smooth Minecraft Fancy distance fog from z=11..25 (blends distant hills seamlessly into the sky!)
+        fog_t = max(0.0, min(0.60, (bz - 11.0) / 23.0)) if bz > 11 else 0.0
         for bx, by, btype in cells:
             # 3D Crossed Wildflowers
             if btype in ("flower_red", "flower_yellow"):
@@ -1650,7 +1690,12 @@ def bake_village_image(
                 if not any(c[2] < 0.75 for c in cpts):
                     pts = [QPointF(cam.cx + (c[0] * cam.focal / c[2]), cam.cy - (c[1] * cam.focal / c[2])) for c in cpts]
                     emissive = (btype == "lantern") or (btype == "window" and theme["is_night"])
-                    ao = 0.88 if (by == 0 and (_is_opaque(bx + 1, 1, bz) or _is_opaque(bx, 1, bz + 1))) else 1.0
+                    ao_cnt = (
+                        (1 if _is_opaque(bx + 1, by + 1, bz) else 0)
+                        + (1 if _is_opaque(bx - 1, by + 1, bz) else 0)
+                        + (1 if _is_opaque(bx, by + 1, bz + 1) else 0)
+                    )
+                    ao = 0.82 if ao_cnt >= 2 else (0.89 if ao_cnt == 1 else 1.0)
 
                     if vis_back:
                         _draw_quad_fast(p, atlas[front_k], [pts[6], pts[7], pts[4], pts[5]], 1.0 if emissive else sh_back * ao, fog_t, fog_rgb)
@@ -1669,17 +1714,53 @@ def bake_village_image(
             elif btype == "crop_carrot":
                 _draw_3d_crop_hash(p, cam, atlas["carrot_sprite"], bx, by, bz)
 
-    # 3. Warm Lantern Glows
+    # 3. Static BSL/Complementary Shader Lighting: Volumetric Sun Shafts, Atmospheric Bloom & Warm Lanterns
     p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+    p.setPen(Qt.PenStyle.NoPen)
+
+    # Wide atmospheric sun/moon scatter wash
+    wide_r = max(240.0, w * 0.38)
+    wide_sun = QRadialGradient(QPointF(sun_x, sun_y), wide_r)
+    wide_sun.setColorAt(0.0, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], 74 if not theme["is_night"] else 44))
+    wide_sun.setColorAt(0.45, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], 26 if not theme["is_night"] else 14))
+    wide_sun.setColorAt(1.0, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], 0))
+    p.fillRect(QRectF(0.0, 0.0, float(w), float(h)), wide_sun)
+
+    # Silky angled volumetric god-rays across rooftops & trees (zero runtime CPU cost!)
+    ray_scale = 0.56 if theme["is_night"] else 1.0
+    for dx_off, spread_f, reach_f, ray_a in (
+        (0.04, 0.13, 0.82, 26),
+        (0.20, 0.17, 0.90, 30),
+        (0.38, 0.14, 0.78, 22),
+        (0.54, 0.11, 0.68, 16),
+    ):
+        rx1 = sun_x + dx_off * w
+        rx2 = rx1 + spread_f * w
+        ry_end = h * reach_f
+        ray_g = QLinearGradient(QPointF(sun_x, sun_y), QPointF((rx1 + rx2) * 0.5, ry_end))
+        ra = int(ray_a * ray_scale)
+        ray_g.setColorAt(0.0, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], ra))
+        ray_g.setColorAt(0.45, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], int(ra * 0.42)))
+        ray_g.setColorAt(1.0, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], 0))
+        p.setBrush(ray_g)
+        p.drawPolygon(QPolygonF([
+            QPointF(sun_x - 10.0, sun_y),
+            QPointF(sun_x + 12.0, sun_y),
+            QPointF(rx2, ry_end),
+            QPointF(rx1, ry_end),
+        ]))
+
+    # Rich double-layer warm lantern pools (inner fiery core + outer warm bounce)
     for lx, ly, lz in lights:
         pr = cam.project(lx, ly, lz)
         if pr is None:
             continue
         sx, sy, sz = pr
-        rad = max(50.0, (cam.focal / max(4.0, sz)) * 1.18)
+        rad = max(58.0, (cam.focal / max(4.0, sz)) * 1.38)
         lg = QRadialGradient(QPointF(sx, sy), rad)
-        lg.setColorAt(0.0, _hex(theme["lantern_glow"], 150 if theme["is_night"] else 92))
-        lg.setColorAt(0.42, _hex(theme["lantern_glow"], 50 if theme["is_night"] else 26))
+        lg.setColorAt(0.0, _hex(theme["lantern_glow"], 172 if theme["is_night"] else 108))
+        lg.setColorAt(0.32, _hex(theme["lantern_glow"], 78 if theme["is_night"] else 42))
+        lg.setColorAt(0.68, _hex(theme["lantern_glow"], 24 if theme["is_night"] else 12))
         lg.setColorAt(1.0, _hex(theme["lantern_glow"], 0))
         p.fillRect(QRectF(sx - rad, sy - rad, rad * 2, rad * 2), lg)
     p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
@@ -1760,15 +1841,319 @@ def _default_steve_skin() -> QImage:
 @lru_cache(maxsize=8)
 def _tag_font(pt: int, wt: int) -> QFont:
     f = QFont()
-    f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Inter", "Sans Serif"])
+    f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Inter", "Arial", "Noto Sans"])
+    f.setStyleHint(QFont.StyleHint.SansSerif)
     f.setPointSize(pt)
     f.setWeight(QFont.Weight(wt))
     f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
     return f
 
 
+class _PxBuf:
+    """Fast RGBA8888 bytearray pixel buffer (PyQt6-safe: avoids fill(0)/int setPixel TypeErrors)."""
+    __slots__ = ("w", "h", "buf")
+
+    def __init__(self, w: int, h: int) -> None:
+        self.w = w
+        self.h = h
+        self.buf = bytearray(w * h * 4)
+
+    def put(self, x: int, y: int, rgba: Tuple[int, ...]) -> None:
+        if 0 <= x < self.w and 0 <= y < self.h:
+            o = (y * self.w + x) * 4
+            self.buf[o] = rgba[0]
+            self.buf[o + 1] = rgba[1]
+            self.buf[o + 2] = rgba[2]
+            self.buf[o + 3] = rgba[3] if len(rgba) > 3 else 255
+
+    def to_qimage(self, mult: float = 1.0) -> QImage:
+        if abs(mult - 1.0) < 1e-3:
+            return QImage(bytes(self.buf), self.w, self.h, self.w * 4, QImage.Format.Format_RGBA8888).copy()
+        out = bytearray(self.buf)
+        for i in range(0, len(out), 4):
+            if out[i + 3] > 0:
+                out[i] = min(255, int(out[i] * mult))
+                out[i + 1] = min(255, int(out[i + 1] * mult))
+                out[i + 2] = min(255, int(out[i + 2] * mult))
+        return QImage(bytes(out), self.w, self.h, self.w * 4, QImage.Format.Format_RGBA8888).copy()
+
+
+def _build_village_cosmetic_textures(c_argb: int) -> Dict[str, QImage]:
+    """Pixel-art 3D accessory texture atlas matching WardrobeView for the Home 3D Village."""
+    rgb_key = int(c_argb or 0xFFF59E0B) & 0xFFFFFF
+
+    def _mix(a: Tuple[int, int, int], b: Tuple[int, int, int], t: float, alpha: int = 255) -> Tuple[int, int, int, int]:
+        tt = max(0.0, min(1.0, t))
+        return (
+            _clamp(int(a[0] + (b[0] - a[0]) * tt)),
+            _clamp(int(a[1] + (b[1] - a[1]) * tt)),
+            _clamp(int(a[2] + (b[2] - a[2]) * tt)),
+            _clamp(alpha),
+        )
+
+    def _col(r: int, g: int, b: int, a: int = 255) -> Tuple[int, int, int, int]:
+        return (_clamp(r), _clamp(g), _clamp(b), _clamp(a))
+
+    uc = ((rgb_key >> 16) & 0xFF, (rgb_key >> 8) & 0xFF, rgb_key & 0xFF)
+    uc_bright = (min(255, int(uc[0] * 0.7 + 95)), min(255, int(uc[1] * 0.7 + 95)), min(255, int(uc[2] * 0.7 + 95)))
+    uc_dark = (int(uc[0] * 0.42), int(uc[1] * 0.42), int(uc[2] * 0.42))
+    uc_deep = _col(int(uc[0] * 0.22), int(uc[1] * 0.22), int(uc[2] * 0.22))
+
+    # 1) Royal Crown
+    crown_band = _PxBuf(16, 4)
+    gold_outline = _col(116, 62, 12)
+    gold_dark = _col(172, 102, 14)
+    gold_mid = _col(234, 168, 28)
+    gold_hi = _col(253, 224, 102)
+    gold_spec = _col(255, 248, 200)
+    gems = [
+        (_col(239, 68, 68), _col(252, 165, 165)),
+        (_col(16, 185, 129), _col(167, 243, 208)),
+        (_col(56, 189, 248), _col(186, 230, 253)),
+        (_mix(uc, uc_bright, 0.35), _mix(uc_bright, (255, 255, 255), 0.45)),
+    ]
+    for x in range(16):
+        crown_band.put(x, 0, gold_hi if (x % 4 in (1, 2)) else gold_mid)
+        crown_band.put(x, 1, gold_spec if x in (7, 8) else (gold_mid if (x + 1) % 3 else gold_hi))
+        crown_band.put(x, 2, gold_dark if x % 2 == 0 else gold_mid)
+        crown_band.put(x, 3, gold_outline if x % 4 in (0, 3) else gold_dark)
+    for idx_g, gx in enumerate((2, 6, 9, 13)):
+        g_col, g_hi = gems[3] if gx in (6, 9) else gems[idx_g % 3]
+        crown_band.put(gx, 1, g_hi)
+        crown_band.put(gx, 2, g_col)
+
+    crown_spire = _PxBuf(3, 4)
+    for yy in range(4):
+        for xx in range(3):
+            if yy == 0 and xx != 1:
+                continue
+            if yy == 0:
+                crown_spire.put(xx, yy, gold_spec)
+            elif yy == 1 and xx == 1:
+                crown_spire.put(xx, yy, _mix(uc, (255, 255, 255), 0.28))
+            elif xx == 1:
+                crown_spire.put(xx, yy, gold_hi)
+            else:
+                crown_spire.put(xx, yy, gold_dark if yy == 3 else gold_mid)
+
+    crown_velvet = _PxBuf(8, 8)
+    v_dark = _mix((76, 5, 25), uc_deep, 0.45)
+    v_mid = _mix((127, 15, 45), uc_dark, 0.45)
+    v_hi = _mix((168, 28, 66), uc, 0.40)
+    for yy in range(8):
+        for xx in range(8):
+            if xx in (0, 7) or yy in (0, 7):
+                crown_velvet.put(xx, yy, gold_mid if (xx + yy) % 2 == 0 else gold_hi)
+            elif 2 <= xx <= 5 and 2 <= yy <= 5:
+                crown_velvet.put(xx, yy, v_hi if (xx + yy) % 2 else v_mid)
+            else:
+                crown_velvet.put(xx, yy, v_dark if (xx + yy) % 2 else v_mid)
+
+    # 2) Dragon Wing Bone + Veined Leather Membrane
+    dragon_bone = _PxBuf(8, 4)
+    for yy in range(4):
+        for xx in range(8):
+            if yy == 0:
+                dragon_bone.put(xx, yy, _col(68, 76, 102) if xx % 3 == 1 else _col(48, 54, 74))
+            elif yy == 3:
+                dragon_bone.put(xx, yy, _col(12, 14, 20))
+            else:
+                dragon_bone.put(xx, yy, _col(28, 32, 46) if (xx + yy) % 2 == 0 else _col(20, 23, 34))
+
+    dragon_mem = _PxBuf(24, 24)
+    for yy in range(24):
+        for xx in range(24):
+            t_x = xx / 23.0
+            t_y = yy / 23.0
+            scallop = 0.08 * abs(math.sin(t_x * math.pi * 2.5))
+            if t_y > 0.94 - scallop - (1.0 - t_x) * 0.14:
+                continue
+            if t_x < 0.06 and t_y > 0.72:
+                continue
+            rib1 = abs(yy - int(xx * 0.48)) <= 0
+            rib2 = abs(yy - int(xx * 0.88)) <= 0
+            rib3 = abs(xx - 1) == 0 and yy < 18
+            is_trim = t_y > 0.87 - scallop - (1.0 - t_x) * 0.14
+            noise = ((xx * 17 + yy * 31) % 5) / 14.0
+            if is_trim:
+                dragon_mem.put(xx, yy, _col(10, 11, 17, 245))
+            elif rib1 or rib2 or rib3:
+                dragon_mem.put(xx, yy, _mix(uc, uc_bright, max(0.0, 0.75 - t_x * 0.5), 240))
+            else:
+                base_mix = max(0.0, 0.65 - t_y * 0.70 - noise * 0.35)
+                dark_leather = _mix((18, 21, 32), uc_dark, base_mix * 0.85, 224)
+                if base_mix > 0.25:
+                    dark_leather = _mix((22, 24, 36), uc, (base_mix - 0.15) * 0.65, 228)
+                dragon_mem.put(xx, yy, dark_leather)
+
+    # 3) Angel Wing Layered Feathers
+    angel_prim = _PxBuf(24, 24)
+    for yy in range(24):
+        for xx in range(24):
+            t_x = xx / 23.0
+            t_y = yy / 23.0
+            feather_idx = xx // 4
+            max_y_f = 0.96 - (feather_idx * 0.045 if xx < 12 else (23 - xx) * 0.025)
+            if yy % 4 == 0 and t_y > max_y_f - 0.10:
+                continue
+            if t_y > max_y_f:
+                continue
+            if t_x > 0.88 and t_y > 0.55 - (t_x - 0.88) * 2.4:
+                continue
+            quill = (xx % 4 == 1)
+            edge_shadow = (xx % 4 == 3) or (t_y > max_y_f - 0.08)
+            tip_glow = t_y > max_y_f - 0.18
+            if quill and yy < 18:
+                angel_prim.put(xx, yy, _col(255, 255, 255, 248))
+            elif tip_glow:
+                angel_prim.put(xx, yy, _mix((228, 238, 250), uc_bright, 0.35, 238))
+            elif edge_shadow:
+                angel_prim.put(xx, yy, _col(168, 184, 208, 235))
+            else:
+                angel_prim.put(xx, yy, _col(241, 246, 252, 244) if (xx + yy) % 2 == 0 else _col(226, 234, 246, 242))
+
+    angel_cov = _PxBuf(16, 14)
+    for yy in range(14):
+        for xx in range(16):
+            t_y = yy / 13.0
+            step_cap = 0.92 - ((xx // 4) * 0.07)
+            if t_y > step_cap:
+                continue
+            if yy == 0:
+                angel_cov.put(xx, yy, _col(255, 255, 255, 250))
+            elif t_y > step_cap - 0.16:
+                angel_cov.put(xx, yy, _mix((210, 224, 242), uc, 0.28, 240))
+            elif xx % 4 == 3:
+                angel_cov.put(xx, yy, _col(176, 192, 214, 236))
+            else:
+                angel_cov.put(xx, yy, _col(248, 251, 255, 246))
+
+    # 4) Halo Ring + Sparkle
+    halo_seg = _PxBuf(8, 4)
+    for yy in range(4):
+        for xx in range(8):
+            if yy in (1, 2):
+                halo_seg.put(xx, yy, _mix((255, 252, 228), uc_bright, 0.35 if xx % 2 == 0 else 0.20, 250))
+            else:
+                halo_seg.put(xx, yy, _mix(uc, uc_dark, 0.25, 235))
+
+    halo_spark = _PxBuf(5, 5)
+    for yy in range(5):
+        for xx in range(5):
+            dist = abs(xx - 2) + abs(yy - 2)
+            if dist == 0:
+                halo_spark.put(xx, yy, _col(255, 255, 255, 255))
+            elif dist == 1:
+                halo_spark.put(xx, yy, _mix(uc_bright, (255, 255, 255), 0.55, 230))
+            elif dist == 2 and (xx == 2 or yy == 2):
+                halo_spark.put(xx, yy, _mix(uc, uc_bright, 0.3, 150))
+
+    # 5) Shoulder Companion
+    comp_face = _PxBuf(8, 8)
+    for yy in range(8):
+        for xx in range(8):
+            if xx in (0, 7) or yy in (0, 7):
+                comp_face.put(xx, yy, _mix(uc_dark, uc, 0.45))
+            else:
+                comp_face.put(xx, yy, _mix(uc, uc_bright, max(0.0, 0.42 - yy * 0.06)))
+    for ex in (1, 5):
+        comp_face.put(ex, 3, _col(255, 255, 255))
+        comp_face.put(ex + 1, 3, _col(224, 248, 255))
+        comp_face.put(ex, 4, _col(224, 248, 255))
+        comp_face.put(ex + 1, 4, _col(15, 20, 32))
+    comp_face.put(1, 5, _mix(uc_bright, (255, 145, 175), 0.45))
+    comp_face.put(6, 5, _mix(uc_bright, (255, 145, 175), 0.45))
+    comp_face.put(3, 6, uc_deep)
+    comp_face.put(4, 6, uc_deep)
+
+    comp_side = _PxBuf(8, 8)
+    for yy in range(8):
+        for xx in range(8):
+            comp_side.put(xx, yy, _mix(uc_dark, uc, 0.55 - yy * 0.04) if (xx + yy) % 2 == 0 else _mix(uc_dark, uc, 0.72 - yy * 0.04))
+
+    comp_body = _PxBuf(6, 6)
+    for yy in range(6):
+        for xx in range(6):
+            if xx in (2, 3) and yy in (1, 2, 3):
+                comp_body.put(xx, yy, _mix(uc_bright, (255, 255, 255), 0.35))
+            else:
+                comp_body.put(xx, yy, _mix(uc, uc_dark, 0.35 if yy > 3 else 0.12))
+
+    comp_wing = _PxBuf(8, 8)
+    for yy in range(8):
+        for xx in range(8):
+            if xx + yy < 2 or yy > 6 or (xx > 5 and yy > 4):
+                continue
+            comp_wing.put(xx, yy, _mix(uc_bright, (255, 255, 255), 0.65, 215 if yy < 5 else 185))
+
+    d_mem_img = dragon_mem.to_qimage()
+    d_mem_back_img = dragon_mem.to_qimage(0.72)
+    a_prim_img = angel_prim.to_qimage()
+    a_prim_back_img = angel_prim.to_qimage(0.80)
+    a_cov_img = angel_cov.to_qimage()
+    a_cov_back_img = angel_cov.to_qimage(0.82)
+    c_wing_img = comp_wing.to_qimage()
+    return {
+        "crown_band": crown_band.to_qimage(),
+        "crown_spire": crown_spire.to_qimage(),
+        "crown_velvet": crown_velvet.to_qimage(),
+        "dragon_bone": dragon_bone.to_qimage(),
+        "dragon_mem": d_mem_img,
+        "dragon_mem_back": d_mem_back_img,
+        "dragon_mem_mir": d_mem_img.mirrored(True, False),
+        "dragon_mem_back_mir": d_mem_back_img.mirrored(True, False),
+        "angel_prim": a_prim_img,
+        "angel_prim_back": a_prim_back_img,
+        "angel_prim_mir": a_prim_img.mirrored(True, False),
+        "angel_prim_back_mir": a_prim_back_img.mirrored(True, False),
+        "angel_cov": a_cov_img,
+        "angel_cov_back": a_cov_back_img,
+        "angel_cov_mir": a_cov_img.mirrored(True, False),
+        "angel_cov_back_mir": a_cov_back_img.mirrored(True, False),
+        "halo_seg": halo_seg.to_qimage(),
+        "halo_spark": halo_spark.to_qimage(),
+        "comp_face": comp_face.to_qimage(),
+        "comp_side": comp_side.to_qimage(),
+        "comp_body": comp_body.to_qimage(),
+        "comp_wing": c_wing_img,
+        "comp_wing_mir": c_wing_img.mirrored(True, False),
+    }
+
+
+def _build_village_particles(seed: int = 77) -> List[Tuple[float, float, float, float, float, float]]:
+    """Deterministic pool of 16 3D world-space biome motes: (wx0, wy0, wz0, speed_y, drift_x, phase)."""
+    out: List[Tuple[float, float, float, float, float, float]] = []
+    for i in range(16):
+        h1 = _h2(i, 1, seed) / 255.0
+        h2 = _h2(i, 2, seed) / 255.0
+        h3 = _h2(i, 3, seed) / 255.0
+        h4 = _h2(i, 4, seed) / 255.0
+        wx0 = -5.4 + h1 * 10.8
+        wy0 = 1.0 + h2 * 5.2
+        wz0 = -3.8 + h3 * 10.8
+        spd = 0.45 + h4 * 0.55
+        drx = -0.35 + ((_h2(i, 5, seed) / 255.0) * 0.70)
+        ph = (_h2(i, 6, seed) / 255.0) * math.tau
+        out.append((wx0, wy0, wz0, spd, drx, ph))
+    return out
+
+
+_VILLAGE_PARTICLES = _build_village_particles()
+_VILLAGE_LANTERNS: Tuple[Tuple[float, float, float], ...] = (
+    (-1.5, 2.5, 5.5),
+    (2.5, 2.5, 5.5),
+    (2.5, 2.5, -1.5),
+)
+
+
 class HomeStandingCharacterRenderer:
-    """Renders the player BUILT DIRECTLY INSIDE the 3D village world using the shared `_VillageCamera`!"""
+    """Renders the player BUILT DIRECTLY INSIDE the 3D village world + lightweight shaders & PRO cosmetics!"""
+
+    _WALK_START_X: float = -10.80
+    _WALK_START_Z: float = 2.50
+    _WALK_DURATION: float = 2.65
+    _WAVE_INTERVAL: float = 60.0
+    _WAVE_DURATION: float = 2.45
 
     def __init__(self) -> None:
         self._skin_img: QImage = _default_steve_skin()
@@ -1788,10 +2173,38 @@ class HomeStandingCharacterRenderer:
         self._body_follow_yaw: float = 0.0
         self._skin_faces: Dict[str, QImage] = {}
         self._cape_faces: Dict[str, QImage] = {}
+        self._cape_elytra_faces: Dict[str, QImage] = {}
+        self._shaded_cache: Dict[Tuple[int, int, int], QImage] = {}
         self._cam_cache_key: Optional[Tuple[int, int]] = None
         self._cam_cache_obj: Optional[_VillageCamera] = None
         self._nametag_pm: Optional[QPixmap] = None
         self._nametag_key: Optional[Tuple[str, str]] = None
+
+        # Pre-rendered lightweight shadow AO cache
+        self._sunbeams_pm: Optional[QPixmap] = None
+        self._sunbeams_key: Optional[Tuple[str, bool]] = None
+        self._sun_halo_pm: Optional[QPixmap] = None
+        self._sun_halo_key: Optional[Tuple[Tuple[int, int, int], bool]] = None
+        self._lantern_glow_pm: Optional[QPixmap] = None
+        self._lantern_glow_key: Optional[Tuple[str, bool]] = None
+        self._shadow_ao_pm: Optional[QPixmap] = None
+        self._cached_front_particles: List[Tuple[float, float, float, float, float]] = []
+        self._start_x_cache: Dict[Tuple[int, int], float] = {}
+
+        # Wardrobe PRO 3D Cosmetics + Elytra Sync
+        self._pro_cosmetic_3d: str = "None"
+        self._pro_cosmetic_color: int = 0xFFF59E0B
+        self._pro_elytra_sync: bool = False
+        self._cos_tex_cache: Dict[int, Dict[str, QImage]] = {}
+
+        # Off-screen walk-in entrance + 60-second periodic greeting wave state
+        now = time.monotonic()
+        self._anim_t0: float = now
+        self._walk_start_ts: float = 0.0
+        self._wave_pending_after_walk: bool = False
+        self._wave_start_ts: float = 0.0
+        self._last_wave_ts: float = now
+
         self._rebuild_textures()
 
     def _get_camera(self, canvas_w: float, canvas_h: float) -> _VillageCamera:
@@ -1803,8 +2216,70 @@ class HomeStandingCharacterRenderer:
             self._cam_cache_key = key
         return self._cam_cache_obj
 
+    def _effective_start_x(self, cam: Optional[_VillageCamera]) -> float:
+        """Ensures entrance walk starts strictly outside the left screen edge even on ultrawide monitors."""
+        if cam is None:
+            return self._WALK_START_X
+        key = (int(cam.w), int(cam.h))
+        cached = self._start_x_cache.get(key)
+        if cached is not None:
+            return cached
+        sx_w = self._WALK_START_X
+        while sx_w > -18.5:
+            pr = cam.project(sx_w + 1.15, _PLAYER_WORLD_Y + 1.0, self._WALK_START_Z)
+            if pr is None or pr[0] <= -95.0:
+                break
+            sx_w -= 1.0
+        if len(self._start_x_cache) > 12:
+            self._start_x_cache.clear()
+        self._start_x_cache[key] = sx_w
+        return sx_w
+
+    def _walk_pos_and_facing(self, u: float, start_x: float) -> Tuple[float, float, float]:
+        """G1-continuous corridor walk path: (start_x, 2.50) -> behind bell -> center dirt path (-0.25, -1.35)."""
+        if u <= 0.0:
+            return (start_x, self._WALK_START_Z, 90.0)
+        if u >= 1.0:
+            return (_PLAYER_WORLD_X, _PLAYER_WORLD_Z, self._yaw)
+        e = 1.0 - (1.0 - u) ** 1.38
+        if e < 0.48:
+            s = e / 0.48
+            p0x, p0z = start_x, self._WALK_START_Z
+            p1x, p1z = -4.75, 2.42
+            p2x, p2z = -2.35, 3.62
+            is_ = 1.0 - s
+            wx = is_ * is_ * p0x + 2.0 * is_ * s * p1x + s * s * p2x
+            wz = is_ * is_ * p0z + 2.0 * is_ * s * p1z + s * s * p2z
+            dx = 2.0 * (is_ * (p1x - p0x) + s * (p2x - p1x))
+            dz = 2.0 * (is_ * (p1z - p0z) + s * (p2z - p1z))
+        else:
+            s = (e - 0.48) / 0.52
+            p0x, p0z = -2.35, 3.62
+            p1x, p1z = -1.15, 4.22
+            p2x, p2z = -0.25, 1.85
+            p3x, p3z = _PLAYER_WORLD_X, _PLAYER_WORLD_Z
+            is_ = 1.0 - s
+            wx = (is_ ** 3) * p0x + 3.0 * (is_ ** 2) * s * p1x + 3.0 * is_ * (s ** 2) * p2x + (s ** 3) * p3x
+            wz = (is_ ** 3) * p0z + 3.0 * (is_ ** 2) * s * p1z + 3.0 * is_ * (s ** 2) * p2z + (s ** 3) * p3z
+            dx = 3.0 * (is_ ** 2) * (p1x - p0x) + 6.0 * is_ * s * (p2x - p1x) + 3.0 * (s ** 2) * (p3x - p2x)
+            dz = 3.0 * (is_ ** 2) * (p1z - p0z) + 6.0 * is_ * s * (p2z - p1z) + 3.0 * (s ** 2) * (p3z - p2z)
+        facing = math.degrees(math.atan2(dx, -dz)) if (abs(dx) + abs(dz)) > 1e-5 else self._yaw
+        return (wx, wz, facing)
+
+    def _get_cosmetic_textures(self, c_argb: int) -> Dict[str, QImage]:
+        rgb_key = int(c_argb or 0xFFF59E0B) & 0xFFFFFF
+        cached = self._cos_tex_cache.get(rgb_key)
+        if cached is not None:
+            return cached
+        if len(self._cos_tex_cache) > 16:
+            self._cos_tex_cache.clear()
+        bundle = _build_village_cosmetic_textures(rgb_key)
+        self._cos_tex_cache[rgb_key] = bundle
+        return bundle
+
     def set_biome(self, biome: str) -> None:
         self._biome = biome if biome in BIOME_THEMES else "plains"
+        self._shaded_cache.clear()
 
     def set_player_identity(self, name: str, accent: str = "#E85A52") -> None:
         self._player_name = (name or "Player").strip()[:20]
@@ -1813,22 +2288,97 @@ class HomeStandingCharacterRenderer:
     def set_skin(self, img: Optional[QImage], variant: str = "classic") -> None:
         self._variant = "slim" if variant == "slim" else "classic"
         self._skin_img = img if (img is not None and not img.isNull()) else _default_steve_skin()
+        self._shaded_cache.clear()
         self._rebuild_textures()
 
     def set_cape(self, img: Optional[QImage]) -> None:
         self._cape_img = img if (img is not None and not img.isNull()) else None
+        self._shaded_cache.clear()
         self._rebuild_cape_textures()
 
-    def add_yaw(self, delta_deg: float) -> None:
-        self._yaw = (self._yaw + delta_deg) % 360.0
+    def set_pro_cosmetics(self, cosmetic_3d: str, color_int: int = 0xFFF59E0B, elytra_sync: bool = False) -> None:
+        self._pro_cosmetic_3d = str(cosmetic_3d or "None")
+        self._pro_cosmetic_color = int(color_int or 0xFFF59E0B) & 0xFFFFFFFF
+        self._pro_elytra_sync = bool(elytra_sync)
+
+    def start_entrance_walk(self) -> None:
+        """Starts the off-screen village corridor walk-in followed by a friendly greeting wave."""
+        now = time.monotonic()
+        self._walk_start_ts = now
+        self._wave_pending_after_walk = True
+        self._wave_start_ts = 0.0
+        self._last_wave_ts = now
+
+    def trigger_wave(self) -> None:
+        now = time.monotonic()
+        self._wave_start_ts = now
+        self._last_wave_ts = now
+        self._wave_pending_after_walk = False
+
+    def add_yaw(self, _delta_deg: float) -> None:
+        # Character orientation stays locked in the 3D village diorama (cannot be rotated manually).
+        return
+
+    def is_actively_animating(self) -> bool:
+        """True while walking in, waving, or actively turning head to follow cursor (high-FPS mode)."""
+        now = time.monotonic()
+        walking, _u, _wx, _wz = self._cur_walk_state(now)
+        if walking or self._cur_wave_progress(now) >= 0.0:
+            return True
+        if self._mouse_active:
+            if abs(self._target_look_yaw - self._look_yaw) > 0.35 or abs(self._target_look_pitch - self._look_pitch) > 0.35:
+                return True
+        return False
+
+    def _cur_walk_state(
+        self,
+        now: Optional[float] = None,
+        cam: Optional[_VillageCamera] = None,
+    ) -> Tuple[bool, float, float, float]:
+        """Returns (is_walking, progress_u, cur_wx, cur_wz)."""
+        if self._walk_start_ts <= 0.0:
+            return (False, 1.0, _PLAYER_WORLD_X, _PLAYER_WORLD_Z)
+        start_x = self._effective_start_x(cam)
+        t = (now if now is not None else time.monotonic()) - self._walk_start_ts
+        if t < 0.0:
+            return (True, 0.0, start_x, self._WALK_START_Z)
+        if t >= self._WALK_DURATION:
+            return (False, 1.0, _PLAYER_WORLD_X, _PLAYER_WORLD_Z)
+        u = max(0.0, min(1.0, t / self._WALK_DURATION))
+        wx, wz, _facing = self._walk_pos_and_facing(u, start_x)
+        return (True, u, wx, wz)
+
+    def _cur_wave_progress(self, now: Optional[float] = None) -> float:
+        """Returns [0..1] during wave animation or -1.0 when idle."""
+        if self._wave_start_ts <= 0.0:
+            return -1.0
+        dt = (now if now is not None else time.monotonic()) - self._wave_start_ts
+        if 0.0 <= dt < self._WAVE_DURATION:
+            return dt / self._WAVE_DURATION
+        return -1.0
 
     def get_head_screen_pos(self, canvas_w: float, canvas_h: float) -> QPointF:
         """Exact projected 2D screen position of the player's eye level for accurate mouse-following."""
         cam = self._get_camera(canvas_w, canvas_h)
-        pr = cam.project(_PLAYER_WORLD_X, _PLAYER_WORLD_Y + _PLAYER_HEIGHT_BLOCKS * 0.87, _PLAYER_WORLD_Z)
+        _wk, _u, wx, wz = self._cur_walk_state(cam=cam)
+        pr = cam.project(wx, _PLAYER_WORLD_Y + _PLAYER_HEIGHT_BLOCKS * 0.87, wz)
         if pr is None:
             return QPointF(canvas_w * 0.40, canvas_h * 0.64)
         return QPointF(pr[0], pr[1])
+
+    def get_dynamic_stage_rect(self, canvas_w: float, canvas_h: float) -> QRectF:
+        """Bounding box around the character's current world position (supports walk-in path dragging)."""
+        cam = self._get_camera(canvas_w, canvas_h)
+        _wk, _u, wx, wz = self._cur_walk_state(cam=cam)
+        p_feet = cam.project(wx, _PLAYER_WORLD_Y, wz)
+        p_head = cam.project(wx, _PLAYER_WORLD_Y + _PLAYER_HEIGHT_BLOCKS, wz)
+        if p_feet is None or p_head is None:
+            return get_player_stage_rect(canvas_w, canvas_h)
+        fx, fy, _ = p_feet
+        _hx, hy, _ = p_head
+        char_h = max(130.0, min(260.0, (fy - hy) * 1.12))
+        char_w = char_h * 0.92
+        return QRectF(fx - char_w * 0.5, hy - 54.0, char_w, (fy - hy) + 74.0)
 
     def set_look_target(self, nx: Optional[float], ny: Optional[float]) -> None:
         """Set normalized cursor target in [-1..1] relative to player's eyes (None = gentle idle look)."""
@@ -1838,20 +2388,38 @@ class HomeStandingCharacterRenderer:
         self._mouse_active = True
         cx = max(-1.0, min(1.0, float(nx)))
         cy = max(-1.0, min(1.0, float(ny)))
-        # Natural Minecraft head tracking limits: ±42° yaw, -26° (up) to +22° (down) pitch
         self._target_look_yaw = cx * 42.0
         self._target_look_pitch = cy * (22.0 if cy >= 0.0 else 26.0)
 
     def step_idle(self, dt_phase: float = 0.045) -> None:
-        self._phase = (self._phase + dt_phase) % (math.tau * 8.0)
-        if self._mouse_active:
+        now = time.monotonic()
+        self._phase = (self._phase + dt_phase) % (math.tau * 16.0)
+
+        walking, _u, _wx, _wz = self._cur_walk_state(now)
+        if not walking:
+            if self._wave_pending_after_walk:
+                self._wave_pending_after_walk = False
+                self._wave_start_ts = now
+                self._last_wave_ts = now
+            elif self._wave_start_ts > 0.0 and (now - self._wave_start_ts) >= self._WAVE_DURATION:
+                self._wave_start_ts = 0.0
+            elif (now - self._last_wave_ts) >= self._WAVE_INTERVAL and self._wave_start_ts <= 0.0:
+                self._wave_start_ts = now
+                self._last_wave_ts = now
+
+        if walking:
+            ty = 0.0
+            tp = 2.0
+            tb = 0.0
+            lerp_h = 0.18
+            lerp_b = 0.18
+        elif self._mouse_active:
             ty = self._target_look_yaw
             tp = self._target_look_pitch
             tb = max(-11.0, min(11.0, ty * 0.24))
             lerp_h = 0.26
             lerp_b = 0.14
         else:
-            # Lively natural Minecraft idle curiosity look-around when mouse leaves launcher
             ty = 6.0 + math.sin(self._phase * 0.38) * 11.0
             tp = 1.5 + math.sin(self._phase * 0.56) * 3.5
             tb = math.sin(self._phase * 0.38) * 2.5
@@ -1867,7 +2435,6 @@ class HomeStandingCharacterRenderer:
         aw = 3 if (self._variant == "slim" and is_modern) else 4
         c = _crop_skin_face
         sf: Dict[str, QImage] = {
-            # Head + Hat
             "head_front": c(img, 8, 8, 8, 8),
             "head_back": c(img, 24, 8, 8, 8),
             "head_right": c(img, 0, 8, 8, 8),
@@ -1880,35 +2447,30 @@ class HomeStandingCharacterRenderer:
             "hat_left": c(img, 48, 8, 8, 8),
             "hat_top": c(img, 40, 0, 8, 8),
             "hat_bottom": c(img, 48, 0, 8, 8),
-            # Torso
             "body_front": c(img, 20, 20, 8, 12),
             "body_back": c(img, 32, 20, 8, 12),
             "body_right": c(img, 16, 20, 4, 12),
             "body_left": c(img, 28, 20, 4, 12),
             "body_top": c(img, 20, 16, 8, 4),
             "body_bottom": c(img, 28, 16, 8, 4),
-            # Right Arm
             "rarm_front": c(img, 44, 20, aw, 12),
             "rarm_back": c(img, 48 + aw, 20, aw, 12),
             "rarm_right": c(img, 40, 20, 4, 12),
             "rarm_left": c(img, 44 + aw, 20, 4, 12),
             "rarm_top": c(img, 44, 16, aw, 4),
             "rarm_bottom": c(img, 44 + aw, 16, aw, 4),
-            # Left Arm
             "larm_front": c(img, 36, 52, aw, 12) if is_modern else c(img, 44, 20, aw, 12, True),
             "larm_back": c(img, 40 + aw, 52, aw, 12) if is_modern else c(img, 48 + aw, 20, aw, 12, True),
             "larm_right": c(img, 32, 52, 4, 12) if is_modern else c(img, 44 + aw, 20, 4, 12, True),
             "larm_left": c(img, 36 + aw, 52, 4, 12) if is_modern else c(img, 40, 20, 4, 12, True),
             "larm_top": c(img, 36, 48, aw, 4) if is_modern else c(img, 44, 16, aw, 4, True),
             "larm_bottom": c(img, 36 + aw, 48, aw, 4) if is_modern else c(img, 44 + aw, 16, aw, 4, True),
-            # Right Leg
             "rleg_front": c(img, 4, 20, 4, 12),
             "rleg_back": c(img, 12, 20, 4, 12),
             "rleg_right": c(img, 0, 20, 4, 12),
             "rleg_left": c(img, 8, 20, 4, 12),
             "rleg_top": c(img, 4, 16, 4, 4),
             "rleg_bottom": c(img, 8, 16, 4, 4),
-            # Left Leg
             "lleg_front": c(img, 20, 52, 4, 12) if is_modern else c(img, 4, 20, 4, 12, True),
             "lleg_back": c(img, 28, 52, 4, 12) if is_modern else c(img, 12, 20, 4, 12, True),
             "lleg_right": c(img, 16, 52, 4, 12) if is_modern else c(img, 8, 20, 4, 12, True),
@@ -1917,7 +2479,6 @@ class HomeStandingCharacterRenderer:
             "lleg_bottom": c(img, 24, 48, 4, 4) if is_modern else c(img, 8, 16, 4, 4, True),
         }
         if is_modern:
-            # Full 64x64 3D outer skin layers: Jacket, Sleeves, Pant Legs!
             sf.update({
                 "jacket_front": c(img, 20, 36, 8, 12),
                 "jacket_back": c(img, 32, 36, 8, 12),
@@ -1954,6 +2515,7 @@ class HomeStandingCharacterRenderer:
 
     def _rebuild_cape_textures(self) -> None:
         self._cape_faces.clear()
+        self._cape_elytra_faces.clear()
         if self._cape_img is None or self._cape_img.isNull():
             return
         img = self._cape_img
@@ -1963,12 +2525,25 @@ class HomeStandingCharacterRenderer:
             self._cape_faces["back"] = _crop_skin_face(img, 1 * sc, 1 * sc, 10 * sc, 16 * sc)
             self._cape_faces["front"] = _crop_skin_face(img, 12 * sc, 1 * sc, 10 * sc, 16 * sc)
             self._cape_faces["edge"] = _crop_skin_face(img, 0, 1 * sc, 1 * sc, 16 * sc)
+            self._cape_elytra_faces["left"] = _crop_skin_face(img, 1 * sc, 1 * sc, 5 * sc, 16 * sc)
+            self._cape_elytra_faces["right"] = _crop_skin_face(img, 6 * sc, 1 * sc, 5 * sc, 16 * sc)
         else:
             self._cape_faces["back"] = img
             self._cape_faces["front"] = img
             self._cape_faces["edge"] = img.copy(0, 0, max(1, w // 10), h)
+            hw = max(1, w // 2)
+            self._cape_elytra_faces["left"] = img.copy(0, 0, hw, h)
+            self._cape_elytra_faces["right"] = img.copy(hw, 0, max(1, w - hw), h)
 
-    def _draw_quad(self, p: QPainter, img: QImage, pts: List[QPointF], shade: float) -> None:
+    def _draw_quad(
+        self,
+        p: QPainter,
+        img: QImage,
+        pts: List[QPointF],
+        shade: float,
+        is_cutout: bool = False,
+        warm_tint: Optional[QColor] = None,
+    ) -> None:
         if img.isNull():
             return
         src = QPolygonF([
@@ -1977,17 +2552,55 @@ class HomeStandingCharacterRenderer:
             QPointF(float(img.width()), float(img.height())),
             QPointF(0.0, float(img.height())),
         ])
-        tr = _quad_to_quad(src, QPolygonF(pts))
+        dst = QPolygonF(pts)
+        tr = _quad_to_quad(src, dst)
         if tr is None:
             return
+
+        tex_draw = img
+        if not is_cutout:
+            dark_a = int(max(0, min(140, (1.0 - shade) * 205.0))) if shade < 0.99 else 0
+            wt_a = warm_tint.alpha() if warm_tint is not None else 0
+            tint_col: Optional[QColor] = None
+            tint_key = 0
+            if wt_a > 6 and wt_a >= dark_a * 0.65:
+                q_a = (min(145, max(dark_a, wt_a)) // 12) * 12
+                if q_a >= 12:
+                    if dark_a > 0:
+                        bt = min(1.0, dark_a / float(dark_a + wt_a + 1))
+                        tint_col = QColor(
+                            int(warm_tint.red() * (1.0 - bt) + 10 * bt),
+                            int(warm_tint.green() * (1.0 - bt) + 14 * bt),
+                            int(warm_tint.blue() * (1.0 - bt) + 24 * bt),
+                            q_a,
+                        )
+                    else:
+                        tint_col = QColor(warm_tint.red(), warm_tint.green(), warm_tint.blue(), q_a)
+                    tint_key = (tint_col.red() << 16) | (tint_col.green() << 8) | tint_col.blue()
+            elif dark_a >= 8:
+                q_a = (dark_a // 10) * 10
+                if q_a >= 10:
+                    tint_col = QColor(10, 14, 24, q_a)
+                    tint_key = 0x0A0E18
+            if tint_col is not None:
+                if len(self._shaded_cache) > 250:
+                    self._shaded_cache.clear()
+                s_key = (id(img), tint_col.alpha(), tint_key)
+                cached_t = self._shaded_cache.get(s_key)
+                if cached_t is None:
+                    cached_t = img.copy()
+                    sp = QPainter(cached_t)
+                    sp.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+                    sp.fillRect(0, 0, cached_t.width(), cached_t.height(), tint_col)
+                    sp.end()
+                    self._shaded_cache[s_key] = cached_t
+                tex_draw = cached_t
+
         p.save()
+        p.setClipRect(dst.boundingRect().adjusted(-1.0, -1.0, 1.0, 1.0), Qt.ClipOperation.IntersectClip)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         p.setTransform(tr, combine=True)
-        p.drawImage(0, 0, img)
-        if shade < 0.99:
-            alpha = int(max(0, min(140, (1.0 - shade) * 210.0)))
-            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
-            p.fillRect(0, 0, img.width(), img.height(), QColor(10, 14, 24, alpha))
+        p.drawImage(0, 0, tex_draw)
         p.restore()
 
     def _get_nametag_pixmap(self) -> QPixmap:
@@ -2030,31 +2643,233 @@ class HomeStandingCharacterRenderer:
         py = int(round(top_y - pm.height() - 6.0))
         p.drawPixmap(px, py, pm)
 
+    def _get_sun_halo_pm(self, sun_rgb: Tuple[int, int, int], is_night: bool) -> QPixmap:
+        key = (sun_rgb, bool(is_night))
+        if self._sun_halo_pm is not None and self._sun_halo_key == key:
+            return self._sun_halo_pm
+        sz = 96
+        pm = QPixmap(sz, sz)
+        pm.fill(Qt.GlobalColor.transparent)
+        qp = QPainter(pm)
+        qp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        g = QRadialGradient(QPointF(sz * 0.5, sz * 0.5), sz * 0.5)
+        g.setColorAt(0.0, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], 78 if not is_night else 56))
+        g.setColorAt(0.50, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], 26 if not is_night else 18))
+        g.setColorAt(1.0, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], 0))
+        qp.fillRect(0, 0, sz, sz, g)
+        qp.end()
+        self._sun_halo_pm = pm
+        self._sun_halo_key = key
+        return pm
+
+    def _get_sunbeams_pm(self, bkey: str, sun_rgb: Tuple[int, int, int], is_night: bool) -> QPixmap:
+        key = (bkey, bool(is_night))
+        if self._sunbeams_pm is not None and self._sunbeams_key == key:
+            return self._sunbeams_pm
+        bw, bh = 320, 180
+        pm = QPixmap(bw, bh)
+        pm.fill(Qt.GlobalColor.transparent)
+        qp = QPainter(pm)
+        qp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        qp.setPen(Qt.PenStyle.NoPen)
+        sx, sy = bw * 0.22, bh * 0.10
+        scale_a = 0.65 if is_night else 1.0
+        for ang_off, spread, reach, b_alpha in (
+            (0.06, 0.12, 0.92, 24),
+            (0.24, 0.16, 0.96, 28),
+            (0.45, 0.13, 0.88, 20),
+        ):
+            dx1 = sx + ang_off * bw
+            dx2 = dx1 + spread * bw
+            by_end = bh * reach
+            grad = QLinearGradient(QPointF(sx, sy), QPointF((dx1 + dx2) * 0.5, by_end))
+            ba = int(b_alpha * scale_a)
+            grad.setColorAt(0.0, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], ba))
+            grad.setColorAt(0.45, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], int(ba * 0.42)))
+            grad.setColorAt(1.0, QColor(sun_rgb[0], sun_rgb[1], sun_rgb[2], 0))
+            qp.setBrush(grad)
+            qp.drawPolygon(QPolygonF([
+                QPointF(sx - 4.0, sy),
+                QPointF(sx + 5.0, sy),
+                QPointF(dx2, by_end),
+                QPointF(dx1, by_end),
+            ]))
+        qp.end()
+        self._sunbeams_pm = pm
+        self._sunbeams_key = key
+        return pm
+
+    def _get_lantern_glow_pm(self, hex_col: str, is_night: bool) -> QPixmap:
+        key = (hex_col, bool(is_night))
+        if self._lantern_glow_pm is not None and self._lantern_glow_key == key:
+            return self._lantern_glow_pm
+        sz = 64
+        pm = QPixmap(sz, sz)
+        pm.fill(Qt.GlobalColor.transparent)
+        qp = QPainter(pm)
+        qp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        g = QRadialGradient(QPointF(sz * 0.5, sz * 0.5), sz * 0.5)
+        base_a = 104 if is_night else 54
+        g.setColorAt(0.0, _hex(hex_col, base_a))
+        g.setColorAt(0.45, _hex(hex_col, int(base_a * 0.32)))
+        g.setColorAt(1.0, _hex(hex_col, 0))
+        qp.fillRect(0, 0, sz, sz, g)
+        qp.end()
+        self._lantern_glow_pm = pm
+        self._lantern_glow_key = key
+        return pm
+
+    def _get_shadow_ao_pm(self) -> QPixmap:
+        if self._shadow_ao_pm is not None:
+            return self._shadow_ao_pm
+        w_p, h_p = 72, 40
+        pm = QPixmap(w_p, h_p)
+        pm.fill(Qt.GlobalColor.transparent)
+        qp = QPainter(pm)
+        qp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        g = QRadialGradient(QPointF(w_p * 0.5, h_p * 0.5), w_p * 0.5)
+        g.setColorAt(0.0, QColor(4, 6, 12, 165))
+        g.setColorAt(0.62, QColor(4, 6, 12, 72))
+        g.setColorAt(1.0, QColor(4, 6, 12, 0))
+        qp.setPen(Qt.PenStyle.NoPen)
+        qp.setBrush(g)
+        qp.drawEllipse(QRectF(0.0, 0.0, float(w_p), float(h_p)))
+        qp.end()
+        self._shadow_ao_pm = pm
+        return pm
+
+    def paint_atmosphere_back(self, p: QPainter, canvas_w: float, canvas_h: float, biome: Optional[str] = None) -> None:
+        """Shaders, volumetric sunbeams & lantern lighting are baked statically into the 3D village backdrop (zero fake clouds, zero launcher lag)."""
+        return
+
+    def paint_atmosphere_front(self, p: QPainter, canvas_w: float, canvas_h: float, biome: Optional[str] = None) -> None:
+        """No-op foreground pass (keeps Home updates tightly scoped to the character rectangle)."""
+        return
+
+    def _compute_and_draw_back_particles(
+        self,
+        p: QPainter,
+        cam: _VillageCamera,
+        biome: str,
+        theme: Dict[str, Any],
+        t_now: float,
+    ) -> None:
+        _wk, _u, p_wx, p_wz = self._cur_walk_state(cam=cam)
+        p_cam = cam.to_cam(p_wx, _PLAYER_WORLD_Y + 1.0, p_wz)
+        player_zc = p_cam[2]
+        is_snow = biome == "snowy"
+        is_cherry = biome == "cherry"
+        back_list: List[Tuple[float, float, float, float, float]] = []
+        front_list: List[Tuple[float, float, float, float, float]] = []
+        rot_base = t_now * 1.4
+
+        for wx0, wy0, wz0, spd, drx, ph in _VILLAGE_PARTICLES:
+            if is_snow or is_cherry:
+                wy = 1.0 + ((wy0 - t_now * spd * (0.95 if is_snow else 0.72)) % 5.2)
+                wx = wx0 + math.sin(t_now * 0.9 + ph) * 0.65 + drx * math.sin(t_now * 0.35 + ph)
+                wz = wz0 + math.cos(t_now * 0.7 + ph) * 0.35
+            else:
+                wy = 1.05 + ((wy0 + t_now * spd * 0.36) % 4.6)
+                wx = wx0 + math.sin(t_now * 0.75 + ph) * 0.55
+                wz = wz0 + math.cos(t_now * 0.65 + ph) * 0.45
+
+            pr = cam.project(wx, wy, wz)
+            if pr is None:
+                continue
+            sx, sy, zc = pr
+            sz = max(2.2, min(7.0, (cam.focal / max(3.5, zc)) * (0.085 if not is_cherry else 0.11)))
+            pulse = 0.55 + 0.45 * math.sin(t_now * 2.2 + ph)
+            rot = (math.degrees(rot_base + ph) % 360.0) if is_cherry else 0.0
+            entry = (sx, sy, sz, pulse, rot)
+            if zc > player_zc:
+                back_list.append(entry)
+            else:
+                front_list.append(entry)
+
+        self._cached_front_particles = front_list
+        if back_list:
+            self._draw_particle_list(p, back_list, biome, theme)
+
+    def _draw_particle_list(
+        self,
+        p: QPainter,
+        items: List[Tuple[float, float, float, float, float]],
+        biome: str,
+        theme: Dict[str, Any],
+    ) -> None:
+        is_cherry = biome == "cherry"
+        is_snow = biome == "snowy"
+        is_taiga = biome == "taiga"
+        is_desert = biome == "desert"
+        for sx, sy, sz, pulse, rot in items:
+            if is_cherry:
+                p.setBrush(QColor(255, 194, 220, int(195 * pulse)))
+                p.save()
+                p.translate(sx, sy)
+                p.rotate(rot)
+                p.drawRect(QRectF(-sz * 0.65, -sz * 0.38, sz * 1.3, sz * 0.76))
+                p.restore()
+            elif is_snow:
+                p.setBrush(QColor(238, 248, 255, int(205 * pulse)))
+                p.drawRect(QRectF(sx - sz * 0.5, sy - sz * 0.5, sz, sz))
+            elif is_taiga:
+                p.setBrush(_hex(theme["lantern_glow"], int(165 * pulse)))
+                p.drawRect(QRectF(sx - sz * 0.5, sy - sz * 0.5, sz, sz))
+            elif is_desert:
+                p.setBrush(QColor(255, 234, 178, int(125 * pulse)))
+                p.drawRect(QRectF(sx - sz * 0.45, sy - sz * 0.45, sz * 0.9, sz * 0.9))
+            else:
+                p.setBrush(QColor(255, 246, 198, int(148 * pulse)))
+                p.drawRect(QRectF(sx - sz * 0.48, sy - sz * 0.48, sz * 0.96, sz * 0.96))
+
     def paint_in_world(self, p: QPainter, canvas_w: float, canvas_h: float, biome: Optional[str] = None) -> None:
-        """Projects and renders the 3D player BUILT DIRECTLY INTO THE VILLAGE WORLD using `_VillageCamera`!"""
+        """Projects and renders the 3D player + PRO cosmetics + fast lantern/sun lighting IN THE VILLAGE WORLD!"""
         bkey = (biome or self._biome)
         if bkey not in BIOME_THEMES:
             bkey = "plains"
         theme = BIOME_THEMES[bkey]
         ld = theme["light_dir"]
         amb = theme["ambient"]
+        now = time.monotonic()
+        t_now = max(0.0, now - self._anim_t0)
 
         cam = self._get_camera(canvas_w, canvas_h)
-        # Convert player local pixels (0..32 tall, y=0 = exact boot sole) into Minecraft world blocks!
         px_to_blk = _PLAYER_HEIGHT_BLOCKS / 32.0
 
-        # Local player forward faces TOWARD camera (-Z in world), so local +Z -> world -Z, local +X -> world +X
-        yaw_r = math.radians(self._yaw + self._body_follow_yaw)
+        start_x = self._effective_start_x(cam)
+        walking, walk_u, cur_wx, cur_wz = self._cur_walk_state(now, cam=cam)
+        wave_u = -1.0 if walking else self._cur_wave_progress(now)
+
+        # Early skip when character + wings are completely off-screen left during pre-walk entry!
+        p_ext_r = cam.project(cur_wx + 1.15, _PLAYER_WORLD_Y + 1.0, cur_wz)
+        if p_ext_r is not None and p_ext_r[0] < -40.0:
+            return
+
+        # Facing yaw: follow walk tangent seamlessly, then turn smoothly into resting self._yaw
+        if walking:
+            _wx_t, _wz_t, walk_facing = self._walk_pos_and_facing(walk_u, start_x)
+            turn_t = max(0.0, (walk_u - 0.62) / 0.38)
+            turn_ease = turn_t * turn_t * (3.0 - 2.0 * turn_t)
+            diff_y = ((self._yaw - walk_facing + 180.0) % 360.0) - 180.0
+            eff_yaw = walk_facing + diff_y * turn_ease
+        else:
+            eff_yaw = self._yaw + self._body_follow_yaw
+
+        yaw_r = math.radians(eff_yaw)
         cyaw, syaw = math.cos(yaw_r), math.sin(yaw_r)
 
+        # Dynamic live shader values synced to character world position & lantern flicker
+        lan_x, lan_y, lan_z = (2.5, 2.5, -1.5)
+        lan_flick = 0.85 + 0.15 * math.sin(t_now * 5.2 + 4.2) + 0.06 * math.cos(t_now * 8.7 + 2.0)
+        beam_boost = 0.04 * math.sin(t_now * 0.85 + cur_wx * 0.7 - cur_wz * 0.4)
+        warm_col = _hex(theme["lantern_glow"])
+
         def _local_to_world(lx: float, ly: float, lz: float) -> Tuple[float, float, float]:
-            # Rotate around player vertical Y axis by effective body yaw
             rx = lx * cyaw + lz * syaw
             rz = -lx * syaw + lz * cyaw
-            # Map player-local (+Z = facing viewer = world -Z, +X = player-left = world +X) into world space
-            wx = _PLAYER_WORLD_X + rx * px_to_blk
+            wx = cur_wx + rx * px_to_blk
             wy = _PLAYER_WORLD_Y + ly * px_to_blk
-            wz = _PLAYER_WORLD_Z - rz * px_to_blk
+            wz = cur_wz - rz * px_to_blk
             return (wx, wy, wz)
 
         def _proj_world(wx: float, wy: float, wz: float) -> Tuple[QPointF, float]:
@@ -2063,62 +2878,120 @@ class HomeStandingCharacterRenderer:
             sc = cam.focal / zc_safe
             return (QPointF(cam.cx + xc * sc, cam.cy - yc * sc), zc)
 
-        # 1. TRUE 3D WORLD-PLANE GROUND SHADOWS projected directly onto the dirt path surface y = _PLAYER_WORLD_Y!
+        # 1. TRUE 3D WORLD-PLANE GROUND SHADOWS (fast cached AO sprite + cast poly)
         sh_y = _PLAYER_WORLD_Y + 0.004
-        # Directional cast shadow stretching along opposite of sun light_dir onto the path
         sx_off = -ld[0] * 1.15
         sz_off = -ld[2] * 0.95
         cast_world = (
-            (_PLAYER_WORLD_X - 0.34, sh_y, _PLAYER_WORLD_Z - 0.22),
-            (_PLAYER_WORLD_X + 0.34, sh_y, _PLAYER_WORLD_Z - 0.22),
-            (_PLAYER_WORLD_X + 0.42 + sx_off, sh_y, _PLAYER_WORLD_Z + 0.28 + sz_off),
-            (_PLAYER_WORLD_X - 0.26 + sx_off, sh_y, _PLAYER_WORLD_Z + 0.28 + sz_off),
+            (cur_wx - 0.34, sh_y, cur_wz - 0.22),
+            (cur_wx + 0.34, sh_y, cur_wz - 0.22),
+            (cur_wx + 0.42 + sx_off, sh_y, cur_wz + 0.28 + sz_off),
+            (cur_wx - 0.26 + sx_off, sh_y, cur_wz + 0.28 + sz_off),
         )
         cast_pts = [_proj_world(*v)[0] for v in cast_world]
         p.save()
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(8, 12, 20, 62 if not theme["is_night"] else 78))
         p.drawPolygon(QPolygonF(cast_pts))
 
-        # Crisp contact AO shadow ellipse directly under the player's planted boots on the path!
-        ao_world = []
-        for i in range(14):
-            a = (math.tau * i) / 14.0
-            ao_world.append((_PLAYER_WORLD_X + math.cos(a) * 0.42, sh_y, _PLAYER_WORLD_Z + math.sin(a) * 0.32))
-        ao_pts = [_proj_world(*v)[0] for v in ao_world]
-        center_pt = _proj_world(_PLAYER_WORLD_X, sh_y, _PLAYER_WORLD_Z)[0]
-        ao_rad = max(24.0, abs(ao_pts[0].x() - center_pt.x()) * 1.25)
-        ao_grad = QRadialGradient(center_pt, ao_rad)
-        ao_grad.setColorAt(0.0, QColor(4, 6, 12, 168))
-        ao_grad.setColorAt(0.62, QColor(4, 6, 12, 76))
-        ao_grad.setColorAt(1.0, QColor(4, 6, 12, 0))
-        p.setBrush(ao_grad)
-        p.drawPolygon(QPolygonF(ao_pts))
+        center_pt = _proj_world(cur_wx, sh_y, cur_wz)[0]
+        edge_pt = _proj_world(cur_wx + 0.44, sh_y, cur_wz)[0]
+        ao_rx = max(24.0, abs(edge_pt.x() - center_pt.x()) * 1.15)
+        ao_ry = ao_rx * 0.56
+        ao_pm = self._get_shadow_ao_pm()
+        p.drawPixmap(QRectF(center_pt.x() - ao_rx, center_pt.y() - ao_ry, ao_rx * 2.0, ao_ry * 2.0), ao_pm, QRectF(ao_pm.rect()))
         p.restore()
 
-        # 2. Authentic Living Minecraft Idle Pose + Smooth Real-Time Mouse-Following Head!
-        breath = math.sin(self._phase * 0.95) * 0.26
-        idle_sway = math.sin(self._phase * 0.72)
-        arm_float = math.cos(self._phase * 0.95)
-        # Compensate head yaw by body follow so total gaze points cleanly at the mouse cursor!
-        head_yaw = max(-48.0, min(48.0, self._look_yaw - self._body_follow_yaw * 0.85))
-        head_nod = max(-28.0, min(26.0, self._look_pitch + math.sin(self._phase * 0.95) * 1.1))
-        head_roll = max(-5.0, min(5.0, -head_yaw * 0.08 + idle_sway * 0.7))
+        # 2. Living Kinematics: Walk-In Stride OR Friendly Wave Emote OR Relaxed Mouse-Following Idle
+        if walking:
+            w_cycle = walk_u * math.tau * 3.5
+            stride = math.sin(w_cycle)
+            settle = max(0.0, min(1.0, (1.0 - walk_u) * 4.5))
+            breath = abs(math.cos(w_cycle)) * 0.72 * settle
+            head_yaw = max(-24.0, min(24.0, self._look_yaw * 0.35))
+            head_nod = 2.0 * math.sin(w_cycle * 0.5)
+            head_roll = 1.6 * stride * settle
+            lleg_swing = 32.0 * stride * settle
+            rleg_swing = -32.0 * stride * settle
+            rarm_swing = 30.0 * stride * settle
+            larm_swing = -30.0 * stride * settle
+            rarm_flare = -5.5
+            larm_flare = 5.5
+            cape_wave = 16.0 + abs(stride) * 14.0 * settle
+        else:
+            breath = math.sin(self._phase * 0.95) * 0.26
+            idle_sway = math.sin(self._phase * 0.72)
+            arm_float = math.cos(self._phase * 0.95)
+            head_yaw = max(-48.0, min(48.0, self._look_yaw - self._body_follow_yaw * 0.85))
+            head_nod = max(-28.0, min(26.0, self._look_pitch + math.sin(self._phase * 0.95) * 1.1))
+            head_roll = max(-5.0, min(5.0, -head_yaw * 0.08 + idle_sway * 0.7))
+            lleg_swing = 6.0 + idle_sway * 1.1
+            rleg_swing = -4.5 - idle_sway * 1.1
+            larm_swing = -6.5 - idle_sway * 3.0
+            larm_flare = 5.4 + arm_float * 1.5
+            cape_wave = 13.5 + math.sin(self._phase * 1.25) * 4.2
 
-        # Grounded relaxed Minecraft idle stance (natural subtle weight shift + gentle breathing arm drift)
-        lleg_swing = 6.0 + idle_sway * 1.1
-        rleg_swing = -4.5 - idle_sway * 1.1
-        rarm_swing = 8.5 + idle_sway * 3.2
-        larm_swing = -6.5 - idle_sway * 3.0
-        rarm_flare = -(5.8 + arm_float * 1.6)
-        larm_flare = 5.4 + arm_float * 1.5
-        # Positive cape_wave rotates bottom of cape (dy < 0) into local -Z (cleanly BEHIND back!)
-        cape_wave = 13.5 + math.sin(self._phase * 1.25) * 4.2
+            # Smooth 60-second friendly right-arm wave envelope (rise -> brisk 3-cycle wave -> lower)
+            if wave_u >= 0.0:
+                if wave_u < 0.16:
+                    env = math.sin((wave_u / 0.16) * (math.pi * 0.5))
+                elif wave_u > 0.82:
+                    env = math.sin(((1.0 - wave_u) / 0.18) * (math.pi * 0.5))
+                else:
+                    env = 1.0
+                wave_osc = math.sin(wave_u * math.tau * 3.6) * 20.0 * env
+                idle_rarm_sw = 8.5 + idle_sway * 3.2
+                idle_rarm_fl = -(5.8 + arm_float * 1.6)
+                rarm_swing = idle_rarm_sw + (18.0 - idle_rarm_sw) * env
+                rarm_flare = idle_rarm_fl + (-142.0 + wave_osc - idle_rarm_fl) * env
+                head_roll += -4.5 * env
+            else:
+                rarm_swing = 8.5 + idle_sway * 3.2
+                rarm_flare = -(5.8 + arm_float * 1.6)
 
         aw = 3.0 if self._variant == "slim" else 4.0
-        # Collect quads sorted by world camera depth zc DESCENDING (farthest from camera drawn FIRST!)
-        quads: List[Tuple[float, int, QImage, List[QPointF], float]] = []
+        # Collect quads: (zc_avg, layer_bias, img, pts, shade, is_cutout, warm_tint)
+        quads: List[Tuple[float, int, QImage, List[QPointF], float, bool, Optional[QColor]]] = []
+
+        def _rot_pt_local(
+            vx: float, vy: float, vz: float,
+            tilt_x: float, tilt_y: float, tilt_z: float,
+            pivot: Optional[Tuple[float, float, float]],
+        ) -> Tuple[float, float, float]:
+            if pivot is None or (abs(tilt_x) <= 0.01 and abs(tilt_y) <= 0.01 and abs(tilt_z) <= 0.01):
+                return (vx, vy, vz)
+            px0, py0, pz0 = pivot
+            dx, dy, dz = vx - px0, vy - py0, vz - pz0
+            if abs(tilt_z) > 0.01:
+                tz = math.radians(tilt_z)
+                ctz, stz = math.cos(tz), math.sin(tz)
+                dx, dy = dx * ctz - dy * stz, dx * stz + dy * ctz
+            if abs(tilt_x) > 0.01:
+                tx = math.radians(tilt_x)
+                ctx, stx = math.cos(tx), math.sin(tx)
+                dy, dz = dy * ctx - dz * stx, dy * stx + dz * ctx
+            if abs(tilt_y) > 0.01:
+                ty = math.radians(tilt_y)
+                cty, sty = math.cos(ty), math.sin(ty)
+                dx, dz = dx * cty + dz * sty, -dx * sty + dz * cty
+            return (px0 + dx, py0 + dy, pz0 + dz)
+
+        def _compute_quad_lighting(w0: Tuple[float, float, float], w1: Tuple[float, float, float], w3: Tuple[float, float, float]) -> Tuple[float, Optional[QColor]]:
+            ux, uy, uz = w1[0] - w0[0], w1[1] - w0[1], w1[2] - w0[2]
+            vx, vy, vz = w3[0] - w0[0], w3[1] - w0[1], w3[2] - w0[2]
+            nx, ny, nz = _norm((uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx))
+            ndotl = max(0.0, nx * ld[0] + ny * ld[1] + nz * ld[2])
+            # Distance & angle from flickering foreground lantern at (2.5, 2.5, -1.5)
+            tlx, tly, tlz = lan_x - w0[0], lan_y - w0[1], lan_z - w0[2]
+            ldist = math.sqrt(tlx * tlx + tly * tly + tlz * tlz) or 1.0
+            lan_ndotl = max(0.0, (nx * tlx + ny * tly + nz * tlz) / ldist)
+            att = max(0.0, min(1.0, (5.8 - ldist) / 4.2))
+            warm_amt = lan_ndotl * att * lan_flick * (0.36 if theme["is_night"] else 0.18)
+            shade = max(0.62, min(1.05, amb + (1.0 - amb) * ndotl + 0.05 + beam_boost + warm_amt * 0.22))
+            wt_alpha = int(max(0, min(58, warm_amt * (125 if theme["is_night"] else 80))))
+            wt_col = QColor(warm_col.red(), warm_col.green(), warm_col.blue(), wt_alpha) if wt_alpha > 2 else None
+            return (shade, wt_col)
 
         def _add_part(
             x0: float, y0: float, z0: float,
@@ -2130,32 +3003,20 @@ class HomeStandingCharacterRenderer:
             tilt_z: float = 0.0,
             pivot: Optional[Tuple[float, float, float]] = None,
             layer_bias: int = 0,
+            yaw_y: float = 0.0,
+            yaw_pivot: Optional[Tuple[float, float, float]] = None,
         ) -> None:
             pts = [
                 (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
                 (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
             ]
+            if yaw_pivot is not None and abs(yaw_y) > 0.01:
+                pts = [_rot_pt_local(vx, vy, vz, 0.0, yaw_y, 0.0, yaw_pivot) for (vx, vy, vz) in pts]
             if pivot is not None and (abs(tilt_x) > 0.01 or abs(tilt_y) > 0.01 or abs(tilt_z) > 0.01):
-                px, py, pz = pivot
-                tx, ty, tz = math.radians(tilt_x), math.radians(tilt_y), math.radians(tilt_z)
-                ctx, stx = math.cos(tx), math.sin(tx)
-                cty, sty = math.cos(ty), math.sin(ty)
-                ctz, stz = math.cos(tz), math.sin(tz)
-                rot_pts = []
-                for vx, vy, vz in pts:
-                    dx, dy, dz = vx - px, vy - py, vz - pz
-                    if abs(tilt_z) > 0.01:
-                        dx, dy = dx * ctz - dy * stz, dx * stz + dy * ctz
-                    if abs(tilt_x) > 0.01:
-                        dy, dz = dy * ctx - dz * stx, dy * stx + dz * ctx
-                    if abs(tilt_y) > 0.01:
-                        dx, dz = dx * cty + dz * sty, -dx * sty + dz * cty
-                    rot_pts.append((px + dx, py + dy, pz + dz))
-                pts = rot_pts
+                pts = [_rot_pt_local(vx, vy, vz, tilt_x, tilt_y, tilt_z, pivot) for (vx, vy, vz) in pts]
 
             wpts = [_local_to_world(*v) for v in pts]
             ppts = [_proj_world(*w) for w in wpts]
-            # Face vertex winding chosen so outward-facing faces have POSITIVE 2D screen area!
             fdefs = (
                 ("front", (7, 6, 5, 4)),
                 ("back", (2, 3, 0, 1)),
@@ -2165,7 +3026,7 @@ class HomeStandingCharacterRenderer:
                 ("bottom", (4, 5, 1, 0)),
             )
             for fname, (i0, i1, i2, i3) in fdefs:
-                img = face_imgs.get(fname)
+                img = face_imgs.get(fname) or face_imgs.get("all")
                 if img is None or img.isNull():
                     continue
                 p0, zc0 = ppts[i0]
@@ -2173,22 +3034,74 @@ class HomeStandingCharacterRenderer:
                 p2, zc2 = ppts[i2]
                 p3, zc3 = ppts[i3]
                 area = (p1.x() - p0.x()) * (p2.y() - p0.y()) - (p1.y() - p0.y()) * (p2.x() - p0.x())
-                if not is_overlay and area <= 0.0:
+                if (not is_overlay and area <= 1.0) or abs(area) <= 1.0:
                     continue
-                # True world-space surface normal lit by the EXACT biome sunlight direction!
-                w0, w1, w3 = wpts[i0], wpts[i1], wpts[i3]
-                ux, uy, uz = w1[0] - w0[0], w1[1] - w0[1], w1[2] - w0[2]
-                vx, vy, vz = w3[0] - w0[0], w3[1] - w0[1], w3[2] - w0[2]
-                nx, ny, nz = _norm((uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx))
-                ndotl = max(0.0, nx * ld[0] + ny * ld[1] + nz * ld[2])
-                shade = max(0.62, min(1.04, amb + (1.0 - amb) * ndotl + 0.05))
+                shade, wt_col = _compute_quad_lighting(wpts[i0], wpts[i1], wpts[i3])
                 zc_avg = (zc0 + zc1 + zc2 + zc3) * 0.25 - (0.015 if is_overlay else 0.0)
-                quads.append((zc_avg, 1 if is_overlay else layer_bias, img, [p0, p1, p2, p3], shade))
+                quads.append((zc_avg, 1 if (is_overlay and layer_bias == 0) else layer_bias, img, [p0, p1, p2, p3], shade, False, wt_col))
+
+        def _add_double_quad(
+            pts3: List[Tuple[float, float, float]],
+            img_front: QImage,
+            img_back: Optional[QImage] = None,
+            layer_bias: int = 2,
+            tilt_x: float = 0.0,
+            tilt_y: float = 0.0,
+            tilt_z: float = 0.0,
+            pivot: Optional[Tuple[float, float, float]] = None,
+            is_cutout: bool = True,
+            img_back_mir: Optional[QImage] = None,
+        ) -> None:
+            if pivot is not None and (abs(tilt_x) > 0.01 or abs(tilt_y) > 0.01 or abs(tilt_z) > 0.01):
+                pts3 = [_rot_pt_local(vx, vy, vz, tilt_x, tilt_y, tilt_z, pivot) for (vx, vy, vz) in pts3]
+            wpts = [_local_to_world(*v) for v in pts3]
+            ppts = [_proj_world(*w) for w in wpts]
+            q0, q1, q2, q3 = ppts[0][0], ppts[1][0], ppts[2][0], ppts[3][0]
+            area = (q1.x() - q0.x()) * (q2.y() - q0.y()) - (q1.y() - q0.y()) * (q2.x() - q0.x())
+            if abs(area) <= 1.2:
+                return
+            zc_avg = (ppts[0][1] + ppts[1][1] + ppts[2][1] + ppts[3][1]) * 0.25
+            if area > 0.0:
+                quads.append((zc_avg, layer_bias, img_front, [q0, q1, q2, q3], 1.0, is_cutout, None))
+            else:
+                rev_img = img_back_mir if img_back_mir is not None else (img_back or img_front)
+                quads.append((zc_avg, layer_bias, rev_img, [q1, q0, q3, q2], 1.0 if is_cutout else 0.86, is_cutout, None))
+
+        def _add_beam_3d(
+            a: Tuple[float, float, float],
+            b: Tuple[float, float, float],
+            radius: float,
+            tex: QImage,
+            layer_bias: int = 4,
+        ) -> None:
+            dx_b, dy_b, dz_b = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+            blen = math.sqrt(dx_b * dx_b + dy_b * dy_b + dz_b * dz_b) or 1.0
+            tx, ty, tz = dx_b / blen, dy_b / blen, dz_b / blen
+            up = (0.0, 1.0, 0.0) if abs(ty) < 0.9 else (1.0, 0.0, 0.0)
+            nx = ty * up[2] - tz * up[1]
+            ny = tz * up[0] - tx * up[2]
+            nz = tx * up[1] - ty * up[0]
+            nl = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+            nx, ny, nz = nx / nl, ny / nl, nz / nl
+            bx = ty * nz - tz * ny
+            by = tz * nx - tx * nz
+            bz = tx * ny - ty * nx
+            offsets = (
+                ((nx + bx) * radius, (ny + by) * radius, (nz + bz) * radius),
+                ((-nx + bx) * radius, (-ny + by) * radius, (-nz + bz) * radius),
+                ((-nx - bx) * radius, (-ny - by) * radius, (-nz - bz) * radius),
+                ((nx - bx) * radius, (ny - by) * radius, (nz - bz) * radius),
+            )
+            ring_a = [(a[0] + o[0], a[1] + o[1], a[2] + o[2]) for o in offsets]
+            ring_b = [(b[0] + o[0], b[1] + o[1], b[2] + o[2]) for o in offsets]
+            for idx_s in range(4):
+                nxt = (idx_s + 1) % 4
+                _add_double_quad([ring_a[idx_s], ring_b[idx_s], ring_b[nxt], ring_a[nxt]], tex, tex, layer_bias=layer_bias, is_cutout=False)
 
         sf = self._skin_faces
         fkeys = ("front", "back", "right", "left", "top", "bottom")
 
-        # Legs (y: 0..12, hip pivot at y=12 — planted grounded Minecraft idle stance!)
+        # Legs (y: 0..12, hip pivot at y=12)
         _add_part(-4.0, 0.0, -2.0, 0.0, 12.0, 2.0, {k: sf[f"rleg_{k}"] for k in fkeys}, tilt_x=rleg_swing, tilt_z=-1.4, pivot=(-2.0, 12.0, 0.0))
         if "rpant_front" in sf:
             _add_part(-4.24, -0.20, -2.24, 0.24, 12.24, 2.24, {k: sf[f"rpant_{k}"] for k in fkeys}, is_overlay=True, tilt_x=rleg_swing, tilt_z=-1.4, pivot=(-2.0, 12.0, 0.0))
@@ -2202,7 +3115,7 @@ class HomeStandingCharacterRenderer:
         if "jacket_front" in sf:
             _add_part(-4.28, 11.72 + breath * 0.35, -2.28, 4.28, 24.28 + breath, 2.28, {k: sf[f"jacket_{k}"] for k in fkeys}, is_overlay=True)
 
-        # Arms + Sleeves (authentic Minecraft breathing arm sway + natural outward shoulder flare!)
+        # Arms + Sleeves (wave raises & swings Right Arm overhead cheerfully!)
         r_piv = (-4.0 - aw * 0.5, 22.5 + breath, 0.0)
         _add_part(-4.0 - aw, 12.0 + breath, -2.0, -4.0, 24.0 + breath, 2.0, {k: sf[f"rarm_{k}"] for k in fkeys}, tilt_x=rarm_swing, tilt_z=rarm_flare, pivot=r_piv)
         if "rsleeve_front" in sf:
@@ -2213,13 +3126,13 @@ class HomeStandingCharacterRenderer:
         if "lsleeve_front" in sf:
             _add_part(3.76, 11.76 + breath, -2.24, 4.24 + aw, 24.24 + breath, 2.24, {k: sf[f"lsleeve_{k}"] for k in fkeys}, is_overlay=True, tilt_x=larm_swing, tilt_z=larm_flare, pivot=l_piv)
 
-        # Head + Hat (y: 24..32 — smooth mouse-following yaw/pitch + subtle expressive neck tilt!)
+        # Head + Hat (y: 24..32)
         h_piv = (0.0, 24.0 + breath, 0.0)
         _add_part(-4.0, 24.0 + breath, -4.0, 4.0, 32.0 + breath, 4.0, {k: sf[f"head_{k}"] for k in fkeys}, tilt_x=head_nod, tilt_y=head_yaw, tilt_z=head_roll, pivot=h_piv)
         _add_part(-4.38, 23.62 + breath, -4.38, 4.38, 32.38 + breath, 4.38, {k: sf[f"hat_{k}"] for k in fkeys}, is_overlay=True, tilt_x=head_nod, tilt_y=head_yaw, tilt_z=head_roll, pivot=h_piv)
 
-        # Cape cleanly BEHIND shoulders (tilt_x = +cape_wave swings bottom into local -Z away from body!)
-        if self._cape_faces.get("back") is not None:
+        # Cape cleanly BEHIND shoulders (hidden while Elytra Sync is active so cape & Elytra never overlap!)
+        if self._cape_faces.get("back") is not None and not self._pro_elytra_sync:
             cf = {
                 "back": self._cape_faces["back"],
                 "front": self._cape_faces["front"],
@@ -2234,13 +3147,179 @@ class HomeStandingCharacterRenderer:
                 pivot=(0.0, 23.6 + breath, -2.42),
             )
 
+        # 3. Wardrobe PRO 3D Cosmetics & Elytra Sync (rendered right inside the 3D village!)
+        cos_kind = self._pro_cosmetic_3d
+        # Elytra Sync (folded 3D wings mirroring cape texture behind shoulders)
+        if self._pro_elytra_sync and self._cape_elytra_faces.get("left") is not None and self._cape_elytra_faces.get("right") is not None:
+            w_l = self._cape_elytra_faces["left"]
+            w_r = self._cape_elytra_faces["right"]
+            for side in (-1.0, 1.0):
+                wc = w_l if side < 0 else w_r
+                piv_e = (side * 1.4, 23.4 + breath, -2.8)
+                x0_e = (side * 1.6) - (0.0 if side > 0 else 4.8)
+                _add_part(
+                    x0_e, 9.8 + breath, -3.65,
+                    x0_e + 4.8, 23.4 + breath, -2.90,
+                    {"all": wc},
+                    layer_bias=2,
+                    tilt_x=+10.0,
+                    tilt_z=side * 12.0,
+                    pivot=piv_e,
+                )
+
+        if cos_kind != "None":
+            cos_tex = self._get_cosmetic_textures(self._pro_cosmetic_color)
+
+            if cos_kind == "Royal Crown":
+                c_band = cos_tex["crown_band"]
+                c_spire = cos_tex["crown_spire"]
+                c_velvet = cos_tex["crown_velvet"]
+                _add_part(
+                    -4.62, 31.62 + breath, -4.62,
+                    4.62, 33.35 + breath, 4.62,
+                    {"front": c_band, "back": c_band, "left": c_band, "right": c_band, "top": c_velvet, "bottom": c_velvet},
+                    layer_bias=3, tilt_x=head_nod, tilt_y=head_yaw, tilt_z=head_roll, pivot=h_piv,
+                )
+                spire_coords = (
+                    (-4.65, -4.65, 1.45, True), (3.20, -4.65, 1.45, True),
+                    (-4.65, 3.20, 1.45, True), (3.20, 3.20, 1.45, True),
+                    (-0.78, -4.65, 1.56, False), (-0.78, 3.09, 1.56, False),
+                    (-4.65, -0.78, 1.56, False), (3.09, -0.78, 1.56, False),
+                )
+                for sx, sz, sw, is_corner in spire_coords:
+                    sh = 1.72 if is_corner else 2.05
+                    _add_part(
+                        sx, 33.35 + breath, sz,
+                        sx + sw, 33.35 + sh + breath, sz + sw,
+                        {"all": c_spire},
+                        layer_bias=4, tilt_x=head_nod, tilt_y=head_yaw, tilt_z=head_roll, pivot=h_piv,
+                    )
+
+            elif cos_kind == "Halo":
+                h_seg = cos_tex["halo_seg"]
+                bob_h = math.sin(self._phase * 1.4) * 0.25
+                spin_h = (self._phase * 0.35) % math.tau
+                ring_r = 4.65
+                segs = 8
+                for idx_h in range(segs):
+                    ang_m = ((idx_h + 0.5) / segs) * math.tau + spin_h
+                    seg_len = 2.0 * ring_r * math.tan(math.pi / segs) * 0.96
+                    cx_h = math.cos(ang_m) * ring_r
+                    cz_h = math.sin(ang_m) * ring_r
+                    _add_part(
+                        cx_h - seg_len * 0.5, 34.15 + breath + bob_h, cz_h - 0.45,
+                        cx_h + seg_len * 0.5, 34.87 + breath + bob_h, cz_h + 0.45,
+                        {"all": h_seg},
+                        layer_bias=3,
+                        tilt_x=head_nod, tilt_y=head_yaw, tilt_z=head_roll, pivot=h_piv,
+                        yaw_y=-math.degrees(ang_m) + 90.0, yaw_pivot=(cx_h, 34.5 + breath, cz_h),
+                    )
+                h_spk = cos_tex["halo_spark"]
+                for idx_s in range(4):
+                    ang_s = (idx_s / 4.0) * math.tau - spin_h * 1.4
+                    sx_s = math.cos(ang_s) * 5.7
+                    sz_s = math.sin(ang_s) * 5.7
+                    sy_s = 34.55 + breath + bob_h + math.sin(self._phase * 2.0 + idx_s) * 0.36
+                    _add_double_quad(
+                        [(sx_s - 0.7, sy_s + 0.7, sz_s), (sx_s + 0.7, sy_s + 0.7, sz_s), (sx_s + 0.7, sy_s - 0.7, sz_s), (sx_s - 0.7, sy_s - 0.7, sz_s)],
+                        h_spk, h_spk, layer_bias=4,
+                        tilt_x=head_nod, tilt_y=head_yaw, tilt_z=head_roll, pivot=h_piv,
+                        is_cutout=True,
+                    )
+
+            elif cos_kind == "Dragon Wings":
+                d_bone = cos_tex["dragon_bone"]
+                d_mem = cos_tex["dragon_mem"]
+                d_mem_b = cos_tex["dragon_mem_back"]
+                d_mem_bm = cos_tex["dragon_mem_back_mir"]
+                flap_spd = 2.6 if walking else 1.25
+                flap = math.sin(self._phase * flap_spd) * (1.7 if walking else 1.15)
+                for side in (-1.0, 1.0):
+                    sh_pt = (side * 2.1, 22.8 + breath, -2.4)
+                    elb = (side * 6.8, 26.6 + breath + flap * 0.45, -5.0)
+                    tip = (side * 15.2, 27.9 + breath + flap, -7.8)
+                    mid_f = (side * 11.4, 16.2 + breath + flap * 0.65, -6.5)
+                    inn_f = (side * 6.8, 14.4 + breath + flap * 0.3, -5.0)
+                    root_l = (side * 2.1, 16.0 + breath, -2.4)
+                    _add_beam_3d(sh_pt, elb, 0.56, d_bone, layer_bias=4)
+                    _add_beam_3d(elb, tip, 0.44, d_bone, layer_bias=4)
+                    _add_beam_3d(elb, mid_f, 0.32, d_bone, layer_bias=4)
+                    _add_beam_3d(elb, inn_f, 0.30, d_bone, layer_bias=4)
+                    _add_beam_3d(elb, (side * 7.1, 28.2 + breath + flap * 0.5, -5.3), 0.34, d_bone, layer_bias=4)
+                    _add_double_quad([sh_pt, elb, inn_f, root_l], d_mem, d_mem_b, layer_bias=3, is_cutout=True, img_back_mir=d_mem_bm)
+                    _add_double_quad([elb, tip, mid_f, inn_f], d_mem, d_mem_b, layer_bias=3, is_cutout=True, img_back_mir=d_mem_bm)
+
+            elif cos_kind == "Angel Wings":
+                a_prim = cos_tex["angel_prim"]
+                a_prim_b = cos_tex["angel_prim_back"]
+                a_prim_bm = cos_tex["angel_prim_back_mir"]
+                a_cov = cos_tex["angel_cov"]
+                a_cov_b = cos_tex["angel_cov_back"]
+                a_cov_bm = cos_tex["angel_cov_back_mir"]
+                flap_spd = 2.5 if walking else 1.25
+                flap = math.sin(self._phase * flap_spd) * (1.45 if walking else 1.0)
+                for side in (-1.0, 1.0):
+                    sh_pt = (side * 2.0, 22.9 + breath, -2.45)
+                    up_out = (side * 13.8, 28.0 + breath + flap, -7.2)
+                    lo_out = (side * 12.6, 13.2 + breath + flap * 0.55, -6.6)
+                    lo_in = (side * 2.2, 14.8 + breath, -2.8)
+                    _add_double_quad([sh_pt, up_out, lo_out, lo_in], a_prim, a_prim_b, layer_bias=3, is_cutout=True, img_back_mir=a_prim_bm)
+                    c_sh = (side * 2.2, 23.4 + breath, -2.75)
+                    c_out = (side * 9.8, 26.8 + breath + flap * 0.65, -6.4)
+                    c_lo = (side * 9.0, 18.8 + breath + flap * 0.4, -5.8)
+                    c_in = (side * 2.3, 19.4 + breath, -3.0)
+                    _add_double_quad([c_sh, c_out, c_lo, c_in], a_cov, a_cov_b, layer_bias=4, is_cutout=True, img_back_mir=a_cov_bm)
+
+            elif cos_kind == "Shoulder Companion":
+                bob_c = math.sin(self._phase * 1.8) * 0.60
+                cy_c = 27.4 + breath + bob_c
+                # Shift slightly higher during right-arm wave so companion never clips raised forearm
+                if wave_u >= 0.0:
+                    cy_c += 1.6
+                cx_c = -7.2
+                cz_c = 0.4
+                c_face = cos_tex["comp_face"]
+                c_side = cos_tex["comp_side"]
+                c_body = cos_tex["comp_body"]
+                c_wing = cos_tex["comp_wing"]
+                c_wing_m = cos_tex["comp_wing_mir"]
+                _add_part(
+                    cx_c - 1.8, cy_c - 1.8, cz_c - 1.8,
+                    cx_c + 1.8, cy_c + 1.8, cz_c + 1.8,
+                    {"front": c_face, "back": c_side, "left": c_side, "right": c_side, "top": c_side, "bottom": c_side},
+                    layer_bias=3, yaw_y=12.0, yaw_pivot=(cx_c, cy_c, cz_c),
+                )
+                for es in (-1.05, 0.35):
+                    _add_part(
+                        cx_c + es, cy_c + 1.75, cz_c - 0.35,
+                        cx_c + es + 0.75, cy_c + 2.65, cz_c + 0.40,
+                        {"all": c_side}, layer_bias=4, yaw_y=12.0, yaw_pivot=(cx_c, cy_c, cz_c),
+                    )
+                _add_part(
+                    cx_c - 1.15, cy_c - 4.45, cz_c - 0.95,
+                    cx_c + 1.15, cy_c - 1.85, cz_c + 0.95,
+                    {"all": c_body}, layer_bias=3, yaw_y=12.0, yaw_pivot=(cx_c, cy_c, cz_c),
+                )
+                w_flap = math.sin(self._phase * 4.2) * 0.70
+                for ws in (-1.0, 1.0):
+                    _add_double_quad(
+                        [
+                            (cx_c + ws * 0.5, cy_c - 1.9, cz_c - 1.0),
+                            (cx_c + ws * 3.1, cy_c - 0.6 + w_flap, cz_c - 2.3),
+                            (cx_c + ws * 2.8, cy_c - 3.6 + w_flap * 0.6, cz_c - 2.1),
+                            (cx_c + ws * 0.6, cy_c - 3.8, cz_c - 1.0),
+                        ],
+                        c_wing, c_wing, layer_bias=4, is_cutout=True, img_back_mir=c_wing_m,
+                    )
+
         # Painter's sort: FARTHEST camera depth zc first, base layers before overlays
         quads.sort(key=lambda q: (-q[0], q[1]))
-        for _zc, _lb, img, pts, sh in quads:
-            self._draw_quad(p, img, pts, sh)
+        for _zc, _lb, img, pts, sh, is_cut, wt_col in quads:
+            self._draw_quad(p, img, pts, sh, is_cutout=is_cut, warm_tint=wt_col)
 
-        # Crisp floating `[username  You]` nametag directly above the player's world-projected head!
-        head_top_pt = _proj_world(*_local_to_world(0.0, 32.8 + breath, 0.0))[0]
+        # Crisp floating `[username  You]` nametag directly above head/crown/halo!
+        top_ly = 36.2 if cos_kind in ("Royal Crown", "Halo") else 32.8
+        head_top_pt = _proj_world(*_local_to_world(0.0, top_ly + breath, 0.0))[0]
         self._paint_nametag_pill(p, head_top_pt.x(), head_top_pt.y())
 
     def paint_in_rect(self, p: QPainter, target: QRectF) -> None:

@@ -74,7 +74,7 @@ export default function App() {
   const [notifications, setNotifications] = useState([
     {
       id: 'n1',
-      text: 'LowCore v1.3.3 active — Safe Multiplayer Mode protects against flagged anticheat mods.',
+      text: 'LowCore v1.3.4 active — Safe Multiplayer Mode protects against flagged anticheat mods.',
       time: 'Just now',
     },
     {

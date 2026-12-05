@@ -275,7 +275,7 @@ class FirstRunOnboardingOverlay(QWidget):
         outer.addWidget(title)
 
         sub = QLabel(
-            "First, connect your Minecraft account or create an Offline profile so LowCore can launch your game and load your skin."
+            "First, connect your Minecraft account or create a Cracked profile so LowCore can launch your game and load your skin."
         )
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sub.setWordWrap(True)
@@ -378,10 +378,10 @@ class FirstRunOnboardingOverlay(QWidget):
         off_hdr.addWidget(off_ico)
         off_t_col = QVBoxLayout()
         off_t_col.setSpacing(2)
-        off_ttl = QLabel("Offline Profile")
+        off_ttl = QLabel("Cracked Profile")
         off_ttl.setFont(_ofont(13, 800))
         off_ttl.setStyleSheet("color: #FFFFFF; background: transparent;")
-        off_sub = QLabel("Jump straight into singleplayer or LAN worlds with a custom username")
+        off_sub = QLabel("Jump straight into singleplayer or cracked / LAN worlds with a custom username")
         off_sub.setWordWrap(True)
         off_sub.setFont(_ofont(8, 500))
         off_sub.setStyleSheet("color: #9A9FA8; background: transparent;")
@@ -392,7 +392,7 @@ class FirstRunOnboardingOverlay(QWidget):
 
         self.offline_input = QLineEdit()
         self.offline_input.setObjectName("obInput")
-        self.offline_input.setPlaceholderText("Minecraft username (3–16: letters, numbers, _)")
+        self.offline_input.setPlaceholderText("Cracked username (3–16: letters, numbers, _)")
         self.offline_input.setMaxLength(16)
         self.offline_input.setValidator(
             QRegularExpressionValidator(QRegularExpression(r"^[A-Za-z0-9_]{0,16}$"), self.offline_input)
@@ -401,7 +401,7 @@ class FirstRunOnboardingOverlay(QWidget):
         self.offline_input.returnPressed.connect(self._create_offline_account)
         off_l.addWidget(self.offline_input)
 
-        self.btn_create_offline = QPushButton("Create Offline Account")
+        self.btn_create_offline = QPushButton("Create Cracked Account")
         self.btn_create_offline.setObjectName("obSecondaryBtn")
         self.btn_create_offline.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_create_offline.setFixedHeight(42)
@@ -843,14 +843,20 @@ class FirstRunOnboardingOverlay(QWidget):
             self.offline_err_lbl.show()
             return
         self.offline_err_lbl.hide()
-        acc = {
-            "name": raw,
-            "type": "offline",
-            "id": f"offline-{raw.lower()}",
-            "access_token": "0",
-        }
+        try:
+            from core.auth_service import AuthService
+            acc = AuthService.create_offline_account(raw)
+        except Exception:
+            import uuid
+            acc = {
+                "name": raw,
+                "type": "offline",
+                "id": str(uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{raw}")),
+                "access_token": "0",
+                "refresh_token": "",
+            }
         self.account_created.emit(acc)
-        self._mark_account_ready(raw, "Offline")
+        self._mark_account_ready(raw, "Cracked")
 
     # ------------------------------------------------------------------ Step 2: Instance Actions
 
@@ -960,12 +966,23 @@ class FirstRunOnboardingOverlay(QWidget):
             self.instances_imported.emit(created)
         self._close_and_finish()
 
-    def _close_and_finish(self) -> None:
-        if self._ms_worker is not None:
+    def shutdown_workers(self) -> None:
+        for attr in ("_ms_worker", "_ver_worker", "_scan_worker"):
+            w = getattr(self, attr, None)
+            if w is None:
+                continue
             try:
-                if hasattr(self._ms_worker, "cancel"):
-                    self._ms_worker.cancel()
-            except Exception:
+                if hasattr(w, "cancel"):
+                    w.cancel()
+                w.requestInterruption()
+                w.quit()
+                if w.isRunning():
+                    w.wait(550)
+            except RuntimeError:
                 pass
+            setattr(self, attr, None)
+
+    def _close_and_finish(self) -> None:
+        self.shutdown_workers()
         self.hide()
         self.onboarding_finished.emit()

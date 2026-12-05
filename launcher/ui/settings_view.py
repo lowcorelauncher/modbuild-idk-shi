@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -105,7 +106,8 @@ LANG_OPTIONS = [(label, code) for code, label, _desc in LANGUAGE_META]
 @lru_cache(maxsize=64)
 def _sfont(pt: int, wt: int = 500) -> QFont:
     f = QFont()
-    f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Plus Jakarta Sans", "Inter", "Sans Serif"])
+    f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Plus Jakarta Sans", "Inter", "Arial", "Noto Sans"])
+    f.setStyleHint(QFont.StyleHint.SansSerif)
     f.setPointSize(pt)
     f.setWeight(QFont.Weight(wt))
     f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
@@ -504,6 +506,7 @@ class BuiltInSettingsView(QWidget):
         self.chk_res.toggled.connect(lambda _c=False: self._mark_dirty())
         self.res_w.valueChanged.connect(lambda _v=0: self._mark_dirty())
         self.res_h.valueChanged.connect(lambda _v=0: self._mark_dirty())
+        self.custom_jvm_in.textChanged.connect(lambda: self._mark_dirty())
 
         self.chk_rpc.toggled.connect(self._on_rpc_master_toggled)
         for _tg in (
@@ -819,6 +822,39 @@ class BuiltInSettingsView(QWidget):
         res_row.addWidget(self.res_h)
         res_row.addStretch(1)
         cl.addLayout(res_row)
+
+        jvm_hdr = QHBoxLayout()
+        jvm_hdr.setSpacing(8)
+        self._lbl_custom_jvm = self._field_lbl("Custom Java (JVM) Arguments")
+        jvm_hdr.addWidget(self._lbl_custom_jvm)
+        jvm_hdr.addStretch(1)
+        self._btn_clear_jvm = QPushButton("Clear")
+        self._btn_clear_jvm.setObjectName("ghostBtn")
+        self._btn_clear_jvm.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_clear_jvm.setFixedHeight(26)
+        self._btn_clear_jvm.clicked.connect(lambda: self.custom_jvm_in.clear())
+        jvm_hdr.addWidget(self._btn_clear_jvm)
+        cl.addLayout(jvm_hdr)
+
+        self.custom_jvm_in = QPlainTextEdit()
+        self.custom_jvm_in.setPlaceholderText(
+            "-Xms512M -Xmx2G -XX:+UseG1GC -XX:+ParallelRefProcEnabled ... (Leave blank to use LowCore auto-tuning)"
+        )
+        _jvm_font = QFont()
+        _jvm_font.setFamilies(["Cascadia Mono", "Consolas", "JetBrains Mono", "DejaVu Sans Mono", "Segoe UI"])
+        _jvm_font.setPointSize(9)
+        self.custom_jvm_in.setFont(_jvm_font)
+        self.custom_jvm_in.setTabChangesFocus(True)
+        self.custom_jvm_in.setFixedHeight(78)
+        cl.addWidget(self.custom_jvm_in)
+
+        self._lbl_custom_jvm_hint = QLabel(
+            "Optional. Paste space-separated Java flags here; custom -Xms, -Xmx, and GC flags safely override LowCore's auto-tuned defaults."
+        )
+        self._lbl_custom_jvm_hint.setFont(_sfont(8, 500))
+        self._lbl_custom_jvm_hint.setObjectName("cardSub")
+        self._lbl_custom_jvm_hint.setWordWrap(True)
+        cl.addWidget(self._lbl_custom_jvm_hint)
 
         lay.addWidget(self._perf_card)
 
@@ -1348,6 +1384,20 @@ class BuiltInSettingsView(QWidget):
         self._lbl_cpu_threads.setText(_st("ui_cpu_threads", "CPU Threads (0 = Auto)"))
         self._lbl_custom_res.setText(_st("ui_custom_res", "Custom Game Resolution"))
         self.chk_res.setText(_st("ui_override_res", "Override Window Size"))
+        self._lbl_custom_jvm.setText(_st("ui_custom_jvm", "Custom Java (JVM) Arguments"))
+        self._btn_clear_jvm.setText(_bt(_st("ui_clear", "Clear")))
+        self.custom_jvm_in.setPlaceholderText(
+            _st(
+                "ui_custom_jvm_ph",
+                "-Xms512M -Xmx2G -XX:+UseG1GC -XX:+ParallelRefProcEnabled ... (Leave blank to use LowCore auto-tuning)",
+            )
+        )
+        self._lbl_custom_jvm_hint.setText(
+            _st(
+                "ui_custom_jvm_hint",
+                "Optional. Paste space-separated Java flags here; custom -Xms, -Xmx, and GC flags safely override LowCore's auto-tuned defaults.",
+            )
+        )
         self._lowcore_mod_card._title_lbl.setText(_st("ui_disable_lowcore_title", "LowCore In-Game Client Mod (lowcore.jar)"))
         self._lowcore_mod_card._sub_lbl.setText(_st("ui_disable_lowcore_sub", "Controls whether LowCore injects its bundled lowcore.jar mod on launch for FPS optimizations and the R-Shift Mod Menu."))
         self.chk_disable_lowcore.setText(_st("ui_disable_lowcore_toggle", "Disable bundled lowcore.jar mod on launch"))
@@ -1458,8 +1508,8 @@ class BuiltInSettingsView(QWidget):
             f"QFrame#codePillBox, QLabel#codePillBox {{ background: {_rgba(t['input_bg'], 0.84)}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 10px; padding: 10px 12px; }}"
             f"QLabel#cardTitle {{ color: {t['text']}; background: transparent; }}"
             f"QLabel#cardSub {{ color: {t['text_sub']}; background: transparent; }}"
-            f"QLineEdit, QSpinBox {{ background: {t['input_bg']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 6px 12px; }}"
-            f"QLineEdit:focus, QSpinBox:focus {{ border-color: {ac}; }}"
+            f"QLineEdit, QPlainTextEdit, QSpinBox {{ background: {t['input_bg']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 6px 12px; }}"
+            f"QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus {{ border-color: {ac}; }}"
             f"QPushButton {{ background: {t['pill_bg']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 0 15px; font-weight: 700; }}"
             f"QPushButton:hover {{ background: {t['pill_hover']}; border-color: {_rgba(ac, 0.45)}; }}"
             f"QPushButton#ghostBtn {{ background: transparent; color: {t['text_sub']}; border: 1px solid {_rgba(t['text_sub'], 0.22)}; padding: 0 10px; }}"
@@ -1523,6 +1573,7 @@ class BuiltInSettingsView(QWidget):
             self.chk_res.setChecked(bool(self.cfg.get("custom_resolution_enabled", False)))
             self.res_w.setValue(int(self.cfg.get("custom_res_width", 1280) or 1280))
             self.res_h.setValue(int(self.cfg.get("custom_res_height", 720) or 720))
+            self.custom_jvm_in.setPlainText(str(self.cfg.get("custom_jvm_args", "") or ""))
 
             dis_lc = bool(self.cfg.get("disable_lowcore_mod", False))
             self.chk_disable_lowcore.setChecked(dis_lc)
@@ -1589,6 +1640,7 @@ class BuiltInSettingsView(QWidget):
         self.cfg.set("custom_resolution_enabled", self.chk_res.isChecked())
         self.cfg.set("custom_res_width", int(self.res_w.value()))
         self.cfg.set("custom_res_height", int(self.res_h.value()))
+        self.cfg.set("custom_jvm_args", self.custom_jvm_in.toPlainText().strip())
         self.cfg.set("disable_lowcore_mod", self.chk_disable_lowcore.isChecked())
 
         rpc_on = self.chk_rpc.isChecked()
@@ -1915,3 +1967,17 @@ class BuiltInSettingsView(QWidget):
         self.btn_apply_upd.setEnabled(False)
         self.upd_status.setText("Preparing LowCore update...")
         self.apply_update_requested.emit()
+
+    def shutdown_workers(self) -> None:
+        w = getattr(self, "_login_worker", None)
+        if w is not None:
+            try:
+                if hasattr(w, "cancel"):
+                    w.cancel()
+                w.requestInterruption()
+                w.quit()
+                if w.isRunning():
+                    w.wait(600)
+            except RuntimeError:
+                pass
+            self._login_worker = None

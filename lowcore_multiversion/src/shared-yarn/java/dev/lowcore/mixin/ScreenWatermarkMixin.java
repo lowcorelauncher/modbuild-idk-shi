@@ -1,5 +1,6 @@
 package dev.lowcore.mixin;
 
+import dev.lowcore.gui.ClickGuiScreen;
 import dev.lowcore.gui.ScreenWatermark;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.GameMenuScreen;
@@ -11,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Renders the bottom-right LowCore watermark on Inventory (E / containers) and Pause (ESC) screens. */
+/** Renders the bottom-right LowCore watermark and one-time first-launch menu hint on screens. */
 @Mixin(Screen.class)
 public abstract class ScreenWatermarkMixin {
     @Shadow public int width;
@@ -20,6 +21,9 @@ public abstract class ScreenWatermarkMixin {
     @Inject(method = "render(Lnet/minecraft/client/gui/DrawContext;IIF)V", at = @At("TAIL"), require = 0)
     private void lowcore$renderWatermark(DrawContext ctx, int mouseX, int mouseY, float delta, CallbackInfo ci) {
         Object self = this;
+        if (!(self instanceof ClickGuiScreen)) {
+            ScreenWatermark.renderFirstLaunchHint(ctx, this.width, this.height, false);
+        }
         boolean isPause = self instanceof GameMenuScreen;
         boolean isInv = self instanceof HandledScreen<?>;
         if (!isPause && !isInv) return;

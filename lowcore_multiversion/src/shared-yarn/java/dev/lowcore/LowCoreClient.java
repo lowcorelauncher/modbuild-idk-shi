@@ -12,6 +12,7 @@ import dev.lowcore.cosmetic.SkinManager;
 import dev.lowcore.gui.ClickGuiScreen;
 import dev.lowcore.gui.GuiUtil;
 import dev.lowcore.gui.RoundedCornerLut;
+import dev.lowcore.gui.ScreenWatermark;
 import dev.lowcore.replay.ReplayEngine;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
@@ -73,11 +74,14 @@ public final class LowCoreClient implements ClientModInitializer {
                 syncPresence(client);
             }
             while (menuKey.wasPressed()) {
+                ConfigManager.markWelcomeHintShown();
                 client.setScreen(new ClickGuiScreen(false));
             }
             while (hudEditorKey.wasPressed()) {
+                ConfigManager.markWelcomeHintShown();
                 client.setScreen(new ClickGuiScreen(true));
             }
+            ScreenWatermark.tickWelcome(client);
             ModuleManager.tick(client);
         });
 

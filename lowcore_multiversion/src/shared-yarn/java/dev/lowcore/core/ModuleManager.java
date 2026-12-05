@@ -1,6 +1,7 @@
 package dev.lowcore.core;
 
 import dev.lowcore.gui.GuiUtil;
+import dev.lowcore.gui.ScreenWatermark;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
@@ -165,6 +166,7 @@ public final class ModuleManager {
             int ry = m.resolvedY(sh);
             drawHudModule(context, m, rx, ry, m.scale, m.hudPanel, false);
         }
+        ScreenWatermark.renderFirstLaunchHint(context, sw, sh, true);
     }
 
     public static void drawHudModule(DrawContext context, Module m, int x, int y, float scale, boolean drawPanel, boolean selectedInEditor) {

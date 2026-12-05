@@ -135,6 +135,15 @@ public final class VersionCosmeticBridge {
         }
     }
 
+    private static int mixRgb(int a, int b, float t) {
+        int r1 = (a >>> 16) & 0xFF, g1 = (a >>> 8) & 0xFF, b1 = a & 0xFF;
+        int r2 = (b >>> 16) & 0xFF, g2 = (b >>> 8) & 0xFF, b2 = b & 0xFF;
+        int r = Math.max(0, Math.min(255, Math.round(r1 + (r2 - r1) * t)));
+        int g = Math.max(0, Math.min(255, Math.round(g1 + (g2 - g1) * t)));
+        int bl = Math.max(0, Math.min(255, Math.round(b1 + (b2 - b1) * t)));
+        return 0xFF000000 | (r << 16) | (g << 8) | bl;
+    }
+
     private static void render3dCosmetic(MinecraftClient mc, int style, int argb) {
         double px = mc.player.getX();
         double py = mc.player.getY();
@@ -151,79 +160,105 @@ public final class VersionCosmeticBridge {
         OptimizationEngine.bypassParticleCull = true;
         try {
             switch (style) {
-                case 1 -> { // Halo
-                    for (int i = 0; i < 8; i++) {
-                        double a = (i / 8.0) * Math.PI * 2.0 + t * 0.8;
-                        addDust(mc, px + Math.cos(a) * 0.30, py + h + 0.34 + bob, pz + Math.sin(a) * 0.30,
-                                0, 0, 0, argb, 0.65f);
-                    }
-                }
-                case 2 -> { // Royal Crown
-                    for (int i = 0; i < 8; i++) {
-                        double a = (i / 8.0) * Math.PI * 2.0;
-                        double cx = px + Math.cos(a) * 0.27;
-                        double cz = pz + Math.sin(a) * 0.27;
-                        addDust(mc, cx, py + h + 0.06, cz, 0, 0, 0, argb, 0.6f);
+                case 1 -> { // Multi-tone celestial Halo with inner white core + orbiting sparkles
+                    int innerCore = mixRgb(argb, 0xFFFFF8DC, 0.72f);
+                    for (int i = 0; i < 10; i++) {
+                        double a = (i / 10.0) * Math.PI * 2.0 + t * 0.7;
+                        addDust(mc, px + Math.cos(a) * 0.31, py + h + 0.34 + bob, pz + Math.sin(a) * 0.31,
+                                0, 0, 0, argb, 0.56f);
                         if ((i & 1) == 0) {
-                            addDust(mc, cx, py + h + 0.20, cz, 0, 0, 0, 0xFFFFE566, 0.72f);
+                            addDust(mc, px + Math.cos(a) * 0.25, py + h + 0.35 + bob, pz + Math.sin(a) * 0.25,
+                                    0, 0, 0, innerCore, 0.44f);
                         }
                     }
+                    double spAng = -t * 1.4;
+                    addDust(mc, px + Math.cos(spAng) * 0.40, py + h + 0.38 + bob, pz + Math.sin(spAng) * 0.40,
+                            0, 0, 0, 0xFFFFFFFF, 0.45f);
                 }
-                case 3 -> { // Dragon Wings
+                case 2 -> { // Royal Crown: brushed gold band, ruby/emerald/sapphire/accent gems, crimson velvet & spires
+                    int[] gems = {0xFFEF4444, 0xFF10B981, 0xFF38BDF8, argb};
+                    for (int i = 0; i < 8; i++) {
+                        double a = (i / 8.0) * Math.PI * 2.0;
+                        double cx = px + Math.cos(a) * 0.28;
+                        double cz = pz + Math.sin(a) * 0.28;
+                        addDust(mc, cx, py + h + 0.06, cz, 0, 0, 0, (i & 1) == 0 ? 0xFFF59E0B : 0xFFD97706, 0.54f);
+                        if ((i & 1) == 0) {
+                            addDust(mc, cx, py + h + 0.14, cz, 0, 0, 0, gems[(i / 2) % 4], 0.46f);
+                            addDust(mc, cx, py + h + 0.23, cz, 0, 0, 0, 0xFFFDE68A, 0.52f);
+                        }
+                    }
+                    addDust(mc, px, py + h + 0.09, pz, 0, 0, 0, mixRgb(0xFF7F1D1D, argb, 0.35f), 0.72f);
+                }
+                case 3 -> { // Dragon Wings: charcoal/obsidian bone arm + shaded veined leather membrane
                     double bx = px - fwdX * 0.24;
                     double bz = pz - fwdZ * 0.24;
                     double by = py + h * 0.68;
+                    int darkLeather = mixRgb(0xFF141722, argb, 0.28f);
                     for (int s = -1; s <= 1; s += 2) {
                         for (int k = 1; k <= 4; k++) {
-                            double span = k * 0.22;
+                            double span = k * 0.23;
                             double arch = Math.sin(k * 0.65) * 0.26 - (k * 0.04);
-                            double back = k * 0.08;
+                            double back = k * 0.09;
                             addDust(mc,
                                     bx + rightX * (s * span) - fwdX * back,
-                                    by + arch + bob * 0.6,
+                                    by + arch + 0.06 + bob * 0.6,
                                     bz + rightZ * (s * span) - fwdZ * back,
-                                    0, 0, 0, argb, 0.76f);
+                                    0, 0, 0, 0xFF1E2433, 0.64f);
+                            addDust(mc,
+                                    bx + rightX * (s * span * 0.94) - fwdX * (back + 0.03),
+                                    by + arch - 0.12 + bob * 0.6,
+                                    bz + rightZ * (s * span * 0.94) - fwdZ * (back + 0.03),
+                                    0, 0, 0, argb, 0.58f);
                             if (k >= 2) {
                                 addDust(mc,
-                                        bx + rightX * (s * span * 0.92) - fwdX * (back + 0.06),
-                                        by + arch - 0.24 + bob * 0.6,
-                                        bz + rightZ * (s * span * 0.92) - fwdZ * (back + 0.06),
-                                        0, 0, 0, 0xFF1F2430, 0.68f);
+                                        bx + rightX * (s * span * 0.88) - fwdX * (back + 0.06),
+                                        by + arch - 0.29 + bob * 0.6,
+                                        bz + rightZ * (s * span * 0.88) - fwdZ * (back + 0.06),
+                                        0, 0, 0, darkLeather, 0.62f);
                             }
                         }
                     }
                 }
-                case 4 -> { // Angel Wings
+                case 4 -> { // Angel Wings: layered ivory/pearl flight plumes + slate covert shading + tinted tips
                     double bx = px - fwdX * 0.24;
                     double bz = pz - fwdZ * 0.24;
                     double by = py + h * 0.70;
+                    int tipCol = mixRgb(0xFFE2E8F0, argb, 0.38f);
                     for (int s = -1; s <= 1; s += 2) {
                         for (int k = 1; k <= 4; k++) {
-                            double span = k * 0.21;
+                            double span = k * 0.22;
                             double lift = k * 0.10;
-                            double back = k * 0.07;
+                            double back = k * 0.08;
                             addDust(mc,
                                     bx + rightX * (s * span) - fwdX * back,
-                                    by + lift + bob,
+                                    by + lift + 0.05 + bob,
                                     bz + rightZ * (s * span) - fwdZ * back,
-                                    0, 0, 0, 0xFFF8FAFC, 0.78f);
+                                    0, 0, 0, 0xFFFFFFFF, 0.68f);
+                            addDust(mc,
+                                    bx + rightX * (s * span * 0.90) - fwdX * (back + 0.03),
+                                    by + lift - 0.12 + bob,
+                                    bz + rightZ * (s * span * 0.90) - fwdZ * (back + 0.03),
+                                    0, 0, 0, 0xFFCBD5E1, 0.58f);
                             if (k >= 2) {
                                 addDust(mc,
-                                        bx + rightX * (s * span * 0.85) - fwdX * (back + 0.04),
-                                        by + lift - 0.22 + bob,
-                                        bz + rightZ * (s * span * 0.85) - fwdZ * (back + 0.04),
-                                        0, 0, 0, argb, 0.68f);
+                                        bx + rightX * (s * span * 0.82) - fwdX * (back + 0.05),
+                                        by + lift - 0.28 + bob,
+                                        bz + rightZ * (s * span * 0.82) - fwdZ * (back + 0.05),
+                                        0, 0, 0, tipCol, 0.54f);
                             }
                         }
                     }
                 }
-                case 5 -> { // Shoulder Companion
-                    double sx = px + rightX * 0.44 - fwdX * 0.08;
-                    double sy = py + h * 0.76 + bob * 1.6;
-                    double sz = pz + rightZ * 0.44 - fwdZ * 0.08;
-                    addDust(mc, sx, sy, sz, 0, 0, 0, argb, 1.0f);
-                    addDust(mc, sx + rightX * 0.11, sy + 0.08, sz + rightZ * 0.11, 0, 0, 0, 0xFFFFFFFF, 0.55f);
-                    addDust(mc, sx - rightX * 0.11, sy + 0.08, sz - rightZ * 0.11, 0, 0, 0, 0xFFFFFFFF, 0.55f);
+                case 5 -> { // Shoulder Companion: shaded voxel body + bright eyes + flapping pearl wings
+                    double sx = px + rightX * 0.44 - fwdX * 0.06;
+                    double sy = py + h * 0.78 + bob * 1.6;
+                    double sz = pz + rightZ * 0.44 - fwdZ * 0.06;
+                    addDust(mc, sx, sy, sz, 0, 0, 0, argb, 0.85f);
+                    addDust(mc, sx, sy - 0.12, sz, 0, 0, 0, mixRgb(argb, 0xFF0F172A, 0.45f), 0.62f);
+                    addDust(mc, sx + fwdX * 0.09 + rightX * 0.05, sy + 0.03, sz + fwdZ * 0.09 + rightZ * 0.05, 0, 0, 0, 0xFFE0F2FE, 0.34f);
+                    addDust(mc, sx + fwdX * 0.09 - rightX * 0.05, sy + 0.03, sz + fwdZ * 0.09 - rightZ * 0.05, 0, 0, 0, 0xFFE0F2FE, 0.34f);
+                    addDust(mc, sx + rightX * 0.13 - fwdX * 0.06, sy + 0.07, sz + rightZ * 0.13 - fwdZ * 0.06, 0, 0, 0, 0xFFFFFFFF, 0.45f);
+                    addDust(mc, sx - rightX * 0.13 - fwdX * 0.06, sy + 0.07, sz - rightZ * 0.13 - fwdZ * 0.06, 0, 0, 0, 0xFFFFFFFF, 0.45f);
                 }
             }
         } catch (Throwable ignored) {

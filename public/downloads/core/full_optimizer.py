@@ -644,6 +644,7 @@ def apply_full_optimization(
     include_risky_mods: bool = False,
     progress_cb: Optional[Callable[[str, int, int], None]] = None,
     log_cb: Optional[Callable[[str], None]] = None,
+    disable_lowcore_mod: bool = False,
 ) -> dict:
     """
     Install compatible optimization mods + their Modrinth required dependencies
@@ -696,20 +697,28 @@ def apply_full_optimization(
     mods_dir = os.path.join(instance_dir, "mods")
     os.makedirs(mods_dir, exist_ok=True)
 
-    # Also ensure LowCore's own bundled mod jar exists if available locally
-    try:
-        from core.game_launcher import BUNDLED_MODS, _find_bundled_mod_jar
-        for bmod in BUNDLED_MODS:
-            if bmod.get("mc_version") == mc_version:
-                bsrc = _find_bundled_mod_jar(bmod)
-                if bsrc and os.path.isfile(bsrc):
-                    dst_b = os.path.join(mods_dir, os.path.basename(bsrc))
-                    if not os.path.exists(dst_b):
-                        shutil.copy2(bsrc, dst_b)
-                        emit_log(f"[OPT] Added LowCore client mod for MC {mc_version}")
-                break
-    except Exception:
-        pass
+    # Also ensure LowCore's own bundled mod jar exists if available locally (unless disabled in Settings)
+    if disable_lowcore_mod:
+        try:
+            from core.game_launcher import _remove_bundled_lowcore_mods
+            _remove_bundled_lowcore_mods(instance_dir, log=emit_log)
+            emit_log("[OPT] Skipped bundled lowcore.jar (disabled by user setting)")
+        except Exception:
+            pass
+    else:
+        try:
+            from core.game_launcher import BUNDLED_MODS, _find_bundled_mod_jar
+            for bmod in BUNDLED_MODS:
+                if bmod.get("mc_version") == mc_version:
+                    bsrc = _find_bundled_mod_jar(bmod)
+                    if bsrc and os.path.isfile(bsrc):
+                        dst_b = os.path.join(mods_dir, os.path.basename(bsrc))
+                        if not os.path.exists(dst_b):
+                            shutil.copy2(bsrc, dst_b)
+                            emit_log(f"[OPT] Added LowCore client mod for MC {mc_version}")
+                    break
+        except Exception:
+            pass
 
     # Write starter LowCore FPS config if none exists yet (preserves user tweaks if already present)
     lc_cfg_dir = os.path.join(instance_dir, "config", "lowcore")
