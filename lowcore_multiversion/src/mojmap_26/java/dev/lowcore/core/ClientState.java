@@ -1,6 +1,7 @@
 package dev.lowcore.core;
 
 import dev.lowcore.client.VersionCosmeticBridge;
+import dev.lowcore.client.VersionInputBridge;
 import dev.lowcore.replay.ReplayEngine;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
@@ -457,7 +458,7 @@ public final class ClientState {
         if (e.isSprinting()) f |= ReplayEngine.FLAG_SPRINTING;
         if (e.isOnFire()) f |= ReplayEngine.FLAG_ON_FIRE;
         if (e instanceof LivingEntity le) {
-            if (le.swinging) f |= ReplayEngine.FLAG_SWINGING;
+            if (VersionInputBridge.isEntitySwinging(le)) f |= ReplayEngine.FLAG_SWINGING;
             if (le.hurtTime > 0) f |= ReplayEngine.FLAG_HURT;
         }
         return (byte) f;
