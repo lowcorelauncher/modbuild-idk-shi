@@ -27,6 +27,7 @@
     "ScreenshotRecorderMixin",
     "SelfNameTagMixin",
     "SpriteAtlasTextureMixin",
+    "WindowMixin",
     "WorldMixin"
   ],
   "injectors": {

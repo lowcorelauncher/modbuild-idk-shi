@@ -874,8 +874,8 @@ public class ClickGuiScreen extends LowCoreScreen {
         GuiUtil.drawRoundedBorder(ctx, fx + 14, fy + 14, 22, 22, 11, 0x42FFFFFF);
         GuiUtil.centeredSmall(ctx, "<", fx + 25, fy + 21, t.text);
 
-        GuiUtil.heading(ctx, "Zero-Lag Replay Studio", fx + 46, fy + 14, t.text);
-        GuiUtil.small(ctx, "Lock-free binary .lcr capture — 100% Free for everyone", fx + 46, fy + 26, t.muted);
+        GuiUtil.heading(ctx, "Screen Video Recorder", fx + 46, fy + 14, t.text);
+        GuiUtil.small(ctx, "Real gameplay screen video (.avi) — 100% Free for everyone", fx + 46, fy + 26, t.muted);
 
         String freeBadge = "FREE FOR ALL";
         GuiUtil.small(ctx, freeBadge, fx + fw - 16 - GuiUtil.smallWidth(freeBadge), fy + 20, t.success);
@@ -890,15 +890,15 @@ public class ClickGuiScreen extends LowCoreScreen {
         boolean rec = ReplayEngine.isRecording();
         if (rec) {
             GuiUtil.fillCircle(ctx, barX + 14, barY + 16, 4, t.danger);
-            String line1 = "REC " + formatReplayDur(ReplayEngine.elapsedMs()) + "  ·  " + ReplayEngine.recordedFrames() + " frames";
+            String line1 = "REC " + formatReplayDur(ReplayEngine.elapsedMs()) + "  ·  " + ReplayEngine.recordedFrames() + " video frames";
             GuiUtil.heading(ctx, line1, barX + 24, barY + 12, t.text);
-            String line2 = String.format(Locale.ROOT, "Overhead: %d us/tick · Kills: %d · Pops: %d · Marks: %d",
+            String line2 = String.format(Locale.ROOT, "Overhead: %d us/frame · Kills: %d · Pops: %d · Marks: %d",
                     ReplayEngine.avgOverheadUs(), ReplayEngine.recordedKills(), ReplayEngine.recordedPops(), ReplayEngine.recordedBookmarks());
             GuiUtil.small(ctx, GuiUtil.trim(line2, barW - 256), barX + 12, barY + 30, t.muted);
         } else {
             GuiUtil.fillCircle(ctx, barX + 14, barY + 16, 4, t.success);
-            GuiUtil.heading(ctx, "STANDBY — Zero Frame Drops", barX + 24, barY + 12, t.text);
-            GuiUtil.small(ctx, GuiUtil.trim("Captures players, PvP hits, kills & totem pops off-thread", barW - 256),
+            GuiUtil.heading(ctx, "STANDBY — Ready to Record Screen", barX + 24, barY + 12, t.text);
+            GuiUtil.small(ctx, GuiUtil.trim("Records your real game screen video (.avi) off-thread", barW - 256),
                     barX + 12, barY + 30, t.muted);
         }
 
@@ -930,7 +930,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         int listX = fx + 16;
         int listY = barY + barH + 10;
         int listW = fw - 32;
-        GuiUtil.small(ctx, "SAVED CLIPS (" + clips.size() + ") — Open LowCore Launcher -> Replays tab to play & inspect",
+        GuiUtil.small(ctx, "RECORDED VIDEOS (" + clips.size() + ") — Watch in LowCore Launcher -> Replays tab",
                 listX, listY, t.muted);
 
         int scrollY = listY + 13;
@@ -943,7 +943,7 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         GuiUtil.enableScissor(ctx, listX - 2, scrollY, listX + listW + 2, scrollY + scrollH);
         if (clips.isEmpty()) {
-            GuiUtil.centeredSmall(ctx, "No .lcr clips yet. Click Start REC or enable Zero-Lag Replay in Utility.",
+            GuiUtil.centeredSmall(ctx, "No video clips yet. Click Start REC or enable Screen Recorder in Utility.",
                     listX + listW / 2, scrollY + scrollH / 2 - 4, t.muted);
         } else {
             for (int i = 0; i < clips.size(); i++) {
@@ -1674,10 +1674,10 @@ public class ClickGuiScreen extends LowCoreScreen {
         if (GuiUtil.hover(mx, my, recX, btnY, recW, btnH)) {
             if (ReplayEngine.isRecording()) {
                 ReplayEngine.stopRecording();
-                showToast("Replay saved to lowcore_replays");
+                showToast("Screen video saved to lowcore_replays");
             } else {
                 boolean ok = ClientState.startReplaySession(MinecraftClient.getInstance(), true);
-                showToast(ok ? "Recording started (zero-lag .lcr)" : "Join a world to start recording");
+                showToast(ok ? "Screen recording started (.avi)" : "Join a world to start recording");
             }
             return true;
         }

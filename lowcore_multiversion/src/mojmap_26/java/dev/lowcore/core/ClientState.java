@@ -394,86 +394,21 @@ public final class ClientState {
         if (rep != null && rep.enabled && rep.bool("autoRecord") && !ReplayEngine.isRecording()) {
             startReplaySession(mc, false);
         }
-        if (!ReplayEngine.isRecording() || !ReplayEngine.shouldSampleNow()) return;
-
-        long t0 = System.nanoTime();
-        ReplayEngine.FrameSlot slot = ReplayEngine.beginFrameSlot();
-        if (slot == null) return;
-
-        try {
-            Player me = mc.player;
-            double radius = rep != null ? Math.max(16.0, rep.number("radius")) : 64.0;
-            double radSq = radius * radius;
-
-            byte selfFlags = buildFlags(me);
-            String selfName = ReplayEngine.dedupEntityName(me.getId(),
-                    me.getName() != null ? me.getName().getString() : "Player");
-            slot.addEntity(me.getId(), ReplayEngine.KIND_SELF,
-                    me.getX(), me.getY(), me.getZ(),
-                    me.getYRot(), me.getXRot(), selfFlags, me.getHealth(), selfName);
-
-            double mx = me.getX();
-            double my = me.getY();
-            double mz = me.getZ();
-            for (Entity e : mc.level.entitiesForRendering()) {
-                if (e == null || e == me || slot.count >= ReplayEngine.MAX_ENTITIES_PER_FRAME) continue;
-                byte kind;
-                float hp = 20.0f;
-                if (e instanceof Player p) {
-                    kind = ReplayEngine.KIND_PLAYER;
-                    hp = p.getHealth();
-                } else if (e instanceof Monster m) {
-                    kind = ReplayEngine.KIND_HOSTILE;
-                    hp = m.getHealth();
-                } else if (e instanceof LivingEntity le) {
-                    kind = ReplayEngine.KIND_PASSIVE;
-                    hp = le.getHealth();
-                } else if (e instanceof EndCrystal) {
-                    kind = ReplayEngine.KIND_CRYSTAL;
-                } else {
-                    continue;
-                }
-                double dx = e.getX() - mx;
-                double dy = e.getY() - my;
-                double dz = e.getZ() - mz;
-                if (dx * dx + dy * dy + dz * dz > radSq) continue;
-
-                String ename = "";
-                if (kind == ReplayEngine.KIND_PLAYER && e.getName() != null) {
-                    ename = ReplayEngine.dedupEntityName(e.getId(), e.getName().getString());
-                }
-                slot.addEntity(e.getId(), kind, e.getX(), e.getY(), e.getZ(),
-                        e.getYRot(), e.getXRot(), buildFlags(e), hp, ename);
-            }
-            ReplayEngine.submitFrameSlot(slot, t0);
-        } catch (Throwable ignored) {
-            slot.count = 0;
-            ReplayEngine.submitFrameSlot(slot, t0);
-        }
-    }
-
-    private static byte buildFlags(Entity e) {
-        int f = 0;
-        if (e.isShiftKeyDown()) f |= ReplayEngine.FLAG_SNEAKING;
-        if (e.isSprinting()) f |= ReplayEngine.FLAG_SPRINTING;
-        if (e.isOnFire()) f |= ReplayEngine.FLAG_ON_FIRE;
-        if (e instanceof LivingEntity le) {
-            if (VersionInputBridge.isEntitySwinging(le)) f |= ReplayEngine.FLAG_SWINGING;
-            if (le.hurtTime > 0) f |= ReplayEngine.FLAG_HURT;
-        }
-        return (byte) f;
     }
 
     public static boolean startReplaySession(Minecraft mc, boolean manual) {
         if (mc == null || mc.player == null) return false;
         Module rep = ModuleManager.get("replay_recorder");
-        int hz = (rep != null && rep.setting("hz") != null && rep.setting("hz").getInt() == 0) ? 10 : 20;
+        int fpsMode = (rep != null && rep.setting("hz") != null) ? rep.setting("hz").getInt() : 1;
+        int fps = (fpsMode == 0) ? 15 : (fpsMode >= 2 ? 30 : 20);
+        int resMode = (rep != null && rep.setting("res") != null) ? rep.setting("res").getInt() : 0;
+        int maxH = (resMode == 1) ? 480 : 720;
         String worldName = mc.isLocalServer() ? "Singleplayer"
                 : (mc.getCurrentServer() != null && mc.getCurrentServer().ip != null
                 ? mc.getCurrentServer().ip : "Multiplayer");
         String playerName = mc.player.getName() != null ? mc.player.getName().getString() : "Player";
         Path dir = ReplayEngine.replayDirectory(FabricLoader.getInstance().getGameDir());
-        boolean ok = ReplayEngine.startRecording(dir, worldName, playerName, hz, manual);
+        boolean ok = ReplayEngine.startRecording(dir, worldName, playerName, fps, maxH, manual);
         if (ok && rep != null && !rep.enabled) {
             rep.setEnabled(true);
         }

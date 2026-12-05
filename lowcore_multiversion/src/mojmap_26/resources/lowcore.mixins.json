@@ -27,7 +27,8 @@
     "ScreenWatermarkMixin",
     "ScreenshotMixin",
     "SelfNameTagMixin",
-    "TextureAtlasMixin"
+    "TextureAtlasMixin",
+    "WindowMixin"
   ],
   "injectors": {
     "defaultRequire": 0

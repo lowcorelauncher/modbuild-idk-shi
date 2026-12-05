@@ -754,12 +754,12 @@ public final class Modules {
         chatFilter.add(Setting.bool("duplicates", "Hide duplicates", true));
         chatFilter.add(Setting.text("keywords", "Keywords (comma separated)", ""));
 
-        Module replayMod = hud(make("replay_recorder", "Zero-Lag Replay",
-                "FREE zero-lag background match recorder (.lcr) with bookmarks & launcher Replay Vault.",
+        Module replayMod = hud(make("replay_recorder", "Screen Recorder",
+                "FREE GPU-accelerated gameplay screen video recorder (.avi) with launcher Replay Vault.",
                 Category.UTILITY, false), 116, 20, Module.Anchor.TOP_RIGHT, 8, 8);
         replayMod.add(Setting.bool("autoRecord", "Auto-Record World", false));
-        replayMod.add(Setting.mode("hz", "Sample Rate", 1, "10 Hz (Light)", "20 Hz (Smooth)"));
-        replayMod.add(Setting.number("radius", "Capture Radius", 64, 24, 128, 8));
+        replayMod.add(Setting.mode("hz", "Frame Rate", 1, "15 FPS (Light)", "20 FPS (Smooth)", "30 FPS (HD)"));
+        replayMod.add(Setting.mode("res", "Resolution", 0, "720p HD", "480p Fast"));
         replayMod.add(Setting.bool("showHud", "Show REC Pill", true));
         replayMod.add(Setting.action("bookmarkNow", "Drop Replay Bookmark")
                 .onChange(s -> ReplayEngine.bookmark("Manual Mark")));
