@@ -582,6 +582,14 @@ public final class ReplayEngine {
                                 jpegWriter.setOutput(mcios);
                                 jpegWriter.write(null, new IIOImage(bgrImg, null, null), jpegParam);
                                 mcios.flush();
+                            } catch (Throwable writerErr) {
+                                jpegBuf.reset();
+                                ImageIO.write(bgrImg, "jpg", jpegBuf);
+                            } finally {
+                                try {
+                                    jpegWriter.setOutput(null);
+                                } catch (Throwable ignored) {
+                                }
                             }
                         } else {
                             ImageIO.write(bgrImg, "jpg", jpegBuf);
@@ -764,17 +772,18 @@ public final class ReplayEngine {
 
         // 164..211: strf (8 + 40 = 48 bytes BITMAPINFOHEADER)
         putFourCc(b, "strf");
-        b.putInt(40);
-        b.putInt(width);
-        b.putInt(height);
+        b.putInt(40);            // strf chunk size
+        b.putInt(40);            // BITMAPINFOHEADER.biSize
+        b.putInt(width);         // biWidth
+        b.putInt(height);        // biHeight
         b.putShort((short) 1);   // biPlanes
         b.putShort((short) 24);  // biBitCount
         putFourCc(b, "MJPG");    // biCompression
-        b.putInt(width * height * 3);
-        b.putInt(0);
-        b.putInt(0);
-        b.putInt(0);
-        b.putInt(0);
+        b.putInt(width * height * 3); // biSizeImage
+        b.putInt(0);             // biXPelsPerMeter
+        b.putInt(0);             // biYPelsPerMeter
+        b.putInt(0);             // biClrUsed
+        b.putInt(0);             // biClrImportant
 
         // 212..223: LIST <moviSize> movi
         putFourCc(b, "LIST");

@@ -262,6 +262,35 @@ class AviMjpegVideo:
                 p += step
             self.frames = scanned_chunks
 
+        if not self.frames:
+            # Ultimate recovery scan for pre-fix or misaligned AVI headers: locate b"00dc" followed by JPEG SOI (0xFF 0xD8)
+            f.seek(0)
+            head_probe = f.read(min(file_size, 65536))
+            anchor = head_probe.find(b"00dc")
+            while anchor >= 0 and anchor + 10 <= len(head_probe):
+                sz = struct.unpack("<I", head_probe[anchor + 4:anchor + 8])[0]
+                if 32 <= sz <= file_size and head_probe[anchor + 8:anchor + 10] == b"\xff\xd8":
+                    p = anchor
+                    recovered: List[Tuple[int, int]] = []
+                    while p + 8 <= file_size:
+                        f.seek(p)
+                        hdr = f.read(8)
+                        if len(hdr) < 8:
+                            break
+                        cid = hdr[0:4]
+                        csz = struct.unpack("<I", hdr[4:8])[0]
+                        if cid == b"idx1":
+                            break
+                        if cid in (b"00dc", b"00db") and 0 < csz <= (file_size - p - 8):
+                            recovered.append((p + 8, csz))
+                        step = 8 + csz + (csz & 1)
+                        if step <= 8:
+                            break
+                        p += step
+                    self.frames = recovered
+                    break
+                anchor = head_probe.find(b"00dc", anchor + 1)
+
         if strh_scale > 0 and strh_rate > 0:
             self.fps = max(1.0, min(120.0, strh_rate / float(strh_scale)))
         elif us_per_frame > 0:
