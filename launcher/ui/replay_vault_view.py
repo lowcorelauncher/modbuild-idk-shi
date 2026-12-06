@@ -77,6 +77,7 @@ DEFAULT_RECORDER_SETTINGS: Dict[str, Any] = {
     "fps": 20,                  # 15, 20, 30, 60
     "resolution": 720,          # 480, 720, 1080, 0 (Native)
     "quality": 78,              # 65 (Light), 78 (Balanced), 88 (High), 95 (Ultra)
+    "export_mp4": True,         # Export recording as .mp4 using FFmpeg (or fallback AVI)
     "background_rec": True,     # Keep recording if switching tabs / minimizing
     "live_preview": True,       # Throttled live preview inside Replay Vault
     "auto_record": False,       # In-game auto-record on world join
@@ -111,6 +112,7 @@ def normalize_recorder_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]
     except Exception:
         qual = 78
     s["quality"] = min((65, 78, 88, 95), key=lambda x: abs(x - qual))
+    s["export_mp4"] = bool(s.get("export_mp4", True))
     s["background_rec"] = bool(s.get("background_rec", True))
     s["live_preview"] = bool(s.get("live_preview", True))
     s["auto_record"] = bool(s.get("auto_record", False))
@@ -620,18 +622,22 @@ class LauncherScreenRecorder:
         fps: int = 20,
         max_height: int = 720,
         quality: int = 78,
+        export_mp4: bool = True,
     ):
         self.replay_dir = replay_dir
         self.instance_label = instance_label
         self.fps = max(10, min(60, int(fps)))
         self.max_height = int(max_height)  # 0 = Native
         self.quality = max(50, min(96, int(quality)))
+        self.export_mp4 = bool(export_mp4)
         os.makedirs(self.replay_dir, exist_ok=True)
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"screen_{stamp}.avi"
+        ext = ".mp4" if self.export_mp4 else ".avi"
+        fname = f"screen_{stamp}{ext}"
         suf = 1
         while os.path.exists(os.path.join(self.replay_dir, fname)):
-            fname = f"screen_{stamp}_{suf}.avi"
+            ext_s = ".mp4" if self.export_mp4 else ".avi"
+            fname = f"screen_{stamp}_{suf}{ext_s}"
             suf += 1
         self.file_name = fname
         self.final_path = os.path.join(self.replay_dir, fname)
@@ -783,8 +789,31 @@ class LauncherScreenRecorder:
                     raf.seek(movi_size_pos)
                     raf.write(struct.pack("<I", movi_end - movi_type_pos))
                 os.replace(self.tmp_path, self.final_path)
+
+                # Optional FFmpeg conversion to .mp4 if export_mp4 is enabled
+                if self.export_mp4 and self.final_path.lower().endswith(".avi"):
+                    mp4_path = os.path.splitext(self.final_path)[0] + ".mp4"
+                    ffmpeg_bin = shutil.which("ffmpeg")
+                    if ffmpeg_bin:
+                        try:
+                            cmd = [
+                                ffmpeg_bin, "-y", "-i", self.final_path,
+                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                                "-pix_fmt", "yuv420p", "-an", mp4_path
+                            ]
+                            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
+                            if res.returncode == 0 and os.path.isfile(mp4_path) and os.path.getsize(mp4_path) > 0:
+                                try:
+                                    os.remove(self.final_path)
+                                except OSError:
+                                    pass
+                                self.final_path = mp4_path
+                                self.file_name = os.path.basename(mp4_path)
+                        except Exception:
+                            pass
+
                 meta = {
-                    "format": "avi",
+                    "format": "mp4" if self.final_path.lower().endswith(".mp4") else "avi",
                     "file": self.file_name,
                     "world": self.instance_label,
                     "player": "Desktop Screen",
@@ -1518,6 +1547,7 @@ class ReplayVaultView(QWidget):
             chk_row.addWidget(cb)
             return cb
 
+        self.chk_export_mp4 = _make_chk("Export as MP4")
         self.chk_show_ind = _make_chk("Show Unrecorded REC Indicator")
         self.chk_ind_timer = _make_chk("Timer")
         self.chk_ind_fps = _make_chk("FPS")
@@ -1700,6 +1730,7 @@ class ReplayVaultView(QWidget):
                 idx = dd.findData(val)
                 if idx >= 0:
                     dd.setCurrentIndex(idx)
+            self.chk_export_mp4.setChecked(bool(s["export_mp4"]))
             self.chk_show_ind.setChecked(bool(s["show_indicator"]))
             self.chk_ind_timer.setChecked(bool(s["show_timer"]))
             self.chk_ind_fps.setChecked(bool(s["show_fps"]))
@@ -1723,6 +1754,7 @@ class ReplayVaultView(QWidget):
             "quality": self.dd_qual.currentData(),
             "indicator_pos": self.dd_ind_pos.currentData(),
             "indicator_style": self.dd_ind_style.currentData(),
+            "export_mp4": self.chk_export_mp4.isChecked(),
             "show_indicator": self.chk_show_ind.isChecked(),
             "show_timer": self.chk_ind_timer.isChecked(),
             "show_fps": self.chk_ind_fps.isChecked(),
