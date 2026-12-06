@@ -21,12 +21,16 @@ public abstract class PlayerListHudMixin {
         if (entry == null) return;
         Text original = cir.getReturnValue();
         if (original == null) return;
-        Object profile = entry.getProfile();
-        UUID uuid = LowCorePresence.profileUuid(profile);
-        String name = LowCorePresence.profileName(profile);
-        Text tagged = GuiUtil.nameTagForPlayer(uuid, name, original, true);
-        if (tagged != null && tagged != original) {
-            cir.setReturnValue(tagged);
+        try {
+            Object profile = entry.getProfile();
+            if (profile == null) return;
+            UUID uuid = LowCorePresence.profileUuid(profile);
+            String name = LowCorePresence.profileName(profile);
+            Text tagged = GuiUtil.nameTagForPlayer(uuid, name, original, true);
+            if (tagged != null && tagged != original) {
+                cir.setReturnValue(tagged);
+            }
+        } catch (Throwable ignored) {
         }
     }
 }

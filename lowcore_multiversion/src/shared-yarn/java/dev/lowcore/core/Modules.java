@@ -755,12 +755,31 @@ public final class Modules {
         chatFilter.add(Setting.text("keywords", "Keywords (comma separated)", ""));
 
         Module replayMod = hud(make("replay_recorder", "Screen Recorder",
-                "FREE GPU-accelerated gameplay screen video recorder (.avi) with launcher Replay Vault.",
+                "FREE zero-lag async PBO screen video recorder (.avi) with unrecorded live REC indicator.",
                 Category.UTILITY, false), 116, 20, Module.Anchor.TOP_RIGHT, 8, 8);
         replayMod.add(Setting.bool("autoRecord", "Auto-Record World", false));
-        replayMod.add(Setting.mode("hz", "Frame Rate", 1, "15 FPS (Light)", "20 FPS (Smooth)", "30 FPS (HD)"));
-        replayMod.add(Setting.mode("res", "Resolution", 0, "720p HD", "480p Fast"));
-        replayMod.add(Setting.bool("showHud", "Show REC Pill", true));
+        replayMod.add(Setting.mode("hz", "Frame Rate", 1,
+                "15 FPS (Light)", "20 FPS (Smooth)", "30 FPS (HD)", "60 FPS (Ultra)"));
+        replayMod.add(Setting.mode("res", "Resolution", 0,
+                "720p HD", "480p Fast", "1080p FHD", "Native"));
+        replayMod.add(Setting.mode("quality", "Quality", 1,
+                "Light (65%)", "Balanced (78%)", "High (88%)", "Ultra (95%)"));
+        replayMod.add(Setting.bool("showIndicator", "Unrecorded REC Indicator", true)
+                .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
+        replayMod.add(Setting.mode("indicatorPos", "Indicator Position", 0,
+                "Top Right", "Top Left", "Bottom Right", "Bottom Left")
+                .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
+        replayMod.add(Setting.mode("indicatorStyle", "Indicator Style", 0,
+                "Pill", "Compact", "Detailed")
+                .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
+        replayMod.add(Setting.bool("showTimer", "Indicator: Show Timer", true)
+                .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
+        replayMod.add(Setting.bool("showFps", "Indicator: Show FPS", true)
+                .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
+        replayMod.add(Setting.bool("showSize", "Indicator: Show File Size", true)
+                .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
+        replayMod.add(Setting.bool("showStats", "Indicator: Show Overhead & Drops", false)
+                .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
         replayMod.add(Setting.action("bookmarkNow", "Drop Replay Bookmark")
                 .onChange(s -> ReplayEngine.bookmark("Manual Mark")));
         replayMod.onEnable(() -> {
@@ -770,7 +789,8 @@ public final class Modules {
             }
         });
         replayMod.onDisable(ReplayEngine::stopRecording);
-        replayMod.visibleWhen(c -> (ReplayEngine.isRecording() || ModuleManager.renderingHudEditor) && replayMod.bool("showHud"));
+        // Only render inside HUD layout editor preview — live REC badge is drawn post-capture in WindowMixin so it never appears in the video
+        replayMod.visibleWhen(c -> ModuleManager.renderingHudEditor && replayMod.bool("showIndicator"));
         replayMod.renderer((ctx, x, y, w, h) -> renderReplayHud(ctx, x, y, w));
     }
 
@@ -1030,14 +1050,19 @@ public final class Modules {
     private static String readCustomPackName(MinecraftClient c) {
         if (c == null || c.getResourcePackManager() == null) return "";
         String found = "";
-        for (ResourcePackProfile p : c.getResourcePackManager().getEnabledProfiles()) {
-            String id = p.getId();
-            if ("vanilla".equals(id) || "fabric".equals(id) || "programmer_art".equals(id)
-                    || "high_contrast".equals(id) || id.startsWith("fabric/")) {
-                continue;
+        try {
+            for (ResourcePackProfile p : c.getResourcePackManager().getEnabledProfiles()) {
+                if (p == null) continue;
+                String id = p.getId();
+                if (id == null || "vanilla".equals(id) || "fabric".equals(id) || "programmer_art".equals(id)
+                        || "high_contrast".equals(id) || id.startsWith("fabric/")) {
+                    continue;
+                }
+                var dispText = p.getDisplayName();
+                String disp = dispText != null ? dispText.getString() : null;
+                if (disp != null && !disp.isBlank()) found = disp;
             }
-            String disp = p.getDisplayName().getString();
-            if (disp != null && !disp.isBlank()) found = disp;
+        } catch (Throwable ignored) {
         }
         return found;
     }
@@ -1285,9 +1310,12 @@ public final class Modules {
     }
 
     private static int readPingMs(MinecraftClient c) {
-        if (c != null && c.player != null && c.getNetworkHandler() != null) {
-            PlayerListEntry entry = c.getNetworkHandler().getPlayerListEntry(c.player.getUuid());
-            if (entry != null) return entry.getLatency();
+        try {
+            if (c != null && c.player != null && c.getNetworkHandler() != null && c.player.getUuid() != null) {
+                PlayerListEntry entry = c.getNetworkHandler().getPlayerListEntry(c.player.getUuid());
+                if (entry != null) return entry.getLatency();
+            }
+        } catch (Throwable ignored) {
         }
         return -1;
     }
@@ -1626,26 +1654,37 @@ public final class Modules {
 
     private static List<ScoreLine> readScoreboard(MinecraftClient c) {
         if (c == null || c.world == null) return List.of();
-        Scoreboard sb = c.world.getScoreboard();
-        ScoreboardObjective obj = sb.getObjectiveForSlot(ScoreboardDisplaySlot.SIDEBAR);
-        if (obj == null) return List.of();
-        List<ScoreLine> out = new ArrayList<>();
-        for (ScoreboardEntry entry : sb.getScoreboardEntries(obj)) {
-            if (entry.hidden()) continue;
-            String text = entry.display() != null ? entry.display().getString() : entry.owner();
-            out.add(new ScoreLine(text, entry.value()));
+        try {
+            Scoreboard sb = c.world.getScoreboard();
+            if (sb == null) return List.of();
+            ScoreboardObjective obj = sb.getObjectiveForSlot(ScoreboardDisplaySlot.SIDEBAR);
+            if (obj == null) return List.of();
+            List<ScoreLine> out = new ArrayList<>();
+            for (ScoreboardEntry entry : sb.getScoreboardEntries(obj)) {
+                if (entry == null || entry.hidden()) continue;
+                String text = entry.display() != null ? entry.display().getString() : entry.owner();
+                out.add(new ScoreLine(text != null ? text : "", entry.value()));
+            }
+            out.sort(Comparator.comparingInt(ScoreLine::score).reversed());
+            return out;
+        } catch (Throwable ignored) {
+            return List.of();
         }
-        out.sort(Comparator.comparingInt(ScoreLine::score).reversed());
-        return out;
     }
 
     private static void renderScoreboard(DrawContext ctx, Module m, int x, int y, int w) {
         Theme t = ModuleManager.theme();
         MinecraftClient c = MinecraftClient.getInstance();
         String title = "Scoreboard";
-        if (c.world != null) {
-            ScoreboardObjective obj = c.world.getScoreboard().getObjectiveForSlot(ScoreboardDisplaySlot.SIDEBAR);
-            if (obj != null) title = obj.getDisplayName().getString();
+        try {
+            if (c != null && c.world != null && c.world.getScoreboard() != null) {
+                ScoreboardObjective obj = c.world.getScoreboard().getObjectiveForSlot(ScoreboardDisplaySlot.SIDEBAR);
+                if (obj != null && obj.getDisplayName() != null) {
+                    String s = obj.getDisplayName().getString();
+                    if (s != null && !s.isBlank()) title = s;
+                }
+            }
+        } catch (Throwable ignored) {
         }
         GuiUtil.heading(ctx, GuiUtil.trimHeading(title, w - 16), x + 8, y + 5, Theme.effectiveAccent(t, 0L));
         List<ScoreLine> lines = readScoreboard(c);
@@ -1780,7 +1819,7 @@ public final class Modules {
 
         if (hasLive) {
             LivingEntity target = (LivingEntity) ClientState.lastTarget;
-            rawName = target.getName().getString();
+            rawName = target.getName() != null ? target.getName().getString() : "Player";
             hp = target.getHealth();
             maxHp = Math.max(1f, target.getMaxHealth());
             abs = target.getAbsorptionAmount();

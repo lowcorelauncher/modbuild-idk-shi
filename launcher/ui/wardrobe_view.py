@@ -3765,16 +3765,26 @@ class WardrobeView(QWidget):
 
         inst = self._get_instance()
         inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
-        if inst_path and os.path.isdir(inst_path):
-            try:
-                from core.game_launcher import sync_cosmetics_to_instance
-                sync_cosmetics_to_instance(
-                    inst_path,
-                    account=self._get_account(),
-                    cfg_data=getattr(self._cfg, "data", None),
-                )
-            except Exception:
-                pass
+        acc = self._get_account()
+        cfg_data = getattr(self._cfg, "data", None)
+        synced_paths = set()
+        try:
+            from core.game_launcher import sync_cosmetics_to_instance
+            if inst_path and os.path.isdir(inst_path):
+                norm_p = os.path.abspath(inst_path)
+                synced_paths.add(norm_p)
+                sync_cosmetics_to_instance(inst_path, account=acc, cfg_data=cfg_data, is_premium=True)
+            from core.instance_manager import InstanceManager
+            gdir = str((cfg_data or {}).get("game_dir") or os.path.join(os.path.expanduser("~"), ".lowcoreclient"))
+            for other in InstanceManager(gdir).list_instances():
+                op = other.get("path", "") if isinstance(other, dict) else ""
+                if op and os.path.isdir(op):
+                    nop = os.path.abspath(op)
+                    if nop not in synced_paths:
+                        synced_paths.add(nop)
+                        sync_cosmetics_to_instance(op, account=acc, cfg_data=cfg_data, is_premium=True)
+        except Exception:
+            pass
         self.status_lbl.setText("PRO In-Game Cosmetics synced to Minecraft!")
 
     def _sync_account_mode_labels(self) -> None:

@@ -75,6 +75,7 @@ public final class ClientState {
     public static volatile boolean toggleSneakActive;
     private static long lastAutoGgMs;
     private static long lastKillFxMs;
+    private static int replaySyncTicks;
     private static double prevPlayerX = Double.NaN, prevPlayerY = Double.NaN, prevPlayerZ = Double.NaN;
 
     public static final class TotemEntry {
@@ -390,6 +391,9 @@ public final class ClientState {
     }
 
     private static void tickReplay(Minecraft mc) {
+        if ((++replaySyncTicks % 40) == 0) {
+            ConfigManager.syncLauncherRecorderIfUpdated();
+        }
         Module rep = ModuleManager.get("replay_recorder");
         if (rep != null && rep.enabled && rep.bool("autoRecord") && !ReplayEngine.isRecording()) {
             startReplaySession(mc, false);
@@ -398,17 +402,21 @@ public final class ClientState {
 
     public static boolean startReplaySession(Minecraft mc, boolean manual) {
         if (mc == null || mc.player == null) return false;
+        ConfigManager.syncLauncherRecorderIfUpdated();
+        ConfigManager.pushRecorderModuleToEngine();
         Module rep = ModuleManager.get("replay_recorder");
-        int fpsMode = (rep != null && rep.setting("hz") != null) ? rep.setting("hz").getInt() : 1;
-        int fps = (fpsMode == 0) ? 15 : (fpsMode >= 2 ? 30 : 20);
-        int resMode = (rep != null && rep.setting("res") != null) ? rep.setting("res").getInt() : 0;
-        int maxH = (resMode == 1) ? 480 : 720;
+        String hzStr = (rep != null && rep.setting("hz") != null) ? rep.setting("hz").getMode() : "20 FPS (Smooth)";
+        int fps = hzStr.startsWith("60") ? 60 : (hzStr.startsWith("30") ? 30 : (hzStr.startsWith("15") ? 15 : 20));
+        String resStr = (rep != null && rep.setting("res") != null) ? rep.setting("res").getMode() : "720p HD";
+        int maxH = resStr.startsWith("Native") ? 0 : (resStr.startsWith("1080") ? 1080 : (resStr.startsWith("480") ? 480 : 720));
+        String qualStr = (rep != null && rep.setting("quality") != null) ? rep.setting("quality").getMode() : "Balanced (78%)";
+        int quality = qualStr.startsWith("Ultra") ? 95 : (qualStr.startsWith("High") ? 88 : (qualStr.startsWith("Light") ? 65 : 78));
         String worldName = mc.isLocalServer() ? "Singleplayer"
                 : (mc.getCurrentServer() != null && mc.getCurrentServer().ip != null
                 ? mc.getCurrentServer().ip : "Multiplayer");
         String playerName = mc.player.getName() != null ? mc.player.getName().getString() : "Player";
         Path dir = ReplayEngine.replayDirectory(FabricLoader.getInstance().getGameDir());
-        boolean ok = ReplayEngine.startRecording(dir, worldName, playerName, fps, maxH, manual);
+        boolean ok = ReplayEngine.startRecording(dir, worldName, playerName, fps, maxH, quality, manual);
         if (ok && rep != null && !rep.enabled) {
             rep.setEnabled(true);
         }

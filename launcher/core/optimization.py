@@ -833,6 +833,7 @@ class OptimizationEngine:
             "-Dsun.rmi.dgc.server.gcInterval=2147483646",
             "-Dsun.rmi.dgc.client.gcInterval=2147483646",
             "-Djdk.tls.client.protocols=TLSv1.2,TLSv1.3",
+            "-Djava.net.preferIPv4Stack=true",
             "-Dlog4j2.formatMsgNoLookups=true",
         ]
         if custom_args and str(custom_args).strip():
@@ -890,7 +891,7 @@ class OptimizationEngine:
                     "use_entity_culling": True,
                     "use_fog_occlusion": True,
                     "use_block_face_culling": True,
-                    "use_no_error_g_l_context": not legacy_gpu,
+                    "use_no_error_g_l_context": False,
                 },
             },
             "Sodium",
@@ -905,7 +906,7 @@ class OptimizationEngine:
                 "tracingDistance": 128,
                 "sleepDelay": 10,
                 "hitboxLimit": 50,
-                "tickCulling": True,
+                "tickCulling": False,
                 "skipMarkerArmorStands": True,
                 "disableF3": False,
             },
@@ -922,10 +923,10 @@ class OptimizationEngine:
                     "hud_batching": True,
                     "fast_text_lookup": True,
                     "fast_buffer_upload": True,
-                    "fast_buffer_upload_size_mb": 256,
-                    "experimental_disable_error_checking": True,
-                    "experimental_sign_text_buffering": True,
-                    "experimental_screen_batching": True,
+                    "fast_buffer_upload_size_mb": 64,
+                    "experimental_disable_error_checking": False,
+                    "experimental_sign_text_buffering": False,
+                    "experimental_screen_batching": False,
                 },
                 "ImmediatelyFast",
             )
@@ -1019,6 +1020,81 @@ class OptimizationEngine:
             pass
 
         return applied
+
+    @staticmethod
+    def repair_unsafe_perf_configs(instance_dir: str) -> List[str]:
+        """
+        One-time non-destructive migration that turns off hazardous experimental flags
+        written by earlier auto-opt releases (which caused GPU/render crashes on some servers/PCs).
+        """
+        repaired: List[str] = []
+        if not instance_dir or not os.path.isdir(instance_dir):
+            return repaired
+        cfg_dir = os.path.join(instance_dir, "config")
+        marker = os.path.join(cfg_dir, ".lowcore_safe_cfg_v1")
+        if os.path.exists(marker):
+            return repaired
+        try:
+            os.makedirs(cfg_dir, exist_ok=True)
+        except OSError:
+            return repaired
+
+        def _patch_json(filename: str, updater, label: str):
+            p = os.path.join(cfg_dir, filename)
+            if not os.path.isfile(p):
+                return
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    return
+                if updater(data):
+                    tmp = p + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=2)
+                    os.replace(tmp, p)
+                    repaired.append(label)
+            except Exception:
+                pass
+
+        def _fix_sodium(d: dict) -> bool:
+            perf = d.get("performance")
+            if isinstance(perf, dict) and perf.get("use_no_error_g_l_context") is True:
+                perf["use_no_error_g_l_context"] = False
+                return True
+            return False
+
+        def _fix_ifast(d: dict) -> bool:
+            changed = False
+            for k in (
+                "experimental_disable_error_checking",
+                "experimental_sign_text_buffering",
+                "experimental_screen_batching",
+            ):
+                if d.get(k) is True:
+                    d[k] = False
+                    changed = True
+            if isinstance(d.get("fast_buffer_upload_size_mb"), int) and d["fast_buffer_upload_size_mb"] > 128:
+                d["fast_buffer_upload_size_mb"] = 64
+                changed = True
+            return changed
+
+        def _fix_ec(d: dict) -> bool:
+            if d.get("tickCulling") is True:
+                d["tickCulling"] = False
+                return True
+            return False
+
+        _patch_json("sodium-options.json", _fix_sodium, "Sodium")
+        _patch_json("immediatelyfast.json", _fix_ifast, "ImmediatelyFast")
+        _patch_json("entityculling.json", _fix_ec, "EntityCulling")
+
+        try:
+            with open(marker, "w", encoding="utf-8") as mf:
+                mf.write("1\n")
+        except OSError:
+            pass
+        return repaired
 
     @staticmethod
     def apply_process_core_affinity(

@@ -18,9 +18,13 @@ public abstract class NameTagMixin {
         if (!(entity instanceof Player player)) return;
         Component original = info.getReturnValue();
         if (original == null) return;
-        Component tagged = GuiUtil.nameTagForPlayer(player.getUUID(), player.getName().getString(), original, false);
-        if (tagged != null && tagged != original) {
-            info.setReturnValue(tagged);
+        try {
+            String pname = player.getName() != null ? player.getName().getString() : "";
+            Component tagged = GuiUtil.nameTagForPlayer(player.getUUID(), pname, original, false);
+            if (tagged != null && tagged != original) {
+                info.setReturnValue(tagged);
+            }
+        } catch (Throwable ignored) {
         }
     }
 }

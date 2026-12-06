@@ -1449,7 +1449,11 @@ class BuiltInSettingsView(QWidget):
             self._upd_card._title_lbl.setText(f"LowCore Updates (Current: v{APP_VERSION})")
         self._upd_card._sub_lbl.setText(_st("ui_upd_sub", "LowCore automatically checks for new releases on every launch and in the background."))
         self.btn_chk_upd.setText(_bt(_st("ui_chk_upd_btn", "Check for Updates")))
-        self.btn_apply_upd.setText(_bt(_st("ui_dl_upd_btn", "Download & Install Update")))
+        staged = getattr(self, "_staged_update", None)
+        if staged:
+            self.btn_apply_upd.setText(str(staged[1]).replace("&", "&&"))
+        else:
+            self.btn_apply_upd.setText(_bt(_st("ui_dl_upd_btn", "Download & Install Update")))
         self._safe_card._title_lbl.setText(_st("ui_safe_title", "Multiplayer Ban-Risk Mod Scanner"))
         self._safe_card._sub_lbl.setText(_st("ui_safe_sub", "Scan all LowCore instances for optimization mods (BadOptimizations, Debugify, Krypton, etc.) that strict anticheats may flag."))
         self._btn_scan_risky.setText(_bt(_st("ui_scan_risky_btn", "Scan Instances for Risky Mods")))
@@ -1815,11 +1819,11 @@ class BuiltInSettingsView(QWidget):
             from core.auth_service import AuthService
             acc = AuthService.create_offline_account(name)
         except Exception:
-            import uuid
+            import hashlib, uuid
             acc = {
                 "name": name,
                 "type": "offline",
-                "id": str(uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{name}")),
+                "id": str(uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{name}".encode("utf-8")).digest()[:16], version=3)),
                 "access_token": "0",
                 "refresh_token": "",
             }
@@ -1913,6 +1917,7 @@ class BuiltInSettingsView(QWidget):
         self.check_updates_requested.emit()
 
     def set_update_checking(self) -> None:
+        self._staged_update = None
         self.btn_chk_upd.setEnabled(False)
         self.upd_progress_bar.hide()
         self.upd_status.setText("Checking GitHub releases for the latest LowCore update...")
@@ -1922,10 +1927,15 @@ class BuiltInSettingsView(QWidget):
         self.upd_progress_bar.hide()
         if error:
             self.upd_status.setText(f"Update check failed: {error}")
-            self.btn_apply_upd.hide()
+            if not getattr(self, "_staged_update", None):
+                self.btn_apply_upd.hide()
             return
         info = info or {}
         self._pending_update = info
+        if getattr(self, "_staged_update", None):
+            ver_s, lbl_s = self._staged_update
+            self.set_update_staged(ver_s, lbl_s)
+            return
         is_avail = bool(info.get("available") or info.get("update_available"))
         if is_avail:
             ver = info.get("latest") or info.get("latest_version") or "New"
@@ -1948,6 +1958,7 @@ class BuiltInSettingsView(QWidget):
             self.upd_progress_bar.setValue(max(0, min(100, pct)))
 
     def set_update_staged(self, ver: str, btn_label: str = "Restart Now to Apply") -> None:
+        self._staged_update = (str(ver), str(btn_label))
         self.upd_progress_bar.setRange(0, 100)
         self.upd_progress_bar.setValue(100)
         self.upd_progress_bar.show()
@@ -1957,6 +1968,7 @@ class BuiltInSettingsView(QWidget):
         self.btn_apply_upd.show()
 
     def set_update_error(self, err: str) -> None:
+        self._staged_update = None
         self.upd_progress_bar.hide()
         self.upd_status.setText(f"Update failed: {err}")
         self.btn_apply_upd.setText("Download && Install Update")
@@ -1965,7 +1977,11 @@ class BuiltInSettingsView(QWidget):
 
     def _apply_update(self) -> None:
         self.btn_apply_upd.setEnabled(False)
-        self.upd_status.setText("Preparing LowCore update...")
+        staged = getattr(self, "_staged_update", None)
+        if staged:
+            self.upd_status.setText("Restarting LowCore to finish update...")
+        else:
+            self.upd_status.setText("Preparing LowCore update...")
         self.apply_update_requested.emit()
 
     def shutdown_workers(self) -> None:

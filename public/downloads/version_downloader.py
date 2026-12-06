@@ -107,8 +107,12 @@ class VersionDownloader:
         res.raise_for_status()
         v_data = res.json()
 
-        with open(local_json, "w", encoding="utf-8") as f:
+        tmp_json = f"{local_json}.{threading.get_ident()}.tmp"
+        with open(tmp_json, "w", encoding="utf-8") as f:
             json.dump(v_data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_json, local_json)
 
         return v_data
 

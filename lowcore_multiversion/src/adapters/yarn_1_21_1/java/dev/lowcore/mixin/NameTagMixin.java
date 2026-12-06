@@ -18,7 +18,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(EntityRenderer.class)
 public abstract class NameTagMixin<T extends Entity> {
     @Unique
-    private static boolean lowcore$reentering;
+    private static final ThreadLocal<Boolean> lowcore$reentering = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     @Shadow
     protected abstract void renderLabelIfPresent(T entity, Text text, MatrixStack matrices,
@@ -29,15 +29,20 @@ public abstract class NameTagMixin<T extends Entity> {
     private void lowcore$nameTag(T entity, Text text, MatrixStack matrices,
                                  VertexConsumerProvider vertexConsumers, int light, float tickDelta,
                                  CallbackInfo ci) {
-        if (lowcore$reentering || !(entity instanceof PlayerEntity player) || text == null) return;
-        Text tagged = GuiUtil.nameTagForPlayer(player.getUuid(), player.getName().getString(), text, false);
-        if (tagged == null || tagged == text) return;
-        lowcore$reentering = true;
+        if (Boolean.TRUE.equals(lowcore$reentering.get()) || !(entity instanceof PlayerEntity player) || text == null) return;
         try {
-            this.renderLabelIfPresent(entity, tagged, matrices, vertexConsumers, light, tickDelta);
-        } finally {
-            lowcore$reentering = false;
+            String pname = player.getName() != null ? player.getName().getString() : "";
+            Text tagged = GuiUtil.nameTagForPlayer(player.getUuid(), pname, text, false);
+            if (tagged == null || tagged == text) return;
+            lowcore$reentering.set(Boolean.TRUE);
+            try {
+                this.renderLabelIfPresent(entity, tagged, matrices, vertexConsumers, light, tickDelta);
+            } finally {
+                lowcore$reentering.set(Boolean.FALSE);
+            }
+            ci.cancel();
+        } catch (Throwable ignored) {
+            lowcore$reentering.set(Boolean.FALSE);
         }
-        ci.cancel();
     }
 }

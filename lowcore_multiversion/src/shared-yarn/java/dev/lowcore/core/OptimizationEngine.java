@@ -53,7 +53,8 @@ public final class OptimizationEngine {
     private static final int[] OCC_KEYS = new int[OCC_CACHE_SIZE];
     private static final long[] OCC_EXPIRE = new long[OCC_CACHE_SIZE];
     private static final byte[] OCC_RESULT = new byte[OCC_CACHE_SIZE]; // 1 = visible, 2 = occluded
-    private static final BlockPos.Mutable RAY_POS = new BlockPos.Mutable();
+    private static final Object OCC_LOCK = new Object();
+    private static final ThreadLocal<BlockPos.Mutable> RAY_POS = ThreadLocal.withInitial(BlockPos.Mutable::new);
     private static double lastOccCamX, lastOccCamY, lastOccCamZ;
     private static volatile ClientWorld cWorld;
 
@@ -105,11 +106,11 @@ public final class OptimizationEngine {
     private static volatile boolean cHasPlayer;
     private static volatile int cAnimTickCounter;
     private static int cLightmapSkipCounter;
-    private static int cItemsRenderedWindow;
-    private static long cItemsWindowMs;
-    private static int cParticlesThisTick;
+    private static final AtomicInteger cItemsRenderedWindow = new AtomicInteger();
+    private static volatile long cItemsWindowMs;
+    private static final AtomicInteger cParticlesThisTick = new AtomicInteger();
     private static int cLastLightmapSignature;
-    private static int cRaycastsThisTick;
+    private static final AtomicInteger cRaycastsThisTick = new AtomicInteger();
     private static final int MAX_RAYCASTS_PER_TICK = 4;
 
     // Dynamic Adaptive Frame Pacer state
@@ -230,35 +231,40 @@ public final class OptimizationEngine {
      */
     private static boolean isPointBlockedByWall(ClientWorld world, double tx, double ty, double tz, double dist) {
         if (world == null || dist < 6.0) return false;
-        double startX = cCamX;
-        double startY = cCamY;
-        double startZ = cCamZ;
-        double invDist = 1.0 / dist;
-        double stepX = (tx - startX) * invDist * 1.45;
-        double stepY = (ty - startY) * invDist * 1.45;
-        double stepZ = (tz - startZ) * invDist * 1.45;
-        int steps = Math.min(18, (int) ((dist - 2.0) / 1.45));
-        double rx = startX + stepX;
-        double ry = startY + stepY;
-        double rz = startZ + stepZ;
-        int lastBx = Integer.MIN_VALUE, lastBy = Integer.MIN_VALUE, lastBz = Integer.MIN_VALUE;
-        for (int i = 0; i < steps; i++) {
-            int bx = (int) Math.floor(rx);
-            int by = (int) Math.floor(ry);
-            int bz = (int) Math.floor(rz);
-            if (bx != lastBx || by != lastBy || bz != lastBz) {
-                lastBx = bx;
-                lastBy = by;
-                lastBz = bz;
-                RAY_POS.set(bx, by, bz);
-                BlockState state = world.getBlockState(RAY_POS);
-                if (state.isOpaque() && state.isSolidBlock(world, RAY_POS)) {
-                    return true;
+        try {
+            double startX = cCamX;
+            double startY = cCamY;
+            double startZ = cCamZ;
+            double invDist = 1.0 / dist;
+            double stepX = (tx - startX) * invDist * 1.45;
+            double stepY = (ty - startY) * invDist * 1.45;
+            double stepZ = (tz - startZ) * invDist * 1.45;
+            int steps = Math.min(18, (int) ((dist - 2.0) / 1.45));
+            double rx = startX + stepX;
+            double ry = startY + stepY;
+            double rz = startZ + stepZ;
+            int lastBx = Integer.MIN_VALUE, lastBy = Integer.MIN_VALUE, lastBz = Integer.MIN_VALUE;
+            BlockPos.Mutable rayPos = RAY_POS.get();
+            for (int i = 0; i < steps; i++) {
+                int bx = (int) Math.floor(rx);
+                int by = (int) Math.floor(ry);
+                int bz = (int) Math.floor(rz);
+                if (bx != lastBx || by != lastBy || bz != lastBz) {
+                    lastBx = bx;
+                    lastBy = by;
+                    lastBz = bz;
+                    rayPos.set(bx, by, bz);
+                    BlockState state = world.getBlockState(rayPos);
+                    if (state.isOpaque() && state.isSolidBlock(world, rayPos)) {
+                        return true;
+                    }
                 }
+                rx += stepX;
+                ry += stepY;
+                rz += stepZ;
             }
-            rx += stepX;
-            ry += stepY;
-            rz += stepZ;
+        } catch (Throwable ignored) {
+            return false;
         }
         return false;
     }
@@ -270,86 +276,92 @@ public final class OptimizationEngine {
 
         int slot = (key * 0x9E3779B9) & OCC_CACHE_MASK;
         long now = System.currentTimeMillis();
-        if (OCC_KEYS[slot] == key && now < OCC_EXPIRE[slot]) {
-            return OCC_RESULT[slot] == 2;
+        synchronized (OCC_LOCK) {
+            if (OCC_KEYS[slot] == key && now < OCC_EXPIRE[slot]) {
+                return OCC_RESULT[slot] == 2;
+            }
         }
 
         // Strict per-tick raycast budget prevents single-frame stutter spikes
-        if (cRaycastsThisTick >= MAX_RAYCASTS_PER_TICK) {
+        if (cRaycastsThisTick.getAndIncrement() >= MAX_RAYCASTS_PER_TICK) {
             return false;
         }
-        cRaycastsThisTick++;
 
         double dist = Math.sqrt(distSq);
         boolean occluded = isPointBlockedByWall(world, tx, ty1, tz, dist)
                 && (ty2 == ty1 || isPointBlockedByWall(world, tx, ty2, tz, dist));
-        OCC_KEYS[slot] = key;
-        OCC_EXPIRE[slot] = now + 180L + (slot & 127);
-        OCC_RESULT[slot] = occluded ? (byte) 2 : (byte) 1;
+        synchronized (OCC_LOCK) {
+            OCC_KEYS[slot] = key;
+            OCC_EXPIRE[slot] = now + 180L + (slot & 127);
+            OCC_RESULT[slot] = occluded ? (byte) 2 : (byte) 1;
+        }
         return occluded;
     }
 
     public static boolean shouldSkipEntityRender(Entity entity, Frustum frustum, double camX, double camY, double camZ) {
         if (!cBoostEnabled || entity == null) return false;
-        if (entity instanceof PlayerEntity || entity instanceof EnderDragonEntity || entity instanceof WitherEntity) {
+        try {
+            if (entity instanceof PlayerEntity || entity instanceof EnderDragonEntity || entity instanceof WitherEntity) {
+                return false;
+            }
+            if (entity.hasCustomName() || entity.isGlowing()) {
+                return false;
+            }
+
+            double dx = entity.getX() - camX;
+            double dy = entity.getY() - camY;
+            double dz = entity.getZ() - camZ;
+            double distSq = dx * dx + dy * dy + dz * dz;
+
+            boolean isDropped = entity instanceof ItemEntity || entity instanceof ExperienceOrbEntity;
+            if (cItemCull && (isDropped || entity instanceof ItemFrameEntity || entity instanceof ArmorStandEntity)) {
+                if (distSq > cItemDistSq) {
+                    ClientState.entitiesCulledThisFrame++;
+                    return true;
+                }
+                if (isDropped) {
+                    long now = System.currentTimeMillis();
+                    if (now - cItemsWindowMs > 16L) {
+                        cItemsWindowMs = now;
+                        cItemsRenderedWindow.set(0);
+                    }
+                    if (cItemsRenderedWindow.getAndIncrement() >= cMaxItemsPerFrame && distSq > 49.0) {
+                        ClientState.entitiesCulledThisFrame++;
+                        return true;
+                    }
+                }
+            }
+
+            if (cEntityCull) {
+                if (distSq > cEntityDistSq) {
+                    ClientState.entitiesCulledThisFrame++;
+                    return true;
+                }
+                if (cBehindCamCull && distSq > 196.0) {
+                    double dot = dx * cLookX + dy * cLookY + dz * cLookZ;
+                    if (dot < 0.0 && (dot * dot) > (0.09 * distSq)) {
+                        ClientState.entitiesCulledThisFrame++;
+                        return true;
+                    }
+                }
+                if (frustum != null) {
+                    Box box = entity.getBoundingBox();
+                    if (box != null && !frustum.isVisible(box)) {
+                        ClientState.entitiesCulledThisFrame++;
+                        return true;
+                    }
+                }
+                if (cWallOcclusion && distSq > 49.0) {
+                    double halfH = Math.max(0.35, entity.getHeight() * 0.5);
+                    if (isOccludedCached(entity.getId() ^ 0x13579BDF,
+                            entity.getX(), entity.getY() + 0.35, entity.getY() + halfH * 1.7, entity.getZ(), distSq)) {
+                        ClientState.entitiesCulledThisFrame++;
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
             return false;
-        }
-        if (entity.hasCustomName() || entity.isGlowing()) {
-            return false;
-        }
-
-        double dx = entity.getX() - camX;
-        double dy = entity.getY() - camY;
-        double dz = entity.getZ() - camZ;
-        double distSq = dx * dx + dy * dy + dz * dz;
-
-        boolean isDropped = entity instanceof ItemEntity || entity instanceof ExperienceOrbEntity;
-        if (cItemCull && (isDropped || entity instanceof ItemFrameEntity || entity instanceof ArmorStandEntity)) {
-            if (distSq > cItemDistSq) {
-                ClientState.entitiesCulledThisFrame++;
-                return true;
-            }
-            if (isDropped) {
-                long now = System.currentTimeMillis();
-                if (now - cItemsWindowMs > 16L) {
-                    cItemsWindowMs = now;
-                    cItemsRenderedWindow = 0;
-                }
-                if (cItemsRenderedWindow >= cMaxItemsPerFrame && distSq > 49.0) {
-                    ClientState.entitiesCulledThisFrame++;
-                    return true;
-                }
-                cItemsRenderedWindow++;
-            }
-        }
-
-        if (cEntityCull) {
-            if (distSq > cEntityDistSq) {
-                ClientState.entitiesCulledThisFrame++;
-                return true;
-            }
-            if (cBehindCamCull && distSq > 196.0) {
-                double dot = dx * cLookX + dy * cLookY + dz * cLookZ;
-                if (dot < 0.0 && (dot * dot) > (0.09 * distSq)) {
-                    ClientState.entitiesCulledThisFrame++;
-                    return true;
-                }
-            }
-            if (frustum != null) {
-                Box box = entity.getBoundingBox();
-                if (box != null && !frustum.isVisible(box)) {
-                    ClientState.entitiesCulledThisFrame++;
-                    return true;
-                }
-            }
-            if (cWallOcclusion && distSq > 49.0) {
-                double halfH = Math.max(0.35, entity.getHeight() * 0.5);
-                if (isOccludedCached(entity.getId() ^ 0x13579BDF,
-                        entity.getX(), entity.getY() + 0.35, entity.getY() + halfH * 1.7, entity.getZ(), distSq)) {
-                    ClientState.entitiesCulledThisFrame++;
-                    return true;
-                }
-            }
         }
         return false;
     }
@@ -358,30 +370,34 @@ public final class OptimizationEngine {
         if (!cHasPlayer || blockEntity == null || blockEntity instanceof BeaconBlockEntity) {
             return false;
         }
-        if (!cBlockEntityCull && !cSignCull && !cWallOcclusion) return false;
-        BlockPos pos = blockEntity.getPos();
-        double bx = pos.getX() + 0.5;
-        double by = pos.getY() + 0.5;
-        double bz = pos.getZ() + 0.5;
-        double dx = bx - cCamX;
-        double dy = by - cCamY;
-        double dz = bz - cCamZ;
-        double distSq = dx * dx + dy * dy + dz * dz;
+        try {
+            if (!cBlockEntityCull && !cSignCull && !cWallOcclusion) return false;
+            BlockPos pos = blockEntity.getPos();
+            double bx = pos.getX() + 0.5;
+            double by = pos.getY() + 0.5;
+            double bz = pos.getZ() + 0.5;
+            double dx = bx - cCamX;
+            double dy = by - cCamY;
+            double dz = bz - cCamZ;
+            double distSq = dx * dx + dy * dy + dz * dz;
 
-        if (cSignCull && blockEntity instanceof SignBlockEntity && distSq > cSignDistSq) {
-            ClientState.blockEntitiesCulledThisFrame++;
-            return true;
-        }
-        if (cBlockEntityCull && distSq > cBlockEntityDistSq) {
-            ClientState.blockEntitiesCulledThisFrame++;
-            return true;
-        }
-        if (cWallOcclusion && distSq > 64.0) {
-            int key = (pos.getX() * 73856093) ^ (pos.getY() * 19349663) ^ (pos.getZ() * 83492791);
-            if (isOccludedCached(key, bx, by, by, bz, distSq)) {
+            if (cSignCull && blockEntity instanceof SignBlockEntity && distSq > cSignDistSq) {
                 ClientState.blockEntitiesCulledThisFrame++;
                 return true;
             }
+            if (cBlockEntityCull && distSq > cBlockEntityDistSq) {
+                ClientState.blockEntitiesCulledThisFrame++;
+                return true;
+            }
+            if (cWallOcclusion && distSq > 64.0) {
+                int key = (pos.getX() * 73856093) ^ (pos.getY() * 19349663) ^ (pos.getZ() * 83492791);
+                if (isOccludedCached(key, bx, by, by, bz, distSq)) {
+                    ClientState.blockEntitiesCulledThisFrame++;
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+            return false;
         }
         return false;
     }
@@ -392,44 +408,48 @@ public final class OptimizationEngine {
 
     public static boolean shouldCullParticle(ParticleEffect effect, double x, double y, double z) {
         if (bypassParticleCull || !cHasPlayer) return false;
-        if (cParticleLimit) {
-            if (cParticlesThisTick >= cMaxParticlesPerTick) {
-                ClientState.particlesSkippedThisSec++;
-                return true;
+        try {
+            if (cParticleLimit) {
+                if (cParticlesThisTick.get() >= cMaxParticlesPerTick) {
+                    ClientState.particlesSkippedThisSec++;
+                    return true;
+                }
             }
-        }
-        double dx = x - cCamX;
-        double dy = y - cCamY;
-        double dz = z - cCamZ;
-        double distSq = dx * dx + dy * dy + dz * dz;
+            double dx = x - cCamX;
+            double dy = y - cCamY;
+            double dz = z - cCamZ;
+            double distSq = dx * dx + dy * dy + dz * dz;
 
-        if (cParticleDistCull && distSq > cParticleDistSq) {
-            ClientState.particlesSkippedThisSec++;
-            return true;
-        }
-        if (cAmbientParticleCull && effect != null && distSq > cAmbientParticleDistSq) {
-            var type = effect.getType();
-            if (type == ParticleTypes.RAIN
-                    || type == ParticleTypes.SMOKE
-                    || type == ParticleTypes.LARGE_SMOKE
-                    || type == ParticleTypes.CAMPFIRE_COSY_SMOKE
-                    || type == ParticleTypes.CAMPFIRE_SIGNAL_SMOKE
-                    || type == ParticleTypes.PORTAL
-                    || type == ParticleTypes.DRIPPING_WATER
-                    || type == ParticleTypes.FALLING_WATER
-                    || type == ParticleTypes.DRIPPING_LAVA
-                    || type == ParticleTypes.FALLING_LAVA
-                    || type == ParticleTypes.BUBBLE
-                    || type == ParticleTypes.UNDERWATER
-                    || type == ParticleTypes.ASH
-                    || type == ParticleTypes.WHITE_ASH
-                    || type == ParticleTypes.MYCELIUM
-                    || type == ParticleTypes.SPORE_BLOSSOM_AIR) {
+            if (cParticleDistCull && distSq > cParticleDistSq) {
                 ClientState.particlesSkippedThisSec++;
                 return true;
             }
+            if (cAmbientParticleCull && effect != null && distSq > cAmbientParticleDistSq) {
+                var type = effect.getType();
+                if (type == ParticleTypes.RAIN
+                        || type == ParticleTypes.SMOKE
+                        || type == ParticleTypes.LARGE_SMOKE
+                        || type == ParticleTypes.CAMPFIRE_COSY_SMOKE
+                        || type == ParticleTypes.CAMPFIRE_SIGNAL_SMOKE
+                        || type == ParticleTypes.PORTAL
+                        || type == ParticleTypes.DRIPPING_WATER
+                        || type == ParticleTypes.FALLING_WATER
+                        || type == ParticleTypes.DRIPPING_LAVA
+                        || type == ParticleTypes.FALLING_LAVA
+                        || type == ParticleTypes.BUBBLE
+                        || type == ParticleTypes.UNDERWATER
+                        || type == ParticleTypes.ASH
+                        || type == ParticleTypes.WHITE_ASH
+                        || type == ParticleTypes.MYCELIUM
+                        || type == ParticleTypes.SPORE_BLOSSOM_AIR) {
+                    ClientState.particlesSkippedThisSec++;
+                    return true;
+                }
+            }
+            cParticlesThisTick.incrementAndGet();
+        } catch (Throwable ignored) {
+            return false;
         }
-        cParticlesThisTick++;
         return false;
     }
 
@@ -450,8 +470,8 @@ public final class OptimizationEngine {
             return;
         }
         cAnimTickCounter++;
-        cParticlesThisTick = 0;
-        cRaycastsThisTick = 0;
+        cParticlesThisTick.set(0);
+        cRaycastsThisTick.set(0);
         ClientState.entitiesCulledThisFrame = 0;
         ClientState.blockEntitiesCulledThisFrame = 0;
         cWorld = client.world;
@@ -490,7 +510,9 @@ public final class OptimizationEngine {
                 lastOccCamX = cCamX;
                 lastOccCamY = cCamY;
                 lastOccCamZ = cCamZ;
-                Arrays.fill(OCC_EXPIRE, 0L);
+                synchronized (OCC_LOCK) {
+                    Arrays.fill(OCC_EXPIRE, 0L);
+                }
             }
         } else {
             cHasPlayer = false;
@@ -642,7 +664,9 @@ public final class OptimizationEngine {
                 double pct = max > 0 ? (used * 100.0) / max : 0.0;
                 if (pct >= memOpt.number("threshold")) {
                     lastGcAt = now;
-                    Arrays.fill(OCC_EXPIRE, 0L);
+                    synchronized (OCC_LOCK) {
+                        Arrays.fill(OCC_EXPIRE, 0L);
+                    }
                 }
             }
         }

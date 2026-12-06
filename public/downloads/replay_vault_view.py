@@ -1,11 +1,13 @@
 """
-LowCore Screen Replay Vault & Built-In Screen Video Recorder (PyQt6)
+LowCore Screen Replay Vault & Zero-Lag Screen Video Recorder (PyQt6)
 
 100% FREE for all LowCore users (never license-gated).
-- Plays real gameplay screen recordings (.avi Motion-JPEG written by ReplayEngine, plus .mp4/.mkv/.webm via OpenCV/external player).
-- Includes a built-in low-overhead Desktop/Game Screen Recorder (writes standard RIFF Motion-JPEG .avi + .meta.json)
-  so users can capture screen video straight from the launcher or in-game (Right Shift -> Replays).
-- Preserves clickable PvP Kill / Totem Pop / Bookmark timeline markers synced to the video timestamp.
+- Async non-blocking clip scanning, chunk parsing, and background frame prefetching -> zero UI lag.
+- Off-thread screen capture encoding (scaling + JPEG compression off the GUI thread).
+- Customizable OBS-style recording presets (FPS, Resolution, Quality, Background Mode).
+- Floating always-on-top Recording Indicator with OS-level capture exclusion (WDA_EXCLUDEFROMCAPTURE on Windows)
+  so you see live REC status, timer, FPS, and size while keeping the recorded video completely clean.
+- Syncs shared recorder preferences to each instance's config/lowcore_recorder.json for the in-game mod.
 """
 
 from __future__ import annotations
@@ -23,11 +25,23 @@ from collections import OrderedDict
 from functools import lru_cache
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import QBuffer, QIODevice, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import (
+    QBuffer,
+    QIODevice,
+    QPoint,
+    QPointF,
+    QRectF,
+    Qt,
+    QThread,
+    QTimer,
+    pyqtSignal,
+)
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -58,6 +72,93 @@ EV_COLORS = {
     4: "#DC2626",
     5: "#38BDF8",
 }
+
+DEFAULT_RECORDER_SETTINGS: Dict[str, Any] = {
+    "fps": 20,                  # 15, 20, 30, 60
+    "resolution": 720,          # 480, 720, 1080, 0 (Native)
+    "quality": 78,              # 65 (Light), 78 (Balanced), 88 (High), 95 (Ultra)
+    "background_rec": True,     # Keep recording if switching tabs / minimizing
+    "live_preview": True,       # Throttled live preview inside Replay Vault
+    "auto_record": False,       # In-game auto-record on world join
+    "show_indicator": True,     # Show unrecorded live REC indicator
+    "indicator_pos": "top_right",   # top_right, top_left, bottom_right, bottom_left
+    "indicator_style": "pill",      # pill, compact, detailed
+    "show_timer": True,
+    "show_fps": True,
+    "show_size": True,
+    "show_stats": False,
+}
+
+
+def normalize_recorder_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    s = dict(DEFAULT_RECORDER_SETTINGS)
+    if isinstance(raw, dict):
+        for k in DEFAULT_RECORDER_SETTINGS:
+            if k in raw:
+                s[k] = raw[k]
+    try:
+        fps = int(s["fps"])
+    except Exception:
+        fps = 20
+    s["fps"] = min((15, 20, 30, 60), key=lambda x: abs(x - fps))
+    try:
+        res = int(s["resolution"])
+    except Exception:
+        res = 720
+    s["resolution"] = res if res in (0, 480, 720, 1080) else 720
+    try:
+        qual = int(s["quality"])
+    except Exception:
+        qual = 78
+    s["quality"] = min((65, 78, 88, 95), key=lambda x: abs(x - qual))
+    s["background_rec"] = bool(s.get("background_rec", True))
+    s["live_preview"] = bool(s.get("live_preview", True))
+    s["auto_record"] = bool(s.get("auto_record", False))
+    s["show_indicator"] = bool(s.get("show_indicator", True))
+    pos = str(s.get("indicator_pos") or "top_right").lower()
+    s["indicator_pos"] = pos if pos in ("top_right", "top_left", "bottom_right", "bottom_left") else "top_right"
+    style = str(s.get("indicator_style") or "pill").lower()
+    s["indicator_style"] = style if style in ("pill", "compact", "detailed") else "pill"
+    s["show_timer"] = bool(s.get("show_timer", True))
+    s["show_fps"] = bool(s.get("show_fps", True))
+    s["show_size"] = bool(s.get("show_size", True))
+    s["show_stats"] = bool(s.get("show_stats", False))
+    return s
+
+
+def sync_recorder_settings_to_instances(settings: Dict[str, Any], instances: List[Dict[str, Any]]) -> None:
+    """Persist shared recorder preferences into every LowCore instance's config/lowcore_recorder.json."""
+    clean = normalize_recorder_settings(settings)
+    payload = {
+        "fps": clean["fps"],
+        "maxHeight": clean["resolution"],
+        "quality": clean["quality"],
+        "autoRecord": clean["auto_record"],
+        "showIndicator": clean["show_indicator"],
+        "indicatorPos": clean["indicator_pos"],
+        "indicatorStyle": clean["indicator_style"],
+        "showTimer": clean["show_timer"],
+        "showFps": clean["show_fps"],
+        "showSize": clean["show_size"],
+        "showStats": clean["show_stats"],
+    }
+    raw_json = json.dumps(payload, indent=2)
+    seen_dirs = set()
+    for inst in instances or []:
+        ip = str((inst or {}).get("path") or "").strip()
+        if not ip or ip in seen_dirs or not os.path.isdir(ip):
+            continue
+        seen_dirs.add(ip)
+        try:
+            cfg_dir = os.path.join(ip, "config")
+            os.makedirs(cfg_dir, exist_ok=True)
+            dst = os.path.join(cfg_dir, "lowcore_recorder.json")
+            tmp = dst + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(raw_json)
+            os.replace(tmp, dst)
+        except OSError:
+            pass
 
 
 @lru_cache(maxsize=48)
@@ -151,9 +252,9 @@ def _build_avi_header(width: int, height: int, fps: int) -> bytes:
 
 
 class AviMjpegVideo:
-    """Random-access indexed Motion-JPEG .avi reader using zero external dependencies."""
+    """Random-access indexed Motion-JPEG .avi reader with background frame prefetching."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, start_prefetch: bool = True):
         self.path = path
         self.width = 0
         self.height = 0
@@ -161,14 +262,73 @@ class AviMjpegVideo:
         self.duration_ms = 0
         self.frames: List[Tuple[int, int]] = []  # (abs_offset, size)
         self._fp = None
+        self._bg_fp = None
+        self._lock = threading.Lock()
         self._cache: OrderedDict[int, QImage] = OrderedDict()
+        self._closed = False
+        self._pf_cond = threading.Condition()
+        self._pf_anchor = 0
+        self._pf_thread: Optional[threading.Thread] = None
         self._parse()
+        if start_prefetch and self.frames:
+            self._start_prefetcher()
+
+    def _start_prefetcher(self) -> None:
+        try:
+            self._bg_fp = open(self.path, "rb", buffering=65536)
+        except Exception:
+            self._bg_fp = None
+            return
+        t = threading.Thread(target=self._prefetch_loop, name="LowCore-VidPrefetch", daemon=True)
+        self._pf_thread = t
+        t.start()
+
+    def _prefetch_loop(self) -> None:
+        last_seen = -1
+        while not self._closed:
+            with self._pf_cond:
+                while not self._closed and self._pf_anchor == last_seen:
+                    self._pf_cond.wait(timeout=0.35)
+                if self._closed:
+                    break
+                anchor = self._pf_anchor
+                last_seen = anchor
+
+            if not self.frames or self._bg_fp is None:
+                continue
+            total = len(self.frames)
+            ahead = min(total, anchor + 14)
+            for idx in range(anchor, ahead):
+                if self._closed:
+                    break
+                with self._lock:
+                    if idx in self._cache:
+                        continue
+                offset, size = self.frames[idx]
+                try:
+                    self._bg_fp.seek(offset)
+                    jpg = self._bg_fp.read(size)
+                    img = QImage.fromData(jpg, "JPG")
+                    if not img.isNull():
+                        with self._lock:
+                            if idx not in self._cache:
+                                self._cache[idx] = img
+                                if self.width <= 0 or self.height <= 0:
+                                    self.width = img.width()
+                                    self.height = img.height()
+                                while len(self._cache) > 48:
+                                    self._cache.popitem(last=False)
+                except Exception:
+                    break
+                with self._pf_cond:
+                    if self._pf_anchor != anchor and (self._pf_anchor < anchor or self._pf_anchor > ahead):
+                        break
 
     def _parse(self) -> None:
         file_size = os.path.getsize(self.path)
         if file_size < 64:
             raise ValueError("Video file is empty or incomplete.")
-        f = open(self.path, "rb")
+        f = open(self.path, "rb", buffering=65536)
         self._fp = f
 
         riff_hdr = f.read(12)
@@ -181,9 +341,7 @@ class AviMjpegVideo:
         movi_list_type_pos = -1
         movi_end = file_size
         idx1_entries: List[Tuple[int, int]] = []
-        scanned_chunks: List[Tuple[int, int]] = []
 
-        # Walk top-level RIFF chunks / LISTs cleanly
         pos = 12
         while pos + 8 <= file_size:
             f.seek(pos)
@@ -205,10 +363,9 @@ class AviMjpegVideo:
                     strh_scale = self._parsed_scale
                     strh_rate = self._parsed_rate
                 elif ltype == b"movi":
-                    movi_list_type_pos = data_start  # position of b"movi"
+                    movi_list_type_pos = data_start
                     movi_end = list_end
                 if csize == 0:
-                    # Unfinalized LIST (e.g., if game force-killed mid-write): stop at movi_end = file_size
                     break
                 pos = data_start + csize + (csize & 1)
             elif cid == b"idx1":
@@ -223,14 +380,12 @@ class AviMjpegVideo:
                 pos = data_start + csize + (csize & 1)
 
         if movi_list_type_pos >= 0 and idx1_entries:
-            # Determine whether idx1 offsets are relative to b"movi" (+movi_list_type_pos) or relative to start-of-chunk (+movi_list_type_pos+4)
             valid: List[Tuple[int, int]] = []
             first_rel, _ = idx1_entries[0]
             probe_base = movi_list_type_pos
-            f.seek(probe_base + first_rel)
-            if f.read(4) not in (b"00dc", b"00db"):
-                # Some writers store absolute offsets
-                if first_rel >= 12:
+            if probe_base + first_rel + 4 <= file_size:
+                f.seek(probe_base + first_rel)
+                if f.read(4) not in (b"00dc", b"00db") and first_rel >= 12:
                     f.seek(first_rel)
                     if f.read(4) in (b"00dc", b"00db"):
                         probe_base = 0
@@ -242,52 +397,16 @@ class AviMjpegVideo:
                 self.frames = valid
 
         if not self.frames and movi_list_type_pos >= 0:
-            # Fallback: sequentially scan movi chunks cleanly (works even on crash-truncated AVI!)
-            p = movi_list_type_pos + 4
-            limit = min(file_size, movi_end)
-            while p + 8 <= limit:
-                f.seek(p)
-                hdr = f.read(8)
-                if len(hdr) < 8:
-                    break
-                cid = hdr[0:4]
-                sz = struct.unpack("<I", hdr[4:8])[0]
-                if cid == b"idx1":
-                    break
-                if cid in (b"00dc", b"00db") and 0 < sz <= (limit - p - 8):
-                    scanned_chunks.append((p + 8, sz))
-                step = 8 + sz + (sz & 1)
-                if step <= 8:
-                    break
-                p += step
-            self.frames = scanned_chunks
+            self.frames = self._scan_movi_chunks(f, movi_list_type_pos + 4, min(file_size, movi_end))
 
         if not self.frames:
-            # Ultimate recovery scan for pre-fix or misaligned AVI headers: locate b"00dc" followed by JPEG SOI (0xFF 0xD8)
             f.seek(0)
             head_probe = f.read(min(file_size, 65536))
             anchor = head_probe.find(b"00dc")
             while anchor >= 0 and anchor + 10 <= len(head_probe):
                 sz = struct.unpack("<I", head_probe[anchor + 4:anchor + 8])[0]
                 if 32 <= sz <= file_size and head_probe[anchor + 8:anchor + 10] == b"\xff\xd8":
-                    p = anchor
-                    recovered: List[Tuple[int, int]] = []
-                    while p + 8 <= file_size:
-                        f.seek(p)
-                        hdr = f.read(8)
-                        if len(hdr) < 8:
-                            break
-                        cid = hdr[0:4]
-                        csz = struct.unpack("<I", hdr[4:8])[0]
-                        if cid == b"idx1":
-                            break
-                        if cid in (b"00dc", b"00db") and 0 < csz <= (file_size - p - 8):
-                            recovered.append((p + 8, csz))
-                        step = 8 + csz + (csz & 1)
-                        if step <= 8:
-                            break
-                        p += step
-                    self.frames = recovered
+                    self.frames = self._scan_movi_chunks(f, anchor, file_size)
                     break
                 anchor = head_probe.find(b"00dc", anchor + 1)
 
@@ -298,6 +417,27 @@ class AviMjpegVideo:
 
         if self.frames:
             self.duration_ms = max(100, int(round((len(self.frames) / self.fps) * 1000.0)))
+
+    @staticmethod
+    def _scan_movi_chunks(f, start: int, limit: int) -> List[Tuple[int, int]]:
+        chunks: List[Tuple[int, int]] = []
+        p = start
+        while p + 8 <= limit:
+            f.seek(p)
+            hdr = f.read(8)
+            if len(hdr) < 8:
+                break
+            cid = hdr[0:4]
+            sz = struct.unpack("<I", hdr[4:8])[0]
+            if cid == b"idx1":
+                break
+            if cid in (b"00dc", b"00db") and 0 < sz <= (limit - p - 8):
+                chunks.append((p + 8, sz))
+            step = 8 + sz + (sz & 1)
+            if step <= 8:
+                break
+            p += step
+        return chunks
 
     def _parse_hdrl(self, f, start: int, end: int) -> None:
         self._parsed_us_per_frame = 0
@@ -355,14 +495,23 @@ class AviMjpegVideo:
         idx = int(round((max(0, t_ms) / 1000.0) * self.fps))
         return max(0, min(len(self.frames) - 1, idx))
 
+    def prefetch_from(self, idx: int) -> None:
+        if self._closed or not self.frames:
+            return
+        with self._pf_cond:
+            self._pf_anchor = max(0, min(len(self.frames) - 1, idx))
+            self._pf_cond.notify_all()
+
     def get_frame(self, idx: int) -> Optional[QImage]:
-        if not self.frames or self._fp is None:
+        if not self.frames or self._fp is None or self._closed:
             return None
         idx = max(0, min(len(self.frames) - 1, idx))
-        cached = self._cache.get(idx)
-        if cached is not None:
-            self._cache.move_to_end(idx)
-            return cached
+        with self._lock:
+            cached = self._cache.get(idx)
+            if cached is not None:
+                self._cache.move_to_end(idx)
+                self.prefetch_from(idx + 1)
+                return cached
         offset, size = self.frames[idx]
         try:
             self._fp.seek(offset)
@@ -370,24 +519,35 @@ class AviMjpegVideo:
             img = QImage.fromData(jpg, "JPG")
             if img.isNull():
                 return None
-            if self.width <= 0 or self.height <= 0:
-                self.width = img.width()
-                self.height = img.height()
-            self._cache[idx] = img
-            while len(self._cache) > 36:
-                self._cache.popitem(last=False)
+            with self._lock:
+                if self.width <= 0 or self.height <= 0:
+                    self.width = img.width()
+                    self.height = img.height()
+                self._cache[idx] = img
+                while len(self._cache) > 48:
+                    self._cache.popitem(last=False)
+            self.prefetch_from(idx + 1)
             return img
         except Exception:
             return None
 
     def close(self) -> None:
-        if self._fp is not None:
-            try:
-                self._fp.close()
-            except Exception:
-                pass
-            self._fp = None
-        self._cache.clear()
+        self._closed = True
+        with self._pf_cond:
+            self._pf_cond.notify_all()
+        if self._pf_thread is not None and self._pf_thread.is_alive():
+            self._pf_thread.join(timeout=0.5)
+        self._pf_thread = None
+        for fp in (self._fp, self._bg_fp):
+            if fp is not None:
+                try:
+                    fp.close()
+                except Exception:
+                    pass
+        self._fp = None
+        self._bg_fp = None
+        with self._lock:
+            self._cache.clear()
 
 
 class OpenCvVideoReader:
@@ -451,13 +611,21 @@ class OpenCvVideoReader:
 
 
 class LauncherScreenRecorder:
-    """Lightweight off-thread Motion-JPEG .avi screen recorder driven by Qt QScreen.grabWindow(0)."""
+    """Zero-GUI-lag Motion-JPEG .avi screen recorder: all scaling & JPEG compression runs off-thread."""
 
-    def __init__(self, replay_dir: str, instance_label: str = "Launcher Screen", fps: int = 20, max_height: int = 720):
+    def __init__(
+        self,
+        replay_dir: str,
+        instance_label: str = "Launcher Screen",
+        fps: int = 20,
+        max_height: int = 720,
+        quality: int = 78,
+    ):
         self.replay_dir = replay_dir
         self.instance_label = instance_label
-        self.fps = max(10, min(30, fps))
-        self.max_height = max_height
+        self.fps = max(10, min(60, int(fps)))
+        self.max_height = int(max_height)  # 0 = Native
+        self.quality = max(50, min(96, int(quality)))
         os.makedirs(self.replay_dir, exist_ok=True)
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         fname = f"screen_{stamp}.avi"
@@ -471,19 +639,24 @@ class LauncherScreenRecorder:
         self.width = 0
         self.height = 0
         self.frame_count = 0
+        self.dropped_frames = 0
+        self.bytes_written = 0
+        self.actual_fps = float(self.fps)
         self.started_ms = int(time.time() * 1000)
         self._t0 = time.monotonic()
-        self._q: "queue.Queue[Optional[bytes]]" = queue.Queue(maxsize=24)
+        # Store raw QImage frames so the GUI thread NEVER pays resize or JPEG encode cost!
+        self._q: "queue.Queue[Optional[QImage]]" = queue.Queue(maxsize=10)
         self._stop = False
         self._thread = threading.Thread(target=self._writer_loop, name="LowCore-LauncherRec", daemon=True)
         self._thread.start()
 
     def push_qimage(self, img: QImage) -> None:
+        """Called on GUI thread — enqueue lightweight QImage reference without scaling or compressing."""
         if self._stop or img.isNull():
             return
         if self.width == 0 or self.height == 0:
             iw, ih = img.width(), img.height()
-            if ih > self.max_height:
+            if self.max_height > 0 and ih > self.max_height:
                 scale = self.max_height / float(ih)
                 w = max(16, int(round(iw * scale)) & ~1)
                 h = max(16, self.max_height & ~1)
@@ -492,25 +665,19 @@ class LauncherScreenRecorder:
                 h = max(16, ih & ~1)
             self.width, self.height = w, h
 
-        if img.width() != self.width or img.height() != self.height:
-            img = img.scaled(
-                self.width,
-                self.height,
-                Qt.AspectRatioMode.IgnoreAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-
-        qbuf = QBuffer()
-        qbuf.open(QIODevice.OpenModeFlag.WriteOnly)
-        img.save(qbuf, "JPG", 82)
-        jpg = bytes(qbuf.data())
-        qbuf.close()
-        if not jpg:
-            return
         try:
-            self._q.put_nowait(jpg)
+            self._q.put_nowait(img)
         except queue.Full:
-            pass
+            # Drop oldest queued frame to stay realtime without ever blocking UI
+            try:
+                self._q.get_nowait()
+                self.dropped_frames += 1
+            except queue.Empty:
+                pass
+            try:
+                self._q.put_nowait(img)
+            except queue.Full:
+                self.dropped_frames += 1
 
     def elapsed_ms(self) -> int:
         return max(0, int((time.monotonic() - self._t0) * 1000.0))
@@ -522,8 +689,16 @@ class LauncherScreenRecorder:
         try:
             self._q.put(None, timeout=1.0)
         except queue.Full:
-            pass
-        self._thread.join(timeout=4.0)
+            while not self._q.empty():
+                try:
+                    self._q.get_nowait()
+                except queue.Empty:
+                    break
+            try:
+                self._q.put_nowait(None)
+            except queue.Full:
+                pass
+        self._thread.join(timeout=5.0)
         return self.final_path if os.path.isfile(self.final_path) else None
 
     def _writer_loop(self) -> None:
@@ -533,20 +708,39 @@ class LauncherScreenRecorder:
         bytes_written = 0
         movi_size_pos = 0
         movi_type_pos = 0
+        qbuf = QBuffer()
+        qbuf.open(QIODevice.OpenModeFlag.WriteOnly)
         try:
-            with open(self.tmp_path, "wb") as fp:
+            with open(self.tmp_path, "wb", buffering=131072) as fp:
                 while True:
-                    jpg = self._q.get()
-                    if jpg is None:
+                    img = self._q.get()
+                    if img is None:
                         break
                     if not hdr:
-                        w = max(16, self.width)
-                        h = max(16, self.height)
+                        w = max(16, self.width or (img.width() & ~1))
+                        h = max(16, self.height or (img.height() & ~1))
+                        self.width, self.height = w, h
                         hdr = _build_avi_header(w, h, self.fps)
                         movi_size_pos = len(hdr) - 8
                         movi_type_pos = len(hdr) - 4
                         fp.write(hdr)
                         bytes_written = len(hdr)
+
+                    if img.width() != self.width or img.height() != self.height:
+                        img = img.scaled(
+                            self.width,
+                            self.height,
+                            Qt.AspectRatioMode.IgnoreAspectRatio,
+                            Qt.TransformationMode.FastTransformation,
+                        )
+                    qbuf.seek(0)
+                    qbuf.buffer().clear()
+                    if not img.save(qbuf, "JPG", self.quality):
+                        continue
+                    jpg = bytes(qbuf.data())
+                    if not jpg:
+                        continue
+
                     off_rel = bytes_written - movi_type_pos
                     fp.write(b"00dc" + struct.pack("<I", len(jpg)))
                     fp.write(jpg)
@@ -557,6 +751,9 @@ class LauncherScreenRecorder:
                     index.append((off_rel, len(jpg)))
                     frames += 1
                     self.frame_count = frames
+                    self.bytes_written = bytes_written
+                    el = max(0.2, time.monotonic() - self._t0)
+                    self.actual_fps = frames / el
 
                 if frames > 0:
                     movi_end = bytes_written
@@ -571,16 +768,14 @@ class LauncherScreenRecorder:
             if frames > 0:
                 dur_ms = max(100, self.elapsed_ms())
                 us_per_frame = max(16_667, min(250_000, (dur_ms * 1000) // frames))
-                eff_rate = max(1000, min(60000, int(round((frames * 1_000_000.0) / dur_ms))))
+                eff_rate = max(1000, min(120000, int(round((frames * 1_000_000.0) / dur_ms))))
                 with open(self.tmp_path, "r+b") as raf:
                     raf.seek(4)
                     raf.write(struct.pack("<I", bytes_written - 8))
-                    # avih starts at offset 32
                     raf.seek(32)
                     raf.write(struct.pack("<I", us_per_frame))
                     raf.seek(32 + 16)
                     raf.write(struct.pack("<I", frames))
-                    # strh starts at offset 108
                     raf.seek(108 + 24)
                     raf.write(struct.pack("<I", eff_rate))
                     raf.seek(108 + 32)
@@ -608,7 +803,7 @@ class LauncherScreenRecorder:
                     "bookmarks": 0,
                     "sizeBytes": os.path.getsize(self.final_path),
                     "overheadUs": 0,
-                    "droppedFrames": 0,
+                    "droppedFrames": self.dropped_frames,
                     "eventsList": [],
                 }
                 stem = os.path.splitext(self.file_name)[0]
@@ -622,6 +817,202 @@ class LauncherScreenRecorder:
                     os.remove(self.tmp_path)
                 except OSError:
                     pass
+        finally:
+            qbuf.close()
+
+
+class RecordingIndicatorOverlay(QWidget):
+    """
+    Floating unrecorded OBS-style REC HUD pill for desktop recording.
+    Applies OS-level capture exclusion (WDA_EXCLUDEFROMCAPTURE on Windows 10/11,
+    NSWindowSharingNone on macOS) so it NEVER appears inside captured video files!
+    """
+
+    stop_requested = pyqtSignal()
+
+    def __init__(self, theme: Dict[str, Any], settings: Dict[str, Any], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._theme = dict(theme)
+        self._settings = normalize_recorder_settings(settings)
+        self._elapsed_ms = 0
+        self._fps = 0.0
+        self._size_bytes = 0
+        self._frames = 0
+        self._dropped = 0
+        self._capture_excluded = False
+        self._drag_offset: Optional[QPoint] = None
+        self._custom_pos = False
+
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 7, 10, 7)
+        row.setSpacing(8)
+
+        self._lbl_text = QLabel("REC 00:00")
+        self._lbl_text.setFont(_rfont(9, 800))
+        row.addWidget(self._lbl_text)
+
+        self._btn_stop = QPushButton("Stop")
+        self._btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_stop.setFixedHeight(20)
+        self._btn_stop.setFont(_rfont(8, 800))
+        self._btn_stop.clicked.connect(self.stop_requested.emit)
+        row.addWidget(self._btn_stop)
+
+        self._apply_visual_style()
+        self.adjustSize()
+
+    @property
+    def is_os_capture_excluded(self) -> bool:
+        return self._capture_excluded
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._apply_capture_exclusion()
+        if not self._custom_pos:
+            self.reposition()
+
+    def _apply_capture_exclusion(self) -> None:
+        try:
+            if sys.platform == "win32":
+                import ctypes
+                from ctypes import wintypes
+
+                hwnd = int(self.winId())
+                u32 = ctypes.WinDLL("user32", use_last_error=True)
+                u32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+                u32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+                # WDA_EXCLUDEFROMCAPTURE (0x11) on Win10 2004+, fallback WDA_MONITOR (0x01)
+                ok = bool(u32.SetWindowDisplayAffinity(hwnd, 0x00000011))
+                if not ok:
+                    ok = bool(u32.SetWindowDisplayAffinity(hwnd, 0x00000001))
+                self._capture_excluded = ok
+                return
+            if sys.platform == "darwin":
+                import ctypes
+                objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+                objc.objc_msgSend.restype = ctypes.c_void_p
+                objc.sel_registerName.restype = ctypes.c_void_p
+                ns_view = ctypes.c_void_p(int(self.winId()))
+                sel_win = objc.sel_registerName(b"window")
+                objc.objc_msgSend.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+                ns_win = objc.objc_msgSend(ns_view, sel_win)
+                if ns_win:
+                    sel_share = objc.sel_registerName(b"setSharingType:")
+                    objc.objc_msgSend.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
+                    objc.objc_msgSend(ns_win, sel_share, 0)  # NSWindowSharingNone
+                    self._capture_excluded = True
+                    return
+        except Exception:
+            pass
+        self._capture_excluded = False
+
+    def _apply_visual_style(self) -> None:
+        self._btn_stop.setStyleSheet(
+            "QPushButton { background: rgba(239,68,68,0.88); color: #FFFFFF; border: none; "
+            "border-radius: 6px; padding: 0 8px; } "
+            "QPushButton:hover { background: #DC2626; }"
+        )
+        self._lbl_text.setStyleSheet("color: #F8FAFC; background: transparent;")
+
+    def update_settings(self, settings: Dict[str, Any]) -> None:
+        old_pos = self._settings.get("indicator_pos")
+        self._settings = normalize_recorder_settings(settings)
+        if old_pos != self._settings.get("indicator_pos"):
+            self._custom_pos = False
+            self.reposition()
+        self._refresh_label()
+
+    def update_stats(self, elapsed_ms: int, fps: float, size_bytes: int, frames: int, dropped: int) -> None:
+        self._elapsed_ms = max(0, int(elapsed_ms))
+        self._fps = float(fps)
+        self._size_bytes = max(0, int(size_bytes))
+        self._frames = max(0, int(frames))
+        self._dropped = max(0, int(dropped))
+        self._refresh_label()
+
+    def _refresh_label(self) -> None:
+        s = self._settings
+        style = s.get("indicator_style", "pill")
+        parts: List[str] = []
+        if style == "compact":
+            parts.append(_fmt_dur(self._elapsed_ms) if s.get("show_timer", True) else "REC")
+            self._btn_stop.hide()
+        else:
+            parts.append(f"REC {_fmt_dur(self._elapsed_ms)}" if s.get("show_timer", True) else "REC")
+            if s.get("show_fps", True) and self._fps > 0.5:
+                parts.append(f"{int(round(self._fps))} FPS")
+            if s.get("show_size", True):
+                if self._size_bytes > 0:
+                    parts.append(_fmt_bytes(self._size_bytes))
+                else:
+                    parts.append(f"{self._frames}f")
+            if s.get("show_stats", False) or style == "detailed":
+                parts.append(f"{self._dropped} drop")
+            self._btn_stop.show()
+
+        self._lbl_text.setText("   " + "  ·  ".join(parts))
+        old_w = self.width()
+        self.adjustSize()
+        if not self._custom_pos and self.width() != old_w:
+            self.reposition()
+        self.update()
+
+    def reposition(self) -> None:
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return
+        g = screen.availableGeometry()
+        pad = 16
+        pos_key = self._settings.get("indicator_pos", "top_right")
+        w = max(84, self.width())
+        h = max(30, self.height())
+        if pos_key == "top_left":
+            x, y = g.left() + pad, g.top() + pad
+        elif pos_key == "bottom_left":
+            x, y = g.left() + pad, g.bottom() - h - pad
+        elif pos_key == "bottom_right":
+            x, y = g.right() - w - pad, g.bottom() - h - pad
+        else:
+            x, y = g.right() - w - pad, g.top() + pad
+        self.move(x, y)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.8, 0.8, -0.8, -0.8)
+        p.setBrush(QColor(11, 15, 24, 224))
+        p.setPen(QPen(QColor(239, 68, 68, 210), 1.4))
+        p.drawRoundedRect(r, 10.0, 10.0)
+
+        # Pulsing red dot
+        pulse = 255 if ((int(time.monotonic() * 2.0) % 2) == 0) else 120
+        p.setBrush(QColor(239, 68, 68, pulse))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawEllipse(QPointF(15.0, r.center().y()), 4.5, 4.5)
+        p.end()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self._custom_pos = True
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
 
 
 def _probe_avi_quick(path: str) -> Tuple[int, int, int, int, int]:
@@ -647,23 +1038,27 @@ def list_instance_replays(instance_dir: str) -> List[Dict[str, Any]]:
     if not os.path.isdir(rdir):
         return []
     out: List[Dict[str, Any]] = []
-    for fn in os.listdir(rdir):
+    try:
+        entries = list(os.scandir(rdir))
+    except OSError:
+        return []
+    for entry in entries:
+        fn = entry.name
         lower = fn.lower()
         if not any(lower.endswith(ext) for ext in ALL_REPLAY_EXTS):
             continue
-        fp = os.path.join(rdir, fn)
-        if not os.path.isfile(fp):
-            continue
-        stem = os.path.splitext(fn)[0]
-        ext = os.path.splitext(lower)[1].lstrip(".")
-        meta_fp = os.path.join(rdir, f"{stem}.meta.json")
         try:
-            st = os.stat(fp)
+            if not entry.is_file():
+                continue
+            st = entry.stat()
             size_bytes = st.st_size
             mtime_ms = int(st.st_mtime * 1000)
         except OSError:
-            size_bytes = 0
-            mtime_ms = 0
+            continue
+        fp = entry.path
+        stem = os.path.splitext(fn)[0]
+        ext = os.path.splitext(lower)[1].lstrip(".")
+        meta_fp = os.path.join(rdir, f"{stem}.meta.json")
         meta: Dict[str, Any] = {}
         if os.path.isfile(meta_fp):
             try:
@@ -717,8 +1112,60 @@ def list_instance_replays(instance_dir: str) -> List[Dict[str, Any]]:
     return out
 
 
+class _ReplayScanWorker(QThread):
+    ready = pyqtSignal(int, str, list)
+
+    def __init__(self, seq: int, instance_dir: str, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.seq = seq
+        self.instance_dir = instance_dir
+
+    def run(self) -> None:
+        clips = list_instance_replays(self.instance_dir) if self.instance_dir else []
+        if not self.isInterruptionRequested():
+            self.ready.emit(self.seq, self.instance_dir, clips)
+
+
+class _ClipOpenWorker(QThread):
+    ready = pyqtSignal(int, dict, object, object, str)
+
+    def __init__(self, seq: int, clip: Dict[str, Any], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.seq = seq
+        self.clip = dict(clip)
+
+    def run(self) -> None:
+        ext = self.clip.get("ext", "")
+        reader = None
+        first_frame: Optional[QImage] = None
+        err_msg = ""
+        try:
+            if ext == "avi":
+                reader = AviMjpegVideo(self.clip["path"], start_prefetch=True)
+            elif ext in ("mp4", "mkv", "webm"):
+                reader = OpenCvVideoReader(self.clip["path"])
+        except Exception as exc:
+            err_msg = f"Could not read video frames ({exc}). Click 'Open Video' below to launch it in your media player."
+            reader = None
+
+        if self.isInterruptionRequested():
+            if reader is not None:
+                try:
+                    reader.close()
+                except Exception:
+                    pass
+            return
+
+        if reader is not None:
+            try:
+                first_frame = reader.get_frame(0)
+            except Exception:
+                first_frame = None
+        self.ready.emit(self.seq, self.clip, reader, first_frame, err_msg)
+
+
 class ReplayVideoPlayerWidget(QWidget):
-    """Real video viewport displaying decoded screen recording frames, recording preview, and event overlays."""
+    """High-efficiency video viewport caching scaled QPixmap per frame to eliminate GUI CPU spikes."""
 
     toggle_play_requested = pyqtSignal()
 
@@ -726,10 +1173,13 @@ class ReplayVideoPlayerWidget(QWidget):
         super().__init__(parent)
         self._theme = dict(theme)
         self._frame_img: Optional[QImage] = None
+        self._scaled_pm: Optional[QPixmap] = None
+        self._scaled_sig: Optional[Tuple[int, int, int, bool]] = None
         self._clip_meta: Optional[Dict[str, Any]] = None
         self._events: List[Dict[str, Any]] = []
         self._time_ms: int = 0
         self._status_msg: str = ""
+        self._is_playing: bool = False
         self._is_recording: bool = False
         self._rec_elapsed_ms: int = 0
         self._rec_frames: int = 0
@@ -741,12 +1191,21 @@ class ReplayVideoPlayerWidget(QWidget):
         self._theme = dict(theme)
         self.update()
 
+    def set_playing(self, playing: bool) -> None:
+        if self._is_playing != bool(playing):
+            self._is_playing = bool(playing)
+            if not self._is_playing:
+                self._scaled_sig = None  # Refresh crisp frame when paused
+                self.update()
+
     def set_clip(self, clip: Optional[Dict[str, Any]], events: Optional[List[Dict[str, Any]]] = None, status_msg: str = "") -> None:
         self._clip_meta = clip
         self._events = list(events or [])
         self._status_msg = status_msg
         if clip is None:
             self._frame_img = None
+            self._scaled_pm = None
+            self._scaled_sig = None
         self.update()
 
     def set_frame(self, img: Optional[QImage], t_ms: int = 0) -> None:
@@ -762,6 +1221,8 @@ class ReplayVideoPlayerWidget(QWidget):
             self._frame_img = preview
         elif not active and self._clip_meta is None:
             self._frame_img = None
+            self._scaled_pm = None
+            self._scaled_sig = None
         self.update()
 
     def mouseDoubleClickEvent(self, event) -> None:
@@ -771,10 +1232,24 @@ class ReplayVideoPlayerWidget(QWidget):
             return
         super().mouseDoubleClickEvent(event)
 
+    def _get_display_pixmap(self, target_w: int, target_h: int) -> Optional[QPixmap]:
+        img = self._frame_img
+        if img is None or img.isNull() or target_w < 8 or target_h < 8:
+            return None
+        smooth = not self._is_playing and not self._is_recording
+        sig = (img.cacheKey(), target_w, target_h, smooth)
+        if sig == self._scaled_sig and self._scaled_pm is not None:
+            return self._scaled_pm
+        mode = Qt.TransformationMode.SmoothTransformation if smooth else Qt.TransformationMode.FastTransformation
+        scaled_img = img.scaled(target_w, target_h, Qt.AspectRatioMode.IgnoreAspectRatio, mode)
+        pm = QPixmap.fromImage(scaled_img)
+        self._scaled_pm = pm
+        self._scaled_sig = sig
+        return pm
+
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         ac = str(self._theme.get("accent", "#10B981"))
@@ -792,13 +1267,14 @@ class ReplayVideoPlayerWidget(QWidget):
             ih = self._frame_img.height()
             if iw > 0 and ih > 0:
                 scale = min(r.width() / float(iw), r.height() / float(ih))
-                dw = iw * scale
-                dh = ih * scale
+                dw = max(8, int(round(iw * scale)))
+                dh = max(8, int(round(ih * scale)))
                 dx = r.left() + (r.width() - dw) * 0.5
                 dy = r.top() + (r.height() - dh) * 0.5
-                p.drawImage(QRectF(dx, dy, dw, dh), self._frame_img)
+                pm = self._get_display_pixmap(dw, dh)
+                if pm is not None:
+                    p.drawPixmap(int(round(dx)), int(round(dy)), pm)
 
-            # Active combat/bookmark badge near current playhead (+/- 1.6s)
             if not self._is_recording:
                 active_evs = [
                     ev for ev in self._events
@@ -818,7 +1294,6 @@ class ReplayVideoPlayerWidget(QWidget):
                     p.setPen(ecol)
                     p.drawText(brect.adjusted(10, 0, -10, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, lbl_txt)
 
-            # Bottom subtle metadata pill
             if self._clip_meta and not self._is_recording:
                 w = self._clip_meta.get("width") or self._frame_img.width()
                 h = self._clip_meta.get("height") or self._frame_img.height()
@@ -838,7 +1313,7 @@ class ReplayVideoPlayerWidget(QWidget):
             p.drawText(r.adjusted(28, 20, -28, -20), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, msg)
 
         if self._is_recording:
-            badge_txt = f"REC  {_fmt_dur(self._rec_elapsed_ms)}  ·  {self._rec_frames} frames  ·  Saving .avi"
+            badge_txt = f"REC  {_fmt_dur(self._rec_elapsed_ms)}  ·  {self._rec_frames} frames  ·  Saving .avi (Indicator Excluded)"
             p.setFont(_rfont(9, 800))
             bw = p.fontMetrics().horizontalAdvance(badge_txt) + 34.0
             brect = QRectF(r.left() + 14.0, r.top() + 14.0, bw, 30.0)
@@ -859,7 +1334,7 @@ class ReplayVideoPlayerWidget(QWidget):
 
 
 class ReplayVaultView(QWidget):
-    """Free Screen Replay Vault — Record screen video & play back gameplay recordings."""
+    """Free Screen Replay Vault — Lightweight playback, OBS-style custom options & unrecorded indicator."""
 
     toast_requested = pyqtSignal(str)
 
@@ -869,6 +1344,8 @@ class ReplayVaultView(QWidget):
         get_active_instance: Callable[[], Dict[str, Any]],
         theme: Dict[str, Any],
         icon_fn: Callable[[str, str, int], QPixmap],
+        cfg_mgr: Any = None,
+        save_cfg_fn: Optional[Callable[[Any], None]] = None,
         parent: Optional[QWidget] = None,
     ):
         super().__init__(parent)
@@ -876,6 +1353,12 @@ class ReplayVaultView(QWidget):
         self._get_active_instance = get_active_instance
         self._theme = dict(theme)
         self._icon_fn = icon_fn
+        self._cfg = cfg_mgr
+        self._save_cfg_fn = save_cfg_fn
+        raw_rs = (cfg_mgr.get("recorder_settings") if hasattr(cfg_mgr, "get") else None) if cfg_mgr is not None else None
+        self._rec_settings: Dict[str, Any] = normalize_recorder_settings(raw_rs)
+        self._syncing_opts = False
+
         self._current_instance_dir: str = ""
         self._clips: List[Dict[str, Any]] = []
         self._selected_clip: Optional[Dict[str, Any]] = None
@@ -883,27 +1366,36 @@ class ReplayVaultView(QWidget):
         self._playing: bool = False
         self._speed: float = 1.0
         self._playhead_ms: int = 0
+        self._play_anchor_mono: float = 0.0
+        self._play_anchor_ms: int = 0
         self._duration_ms: int = 0
         self._last_drawn_frame: int = -1
         self._scrubbing: bool = False
         self._recorder: Optional[LauncherScreenRecorder] = None
+        self._indicator: Optional[RecordingIndicatorOverlay] = None
+        self._last_preview_push_ts: float = 0.0
+        self._scan_seq: int = 0
+        self._open_seq: int = 0
+        self._scan_worker: Optional[_ReplayScanWorker] = None
+        self._open_worker: Optional[_ClipOpenWorker] = None
+        self._pending_select_file: str = ""
         self.setObjectName("replayVaultRoot")
 
         self._play_timer = QTimer(self)
-        self._play_timer.setInterval(33)
+        self._play_timer.setInterval(16)
         self._play_timer.timeout.connect(self._on_play_tick)
 
         self._rec_timer = QTimer(self)
-        self._rec_timer.setInterval(50)  # 20 FPS screen capture
+        self._rec_timer.setInterval(max(16, 1000 // max(10, int(self._rec_settings["fps"]))))
         self._rec_timer.timeout.connect(self._on_rec_tick)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(32, 20, 32, 24)
-        root.setSpacing(14)
+        root.setContentsMargins(32, 18, 32, 22)
+        root.setSpacing(12)
 
         # Header
         hdr = QHBoxLayout()
-        hdr.setSpacing(10)
+        hdr.setSpacing(8)
         t_col = QVBoxLayout()
         t_col.setSpacing(2)
         t_row = QHBoxLayout()
@@ -919,7 +1411,7 @@ class ReplayVaultView(QWidget):
         t_col.addLayout(t_row)
 
         self._sub_lbl = QLabel(
-            "Record real screen video (.avi) directly or in-game (Right Shift -> Replays) and play back with combat timestamps."
+            "Zero-lag Motion-JPEG screen recorder & player — customize capture presets and an unrecorded REC indicator."
         )
         self._sub_lbl.setWordWrap(True)
         self._sub_lbl.setFont(_rfont(9, 500))
@@ -927,10 +1419,17 @@ class ReplayVaultView(QWidget):
         hdr.addLayout(t_col, 1)
 
         self.inst_cb = AnimatedDropdown(self._theme)
-        self.inst_cb.setMinimumWidth(180)
+        self.inst_cb.setMinimumWidth(176)
         self.inst_cb.setFixedHeight(36)
         self.inst_cb.currentIndexChanged.connect(self._on_instance_picked)
         hdr.addWidget(self.inst_cb)
+
+        self.btn_rec_settings = QPushButton("Recorder Options")
+        self.btn_rec_settings.setCheckable(True)
+        self.btn_rec_settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_rec_settings.setFixedHeight(36)
+        self.btn_rec_settings.clicked.connect(self._toggle_settings_drawer)
+        hdr.addWidget(self.btn_rec_settings)
 
         self.btn_record = QPushButton("Record Screen")
         self.btn_record.setObjectName("replayPrimaryBtn")
@@ -951,6 +1450,100 @@ class ReplayVaultView(QWidget):
         self.btn_open_dir.clicked.connect(self._open_replays_folder)
         hdr.addWidget(self.btn_open_dir)
         root.addLayout(hdr)
+
+        # Collapsible OBS-style Recorder Options Drawer
+        self._opts_card = QFrame()
+        self._opts_card.setObjectName("replayCard")
+        oc_l = QVBoxLayout(self._opts_card)
+        oc_l.setContentsMargins(16, 12, 16, 12)
+        oc_l.setSpacing(10)
+
+        og = QGridLayout()
+        og.setHorizontalSpacing(14)
+        og.setVerticalSpacing(8)
+
+        self._opt_labels: List[QLabel] = []
+
+        def _add_opt_dd(col: int, caption: str, items: List[Tuple[str, Any]]) -> AnimatedDropdown:
+            lbl = QLabel(caption)
+            lbl.setFont(_rfont(8, 700))
+            self._opt_labels.append(lbl)
+            dd = AnimatedDropdown(self._theme)
+            dd.setFixedHeight(32)
+            for label_s, data_v in items:
+                dd.addItem(label_s, data_v)
+            og.addWidget(lbl, 0, col)
+            og.addWidget(dd, 1, col)
+            return dd
+
+        self.dd_fps = _add_opt_dd(0, "CAPTURE FPS", [
+            ("15 FPS (Ultra Light)", 15),
+            ("20 FPS (Low Overhead)", 20),
+            ("30 FPS (Smooth)", 30),
+            ("60 FPS (Pro)", 60),
+        ])
+        self.dd_res = _add_opt_dd(1, "RESOLUTION", [
+            ("480p (Lightweight)", 480),
+            ("720p HD (Balanced)", 720),
+            ("1080p Full HD", 1080),
+            ("Native Window/Screen", 0),
+        ])
+        self.dd_qual = _add_opt_dd(2, "COMPRESSION QUALITY", [
+            ("Light (65% — Smallest)", 65),
+            ("Balanced (78%)", 78),
+            ("High (88%)", 88),
+            ("Ultra (95% — Max Crisp)", 95),
+        ])
+        self.dd_ind_pos = _add_opt_dd(3, "REC INDICATOR CORNER", [
+            ("Top Right", "top_right"),
+            ("Top Left", "top_left"),
+            ("Bottom Right", "bottom_right"),
+            ("Bottom Left", "bottom_left"),
+        ])
+        self.dd_ind_style = _add_opt_dd(4, "INDICATOR STYLE", [
+            ("HUD Pill Badge", "pill"),
+            ("Compact Timer", "compact"),
+            ("Detailed Studio", "detailed"),
+        ])
+        oc_l.addLayout(og)
+
+        chk_row = QHBoxLayout()
+        chk_row.setSpacing(14)
+        self._opt_checks: List[QCheckBox] = []
+
+        def _make_chk(txt: str) -> QCheckBox:
+            cb = QCheckBox(txt)
+            cb.setFont(_rfont(8, 600))
+            self._opt_checks.append(cb)
+            chk_row.addWidget(cb)
+            return cb
+
+        self.chk_show_ind = _make_chk("Show Unrecorded REC Indicator")
+        self.chk_ind_timer = _make_chk("Timer")
+        self.chk_ind_fps = _make_chk("FPS")
+        self.chk_ind_size = _make_chk("Size / Frames")
+        self.chk_ind_stats = _make_chk("Dropped Stats")
+        self.chk_bg_rec = _make_chk("Record Across Tabs")
+        self.chk_live_prev = _make_chk("Live Preview")
+        self.chk_auto_rec = _make_chk("In-Game Auto-Record")
+        chk_row.addStretch(1)
+        oc_l.addLayout(chk_row)
+
+        self._opts_hint = QLabel(
+            "Settings sync automatically to Minecraft (config/lowcore_recorder.json). "
+            "The live REC indicator is excluded from captured video frames both on desktop and in-game."
+        )
+        self._opts_hint.setWordWrap(True)
+        self._opts_hint.setFont(_rfont(8, 500))
+        oc_l.addWidget(self._opts_hint)
+        self._opts_card.hide()
+        root.addWidget(self._opts_card)
+
+        self._sync_options_ui()
+        for dd in (self.dd_fps, self.dd_res, self.dd_qual, self.dd_ind_pos, self.dd_ind_style):
+            dd.currentIndexChanged.connect(lambda _i=0: self._on_recorder_option_changed())
+        for cb in self._opt_checks:
+            cb.toggled.connect(lambda _c=False: self._on_recorder_option_changed())
 
         # Body Split: Clips Sidebar + Video Stage & Controls
         body = QHBoxLayout()
@@ -984,7 +1577,6 @@ class ReplayVaultView(QWidget):
         ll.addWidget(self._clips_scroll, 1)
         body.addWidget(left_card)
 
-        # Right Video Stage + Metrics + Transport + Markers
         right_col = QVBoxLayout()
         right_col.setSpacing(12)
 
@@ -1093,7 +1685,75 @@ class ReplayVaultView(QWidget):
         root.addLayout(body, 1)
 
         self.set_theme(self._theme)
-        self.refresh(reload_instances=True)
+
+    def _sync_options_ui(self) -> None:
+        self._syncing_opts = True
+        try:
+            s = self._rec_settings
+            for dd, val in (
+                (self.dd_fps, s["fps"]),
+                (self.dd_res, s["resolution"]),
+                (self.dd_qual, s["quality"]),
+                (self.dd_ind_pos, s["indicator_pos"]),
+                (self.dd_ind_style, s["indicator_style"]),
+            ):
+                idx = dd.findData(val)
+                if idx >= 0:
+                    dd.setCurrentIndex(idx)
+            self.chk_show_ind.setChecked(bool(s["show_indicator"]))
+            self.chk_ind_timer.setChecked(bool(s["show_timer"]))
+            self.chk_ind_fps.setChecked(bool(s["show_fps"]))
+            self.chk_ind_size.setChecked(bool(s["show_size"]))
+            self.chk_ind_stats.setChecked(bool(s["show_stats"]))
+            self.chk_bg_rec.setChecked(bool(s["background_rec"]))
+            self.chk_live_prev.setChecked(bool(s["live_preview"]))
+            self.chk_auto_rec.setChecked(bool(s["auto_record"]))
+        finally:
+            self._syncing_opts = False
+
+    def _toggle_settings_drawer(self) -> None:
+        self._opts_card.setVisible(self.btn_rec_settings.isChecked())
+
+    def _on_recorder_option_changed(self) -> None:
+        if self._syncing_opts:
+            return
+        self._rec_settings = normalize_recorder_settings({
+            "fps": self.dd_fps.currentData(),
+            "resolution": self.dd_res.currentData(),
+            "quality": self.dd_qual.currentData(),
+            "indicator_pos": self.dd_ind_pos.currentData(),
+            "indicator_style": self.dd_ind_style.currentData(),
+            "show_indicator": self.chk_show_ind.isChecked(),
+            "show_timer": self.chk_ind_timer.isChecked(),
+            "show_fps": self.chk_ind_fps.isChecked(),
+            "show_size": self.chk_ind_size.isChecked(),
+            "show_stats": self.chk_ind_stats.isChecked(),
+            "background_rec": self.chk_bg_rec.isChecked(),
+            "live_preview": self.chk_live_prev.isChecked(),
+            "auto_record": self.chk_auto_rec.isChecked(),
+        })
+        if self._cfg is not None:
+            try:
+                if self._save_cfg_fn is not None and hasattr(self._cfg, "data"):
+                    self._cfg.data["recorder_settings"] = dict(self._rec_settings)
+                    self._save_cfg_fn(self._cfg)
+                elif hasattr(self._cfg, "set"):
+                    self._cfg.set("recorder_settings", dict(self._rec_settings))
+            except Exception:
+                pass
+        try:
+            sync_recorder_settings_to_instances(self._rec_settings, self._get_instances() or [])
+        except Exception:
+            pass
+        if self._recorder is not None:
+            self._rec_timer.setInterval(max(16, 1000 // max(10, int(self._rec_settings["fps"]))))
+            if self._rec_settings["show_indicator"]:
+                if self._indicator is None:
+                    self._show_indicator_overlay()
+                if self._indicator is not None:
+                    self._indicator.update_settings(self._rec_settings)
+            elif self._indicator is not None:
+                self._indicator.hide()
 
     def apply_language(self) -> None:
         pass
@@ -1102,12 +1762,30 @@ class ReplayVaultView(QWidget):
         super().hideEvent(event)
         if self._playing:
             self._playing = False
+            self.player.set_playing(False)
             self._play_timer.stop()
             self.btn_play.setText("Play")
-        # Keep screen recorder running cleanly if user minimized or keep only on close?
-        # Stopping on hide ensures file flushes reliably when leaving the tab.
-        if self._recorder is not None:
+        # Pause video preview repaints while tab is hidden, but keep background screen recording if enabled!
+        if self._recorder is not None and not self._rec_settings.get("background_rec", True):
             self._stop_screen_recording(silent=False)
+
+    def shutdown_workers(self) -> None:
+        self._play_timer.stop()
+        self._playing = False
+        if self._recorder is not None:
+            self._stop_screen_recording(silent=True)
+        self._hide_indicator_overlay()
+        self._close_reader()
+        for attr in ("_scan_worker", "_open_worker"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                try:
+                    w.requestInterruption()
+                    if w.isRunning():
+                        w.wait(500)
+                except RuntimeError:
+                    pass
+                setattr(self, attr, None)
 
     def _close_reader(self) -> None:
         if self._reader is not None:
@@ -1135,6 +1813,7 @@ class ReplayVaultView(QWidget):
         self._sub_lbl.setStyleSheet(f"color: {sub}; background: transparent;")
         self._clips_hdr.setStyleSheet(f"color: {sub}; background: transparent; letter-spacing: 0.6px;")
         self._ev_hdr.setStyleSheet(f"color: {sub}; background: transparent; letter-spacing: 0.6px;")
+        self._opts_hint.setStyleSheet(f"color: {sub}; background: transparent;")
         self.time_lbl.setStyleSheet(f"color: {txt}; background: transparent;")
         self._free_badge.setStyleSheet(
             f"color: {ac}; background: {_rgba_css(ac, 0.16)}; border: 1px solid {_rgba_css(ac, 0.48)}; "
@@ -1144,7 +1823,13 @@ class ReplayVaultView(QWidget):
             kl.setStyleSheet(f"color: {sub}; background: transparent; letter-spacing: 0.5px;")
         for vl in self._metric_vals.values():
             vl.setStyleSheet(f"color: {txt}; background: transparent;")
-        self.inst_cb.set_theme(t)
+        for ol in self._opt_labels:
+            ol.setStyleSheet(f"color: {sub}; background: transparent; letter-spacing: 0.5px;")
+        for cb in self._opt_checks:
+            cb.setStyleSheet(f"QCheckBox {{ color: {txt}; background: transparent; spacing: 6px; }}")
+
+        for dd in (self.inst_cb, self.dd_fps, self.dd_res, self.dd_qual, self.dd_ind_pos, self.dd_ind_style):
+            dd.set_theme(t)
         self.player.set_theme(t)
 
         self.setStyleSheet(
@@ -1155,6 +1840,7 @@ class ReplayVaultView(QWidget):
             f"QFrame#clipItemActive {{ background: {_rgba_css(ac, 0.12)}; border: 1.5px solid {_rgba_css(ac, 0.72)}; border-radius: 10px; }}"
             f"QPushButton {{ background: {pill}; color: {txt}; border: 1px solid {bd}; border-radius: 9px; padding: 0 13px; font-weight: 700; }}"
             f"QPushButton:hover {{ background: {pill_h}; border-color: {_rgba_css(ac, 0.45)}; }}"
+            f"QPushButton:checked {{ background: {_rgba_css(ac, 0.2)}; color: {ac}; border-color: {_rgba_css(ac, 0.6)}; }}"
             f"QPushButton#replayPrimaryBtn {{ background: {ac}; color: {ink}; border: none; font-weight: 800; }}"
             f"QPushButton#replayDangerBtn {{ background: rgba(239,68,68,0.14); color: #FCA5A5; border: 1px solid rgba(239,68,68,0.42); font-weight: 700; }}"
             f"QPushButton#replayDangerBtn:hover {{ background: rgba(239,68,68,0.28); color: #FFFFFF; }}"
@@ -1183,11 +1869,37 @@ class ReplayVaultView(QWidget):
                 self._current_instance_dir = active_path
             self.inst_cb.blockSignals(False)
 
-        self._clips = list_instance_replays(self._current_instance_dir) if self._current_instance_dir else []
+        self._pending_select_file = select_file
+        self._scan_seq += 1
+        seq = self._scan_seq
+        prev = self._scan_worker
+        if prev is not None:
+            try:
+                prev.requestInterruption()
+            except RuntimeError:
+                pass
+        w = _ReplayScanWorker(seq, self._current_instance_dir, self)
+        self._scan_worker = w
+
+        def _cleanup(worker=w) -> None:
+            if self._scan_worker is worker:
+                self._scan_worker = None
+            worker.deleteLater()
+
+        w.ready.connect(self._on_scan_ready)
+        w.finished.connect(_cleanup)
+        w.start()
+
+    def _on_scan_ready(self, seq: int, scanned_dir: str, clips: list) -> None:
+        if seq != self._scan_seq or scanned_dir != self._current_instance_dir:
+            return
+        self._clips = list(clips or [])
         self._clips_hdr.setText(f"SAVED VIDEOS ({len(self._clips)})")
 
-        if select_file:
-            found = next((c for c in self._clips if c["path"] == select_file or c["file"] == select_file), None)
+        sel_file = self._pending_select_file
+        self._pending_select_file = ""
+        if sel_file:
+            found = next((c for c in self._clips if c["path"] == sel_file or c["file"] == sel_file), None)
             if found:
                 self._select_clip(found)
                 self._render_clip_list()
@@ -1200,7 +1912,7 @@ class ReplayVaultView(QWidget):
         if not self._selected_clip and self._clips:
             first_vid = next((c for c in self._clips if c.get("is_video")), self._clips[0])
             self._select_clip(first_vid)
-        elif not self._clips:
+        elif not self._clips and self._recorder is None:
             self._selected_clip = None
             self._close_reader()
             self.player.set_clip(None)
@@ -1214,6 +1926,7 @@ class ReplayVaultView(QWidget):
 
     def _clear_playback_ui(self) -> None:
         self._playing = False
+        self.player.set_playing(False)
         self._play_timer.stop()
         self.btn_play.setText("Play")
         self._playhead_ms = 0
@@ -1315,6 +2028,7 @@ class ReplayVaultView(QWidget):
     def _select_clip(self, clip: Dict[str, Any]) -> None:
         self._selected_clip = clip
         self._playing = False
+        self.player.set_playing(False)
         self._play_timer.stop()
         self.btn_play.setText("Play")
         self._close_reader()
@@ -1338,19 +2052,54 @@ class ReplayVaultView(QWidget):
             )
             return
 
-        reader = None
-        err_msg = ""
-        if ext == "avi":
-            try:
-                reader = AviMjpegVideo(clip["path"])
-            except Exception as exc:
-                err_msg = f"Could not read AVI frames ({exc}). Click 'Open Video' below to launch it in your media player."
-        elif ext in ("mp4", "mkv", "webm"):
-            try:
-                reader = OpenCvVideoReader(clip["path"])
-            except Exception:
-                err_msg = f"Click 'Open Video' below to watch {clip['file']} in your system media player."
+        # Populate optimistic metrics immediately so UI feels instantaneous
+        dur = max(100, int(clip.get("durationMs") or 1000))
+        self._duration_ms = dur
+        self._playhead_ms = 0
+        self.scrub.setRange(0, dur)
+        self.scrub.setValue(0)
+        self.time_lbl.setText(f"00:00 / {_fmt_dur(dur)}")
+        fps = int(clip.get("fps") or 20)
+        w = int(clip.get("width") or 0)
+        h = int(clip.get("height") or 0)
+        fcount = int(clip.get("frames") or 0)
+        self._metric_vals["dur"].setText(f"{_fmt_dur(dur)} @ {fps} FPS")
+        self._metric_vals["res"].setText(f"{w}x{h} · {fcount}f" if w > 0 else f"{fcount} frames")
+        self._metric_vals["combat"].setText(f"{clip.get('kills', 0)} Kills · {clip.get('pops', 0)} Pops · {clip.get('hits', 0)} Hits")
+        oh = clip.get("overheadUs", 0)
+        self._metric_vals["overhead"].setText(f"{oh} µs/frame" if oh > 0 else "Desktop Screen")
+        self.player.set_clip(clip, events, status_msg=f"Indexing {clip.get('file', 'video')}...")
 
+        self._open_seq += 1
+        seq = self._open_seq
+        prev_ow = self._open_worker
+        if prev_ow is not None:
+            try:
+                prev_ow.requestInterruption()
+            except RuntimeError:
+                pass
+        ow = _ClipOpenWorker(seq, clip, self)
+        self._open_worker = ow
+
+        def _cleanup_ow(worker=ow) -> None:
+            if self._open_worker is worker:
+                self._open_worker = None
+            worker.deleteLater()
+
+        ow.ready.connect(self._on_clip_opened)
+        ow.finished.connect(_cleanup_ow)
+        ow.start()
+
+    def _on_clip_opened(self, seq: int, clip: dict, reader: Any, first_frame: Any, err_msg: str) -> None:
+        if seq != self._open_seq or not self._selected_clip or self._selected_clip.get("path") != clip.get("path"):
+            if reader is not None:
+                try:
+                    reader.close()
+                except Exception:
+                    pass
+            return
+
+        self._close_reader()
         self._reader = reader
         dur = int((reader.duration_ms if reader and reader.duration_ms > 0 else clip.get("durationMs") or 1000))
         dur = max(100, dur)
@@ -1364,15 +2113,15 @@ class ReplayVaultView(QWidget):
         w = (reader.width if reader and reader.width > 0 else clip.get("width") or 0)
         h = (reader.height if reader and reader.height > 0 else clip.get("height") or 0)
         fcount = (len(reader.frames) if isinstance(reader, AviMjpegVideo) else (reader.frames if reader else clip.get("frames") or 0))
-
         self._metric_vals["dur"].setText(f"{_fmt_dur(dur)} @ {fps} FPS")
         self._metric_vals["res"].setText(f"{w}x{h} · {fcount}f" if w > 0 else f"{fcount} frames")
-        self._metric_vals["combat"].setText(f"{clip.get('kills', 0)} Kills · {clip.get('pops', 0)} Pops · {clip.get('hits', 0)} Hits")
-        oh = clip.get("overheadUs", 0)
-        self._metric_vals["overhead"].setText(f"{oh} µs/frame" if oh > 0 else "Desktop Screen")
 
+        events = clip.get("eventsList") or []
         self.player.set_clip(clip, events, status_msg=err_msg)
-        if self._reader is not None:
+        if first_frame is not None and not first_frame.isNull():
+            self._last_drawn_frame = 0
+            self.player.set_frame(first_frame, 0)
+        elif self._reader is not None:
             self._draw_frame_at_ms(0)
         else:
             self.player.set_frame(None, 0)
@@ -1421,6 +2170,8 @@ class ReplayVaultView(QWidget):
             return
         dur = max(1, self._duration_ms)
         self._playhead_ms = max(0, min(dur, t_ms))
+        self._play_anchor_ms = self._playhead_ms
+        self._play_anchor_mono = time.monotonic()
         self.scrub.blockSignals(True)
         self.scrub.setValue(self._playhead_ms)
         self.scrub.blockSignals(False)
@@ -1434,7 +2185,10 @@ class ReplayVaultView(QWidget):
         if not self._playing and self._playhead_ms >= dur:
             self._playhead_ms = 0
         self._playing = not self._playing
+        self.player.set_playing(self._playing)
         if self._playing:
+            self._play_anchor_ms = self._playhead_ms
+            self._play_anchor_mono = time.monotonic()
             self.btn_play.setText("Pause")
             self._play_timer.start()
         else:
@@ -1445,8 +2199,8 @@ class ReplayVaultView(QWidget):
         if not self._playing or self._reader is None or self._scrubbing:
             return
         dur = max(1, self._duration_ms)
-        step = int(round(33 * self._speed))
-        self._playhead_ms = min(dur, self._playhead_ms + max(1, step))
+        elapsed_ms = int(round((time.monotonic() - self._play_anchor_mono) * 1000.0 * self._speed))
+        self._playhead_ms = min(dur, self._play_anchor_ms + max(0, elapsed_ms))
         self.scrub.blockSignals(True)
         self.scrub.setValue(self._playhead_ms)
         self.scrub.blockSignals(False)
@@ -1454,6 +2208,7 @@ class ReplayVaultView(QWidget):
         self._draw_frame_at_ms(self._playhead_ms)
         if self._playhead_ms >= dur:
             self._playing = False
+            self.player.set_playing(False)
             self._play_timer.stop()
             self.btn_play.setText("Play")
 
@@ -1461,6 +2216,9 @@ class ReplayVaultView(QWidget):
         speeds = (0.5, 1.0, 2.0, 4.0)
         idx = speeds.index(self._speed) if self._speed in speeds else 1
         self._speed = speeds[(idx + 1) % len(speeds)]
+        if self._playing:
+            self._play_anchor_ms = self._playhead_ms
+            self._play_anchor_mono = time.monotonic()
         self.btn_speed.setText(f"{self._speed:.1f}x")
 
     def _on_scrub_start(self) -> None:
@@ -1468,12 +2226,35 @@ class ReplayVaultView(QWidget):
 
     def _on_scrub_moved(self, val: int) -> None:
         self._playhead_ms = max(0, int(val))
+        self._play_anchor_ms = self._playhead_ms
+        self._play_anchor_mono = time.monotonic()
         dur = max(1, self._duration_ms)
         self.time_lbl.setText(f"{_fmt_dur(self._playhead_ms)} / {_fmt_dur(dur)}")
         self._draw_frame_at_ms(self._playhead_ms)
 
     def _on_scrub_end(self) -> None:
         self._scrubbing = False
+        self._play_anchor_ms = self._playhead_ms
+        self._play_anchor_mono = time.monotonic()
+
+    def _show_indicator_overlay(self) -> None:
+        if not self._rec_settings.get("show_indicator", True):
+            return
+        if self._indicator is None:
+            self._indicator = RecordingIndicatorOverlay(self._theme, self._rec_settings, parent=None)
+            self._indicator.stop_requested.connect(lambda: self._stop_screen_recording(silent=False))
+        else:
+            self._indicator.update_settings(self._rec_settings)
+        self._indicator.show()
+
+    def _hide_indicator_overlay(self) -> None:
+        if self._indicator is not None:
+            try:
+                self._indicator.hide()
+                self._indicator.deleteLater()
+            except Exception:
+                pass
+            self._indicator = None
 
     def _toggle_screen_recording(self) -> None:
         if self._recorder is not None:
@@ -1489,17 +2270,29 @@ class ReplayVaultView(QWidget):
         rdir = os.path.join(target_dir, "lowcore_replays")
         if self._playing:
             self._playing = False
+            self.player.set_playing(False)
             self._play_timer.stop()
             self.btn_play.setText("Play")
         self._close_reader()
         self._selected_clip = None
         inst_lbl = self.inst_cb.currentText() or "Screen Video"
-        self._recorder = LauncherScreenRecorder(rdir, instance_label=inst_lbl, fps=20, max_height=720)
+        s = self._rec_settings
+        self._last_preview_push_ts = 0.0
+        self._recorder = LauncherScreenRecorder(
+            rdir,
+            instance_label=inst_lbl,
+            fps=int(s["fps"]),
+            max_height=int(s["resolution"]),
+            quality=int(s["quality"]),
+        )
+        self._rec_timer.setInterval(max(16, 1000 // max(10, int(s["fps"]))))
         self.btn_record.setObjectName("replayDangerBtn")
         self.btn_record.setText("Stop REC (00:00)")
         self.set_theme(self._theme)
+        if s.get("show_indicator", True):
+            self._show_indicator_overlay()
         self._rec_timer.start()
-        self.toast_requested.emit("Screen recording started! Click 'Stop REC' when finished.")
+        self.toast_requested.emit("Zero-lag screen recording started! Live REC indicator is excluded from video.")
 
     def _on_rec_tick(self) -> None:
         if self._recorder is None:
@@ -1514,10 +2307,25 @@ class ReplayVaultView(QWidget):
             self._recorder.push_qimage(img)
             el_ms = self._recorder.elapsed_ms()
             self.btn_record.setText(f"Stop REC ({_fmt_dur(el_ms)})")
-            self.player.set_live_recording(True, el_ms, self._recorder.frame_count, img)
+            if self._indicator is not None and self._rec_settings.get("show_indicator", True):
+                self._indicator.update_stats(
+                    el_ms,
+                    self._recorder.actual_fps,
+                    self._recorder.bytes_written,
+                    self._recorder.frame_count,
+                    self._recorder.dropped_frames,
+                )
+            if self.isVisible():
+                now = time.monotonic()
+                if self._rec_settings.get("live_preview", True) and (now - self._last_preview_push_ts) >= 0.22:
+                    self._last_preview_push_ts = now
+                    self.player.set_live_recording(True, el_ms, self._recorder.frame_count, img)
+                else:
+                    self.player.set_live_recording(True, el_ms, self._recorder.frame_count, None)
 
     def _stop_screen_recording(self, silent: bool = False) -> None:
         self._rec_timer.stop()
+        self._hide_indicator_overlay()
         rec = self._recorder
         self._recorder = None
         saved_path = rec.stop() if rec is not None else None

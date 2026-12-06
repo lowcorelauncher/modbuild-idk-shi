@@ -21,12 +21,16 @@ public abstract class PlayerTabOverlayMixin {
         if (info == null) return;
         Component original = cir.getReturnValue();
         if (original == null) return;
-        Object profile = info.getProfile();
-        UUID uuid = LowCorePresence.profileUuid(profile);
-        String name = LowCorePresence.profileName(profile);
-        Component tagged = GuiUtil.nameTagForPlayer(uuid, name, original, true);
-        if (tagged != null && tagged != original) {
-            cir.setReturnValue(tagged);
+        try {
+            Object profile = info.getProfile();
+            if (profile == null) return;
+            UUID uuid = LowCorePresence.profileUuid(profile);
+            String name = LowCorePresence.profileName(profile);
+            Component tagged = GuiUtil.nameTagForPlayer(uuid, name, original, true);
+            if (tagged != null && tagged != original) {
+                cir.setReturnValue(tagged);
+            }
+        } catch (Throwable ignored) {
         }
     }
 }

@@ -23,7 +23,7 @@ import tempfile
 import time
 import zipfile
 from typing import Callable, Dict, List, Optional, Tuple
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import requests
 
@@ -53,8 +53,8 @@ _SKIP_PREFIXES = (
     "__macosx/",
 )
 _LAUNCHER_ROOT_PREFIXES = ("core/", "ui/", "assets/", "bundled/")
-_LAUNCHER_ROOT_FILES = ("main.py",)
-_ALLOWED_EXTS = (".py", ".jar", ".png", ".ico", ".json", ".txt", ".ttf", ".otf")
+_LAUNCHER_ROOT_FILES = ("main.py", "install.sh", "requirements.txt", "installer.iss")
+_ALLOWED_EXTS = (".py", ".jar", ".png", ".ico", ".json", ".txt", ".ttf", ".otf", ".sh")
 
 _PROGRESS_MIN_INTERVAL = 0.12  # seconds between UI progress signals
 
@@ -202,6 +202,19 @@ def _pick_github_assets(assets: list) -> Tuple[str, str, str, bool]:
     return chosen_zip, exe_url, installer_url, has_os_asset
 
 
+def _extract_web_release_body(html: str) -> str:
+    """Extract plain-text release notes from a GitHub HTML release page."""
+    if not html:
+        return ""
+    m = re.search(r'<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>(.*?)</div>', html, re.S | re.I)
+    if not m:
+        return ""
+    frag = re.sub(r"<br\s*/?>|</p>|</li>|</h[1-6]>", "\n", m.group(1), flags=re.I)
+    frag = re.sub(r"<[^>]+>", "", frag)
+    import html as _html
+    return _html.unescape(frag).strip()
+
+
 def _fallback_github_web_release(repo: str, headers: dict, timeout: int = 8) -> Optional[dict]:
     """Rate-limit-free fallback when api.github.com returns 403/429."""
     if not repo:
@@ -219,30 +232,83 @@ def _fallback_github_web_release(repo: str, headers: dict, timeout: int = 8) -> 
         m = re.search(r"/releases/tag/([^/?#]+)", final_url)
         if not m:
             return None
-        tag = m.group(1)
+        tag = unquote(m.group(1))
         exp_url = f"https://github.com/{repo}/releases/expanded_assets/{quote(tag)}"
         r_assets = requests.get(exp_url, headers=web_headers, timeout=timeout)
-        html = r_assets.text if r_assets.ok else r.text
+        html_assets = r_assets.text if r_assets.ok else r.text
         assets = []
         seen_names = set()
-        pat = re.compile(rf"/{re.escape(repo)}/releases/download/{re.escape(tag)}/([^\"'?#<>\s]+)")
-        for match in pat.finditer(html):
-            fname = match.group(1)
-            if fname in seen_names:
+        pat = re.compile(rf"/{re.escape(repo)}/releases/download/{re.escape(quote(tag))}/([^\"'?#<>\s]+)|/{re.escape(repo)}/releases/download/{re.escape(tag)}/([^\"'?#<>\s]+)")
+        for match in pat.finditer(html_assets):
+            raw_fname = match.group(1) or match.group(2) or ""
+            fname = unquote(raw_fname)
+            if not fname or fname in seen_names:
                 continue
             seen_names.add(fname)
             assets.append({
                 "name": fname,
-                "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{fname}",
+                "browser_download_url": f"https://github.com/{repo}/releases/download/{quote(tag)}/{raw_fname}",
             })
         return {
             "tag_name": tag,
-            "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
-            "body": "",
+            "html_url": f"https://github.com/{repo}/releases/tag/{quote(tag)}",
+            "body": _extract_web_release_body(r.text),
             "assets": assets,
         }
     except Exception:
         return None
+
+
+def _fallback_github_web_releases_list(repo: str, headers: dict, timeout: int = 8) -> List[dict]:
+    """Rate-limit-free HTML fallback to scan recent release tags when latest lacks current OS assets."""
+    out: List[dict] = []
+    if not repo:
+        return out
+    web_headers = {
+        "User-Agent": headers.get("User-Agent", USER_AGENT),
+        "Accept": "text/html,application/xhtml+xml",
+    }
+    try:
+        r = requests.get(f"https://github.com/{repo}/releases", headers=web_headers, timeout=timeout)
+        if not r.ok:
+            return out
+        tags = []
+        seen_t = set()
+        for m in re.finditer(rf"/{re.escape(repo)}/releases/tag/([^\"'?#<>\s]+)", r.text):
+            t = unquote(m.group(1))
+            if t and t not in seen_t:
+                seen_t.add(t)
+                tags.append(t)
+            if len(tags) >= 8:
+                break
+        for tag in tags:
+            exp_url = f"https://github.com/{repo}/releases/expanded_assets/{quote(tag)}"
+            ra = requests.get(exp_url, headers=web_headers, timeout=timeout)
+            if not ra.ok:
+                continue
+            assets = []
+            seen_n = set()
+            pat = re.compile(rf"/{re.escape(repo)}/releases/download/{re.escape(quote(tag))}/([^\"'?#<>\s]+)|/{re.escape(repo)}/releases/download/{re.escape(tag)}/([^\"'?#<>\s]+)")
+            for match in pat.finditer(ra.text):
+                raw_fname = match.group(1) or match.group(2) or ""
+                fname = unquote(raw_fname)
+                if not fname or fname in seen_n:
+                    continue
+                seen_n.add(fname)
+                assets.append({
+                    "name": fname,
+                    "browser_download_url": f"https://github.com/{repo}/releases/download/{quote(tag)}/{raw_fname}",
+                })
+            if assets:
+                out.append({
+                    "tag_name": tag,
+                    "html_url": f"https://github.com/{repo}/releases/tag/{quote(tag)}",
+                    "body": "",
+                    "assets": assets,
+                })
+    except Exception:
+        pass
+    return out
 
 
 def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) -> dict:
@@ -284,24 +350,28 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
             matched_os_release = None
             best_ver = (-1,)
             if repo and manifest_url.rstrip("/").endswith("/releases/latest"):
+                rels_data: List[dict] = []
                 try:
                     rel_list_url = f"https://api.github.com/repos/{repo}/releases?per_page=25"
                     r2 = requests.get(rel_list_url, headers=headers, timeout=timeout)
-                    if r2.ok and isinstance(r2.json(), list):
-                        for rel in r2.json():
-                            if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
-                                continue
-                            rel_assets = rel.get("assets", []) or []
-                            if not rel_assets:
-                                continue
-                            p2, e2, i2, ok2 = _pick_github_assets(rel_assets)
-                            if ok2:
-                                ver_t = parse_version(str(rel.get("tag_name", "")))
-                                if matched_os_release is None or ver_t > best_ver:
-                                    best_ver = ver_t
-                                    matched_os_release = (rel, p2, e2, i2)
+                    if r2.status_code in (403, 429):
+                        rels_data = _fallback_github_web_releases_list(repo, headers, timeout=timeout)
+                    elif r2.ok and isinstance(r2.json(), list):
+                        rels_data = r2.json()
                 except Exception:
-                    matched_os_release = None
+                    rels_data = []
+                for rel in rels_data:
+                    if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+                        continue
+                    rel_assets = rel.get("assets", []) or []
+                    if not rel_assets:
+                        continue
+                    p2, e2, i2, ok2 = _pick_github_assets(rel_assets)
+                    if ok2:
+                        ver_t = parse_version(str(rel.get("tag_name", "")))
+                        if matched_os_release is None or ver_t > best_ver:
+                            best_ver = ver_t
+                            matched_os_release = (rel, p2, e2, i2)
             if matched_os_release is not None:
                 selected, patch_url, exe_url, installer_url = matched_os_release
                 has_os_asset = True
@@ -357,7 +427,7 @@ def check_for_update(manifest_url: str, current_version: str, timeout: int = 8) 
     else:
         if files_map:
             mode = "delta_manifest"
-        elif patch_url and "fixed" in patch_url.lower():
+        elif patch_url and any(k in patch_url.lower() for k in ("fixed", "patch", "delta", "update")):
             mode = "patch_zip"
         elif repo and tag:
             mode = "github_tree_delta"
@@ -642,7 +712,9 @@ def _apply_github_tree_delta(info: dict, app_dir: str, progress_cb=None) -> dict
     tree_url = f"https://api.github.com/repos/{repo}/git/trees/{quote(tag)}?recursive=1"
     res = requests.get(tree_url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}, timeout=15)
     if res.status_code in (403, 429):
-        raise ValueError("GitHub API rate limit reached while reading release files. Please use Download from GitHub Releases or try again shortly.")
+        # Rate-limit-free tag source archive fallback via codeload.github.com
+        codeload_url = f"https://codeload.github.com/{repo}/zip/refs/tags/{quote(tag)}"
+        return _apply_patch_zip({**info, "patch_url": codeload_url}, app_dir, progress_cb=progress_cb)
     res.raise_for_status()
     tree_entries = (res.json() or {}).get("tree", [])
 
@@ -767,13 +839,36 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
                 if only_dir not in ("core", "ui", "assets", "bundled"):
                     strip_prefix = only_dir + "/"
 
-            # If a source zip wraps everything inside launcher/, strip that sub-prefix too
+            # If a source zip wraps everything inside launcher/, lowcore_fixed/, or public/downloads/, strip it cleanly
             names_after = [
                 (m.filename[len(strip_prefix):] if strip_prefix and m.filename.startswith(strip_prefix) else m.filename).replace("\\", "/").lstrip("/")
                 for m in members
             ]
-            if not is_compiled and "main.py" not in names_after and "launcher/main.py" in names_after:
-                strip_prefix += "launcher/"
+            if not is_compiled and "main.py" not in names_after:
+                for sub_pref in ("launcher/", "lowcore_fixed/", "public/downloads/"):
+                    if (sub_pref + "main.py") in names_after:
+                        strip_prefix += sub_pref
+                        break
+
+            # On source installs, clean stale bundled/lowcore-*.jar before writing new jars
+            if not is_compiled:
+                has_bundled_jars = any(
+                    (
+                        (m.filename[len(strip_prefix):] if strip_prefix and m.filename.startswith(strip_prefix) else m.filename)
+                        .replace("\\", "/").lstrip("/").lower().startswith("bundled/")
+                        and m.filename.lower().endswith(".jar")
+                    )
+                    for m in members
+                )
+                if has_bundled_jars:
+                    bdir = os.path.join(app_dir, "bundled")
+                    if os.path.isdir(bdir):
+                        for fn in os.listdir(bdir):
+                            if fn.lower().startswith("lowcore-") and fn.lower().endswith(".jar"):
+                                try:
+                                    os.remove(os.path.join(bdir, fn))
+                                except OSError:
+                                    pass
 
             total = max(1, len(members))
             last_emit = 0.0
@@ -853,7 +948,7 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
                     "setlocal\r\n"
                     "set /a tries=0\r\n"
                     ":waitloop\r\n"
-                    f'tasklist /FI "PID eq {pid}" /FO CSV /NH 2>nul | findstr /C:",\\"{pid}\\"," >nul\r\n'
+                    f'tasklist /FI "PID eq {pid}" /NH 2>nul | findstr /R "\\<{pid}\\>" >nul\r\n'
                     "if not errorlevel 1 (\r\n"
                     "  set /a tries+=1\r\n"
                     "  if %tries% GEQ 45 goto docopy\r\n"
@@ -910,6 +1005,10 @@ def _apply_patch_zip(info: dict, app_dir: str, progress_cb=None) -> dict:
                 os.chmod(relaunch_script, 0o755)
         elif stage_dir and os.path.isdir(stage_dir):
             shutil.rmtree(stage_dir, ignore_errors=True)
+
+    if not is_compiled and not updated and skipped == 0 and info.get("repo") and info.get("tag") and "codeload.github.com" not in patch_url:
+        # Patch zip contained only compiled binaries (no Python sources); fall back to source tree/tag archive
+        return _apply_github_tree_delta(info, app_dir, progress_cb=progress_cb)
 
     return {
         "mode": "patch_zip",
@@ -1013,7 +1112,7 @@ def _apply_exe_swap(info: dict, progress_cb=None) -> dict:
             "setlocal\r\n"
             "set /a tries=0\r\n"
             ":waitloop\r\n"
-            f'tasklist /FI "PID eq {pid}" /FO CSV /NH 2>nul | findstr /C:",\\"{pid}\\"," >nul\r\n'
+            f'tasklist /FI "PID eq {pid}" /NH 2>nul | findstr /R "\\<{pid}\\>" >nul\r\n'
             "if not errorlevel 1 (\r\n"
             "  set /a tries+=1\r\n"
             "  if %tries% GEQ 45 goto doswap\r\n"
@@ -1140,6 +1239,17 @@ def spawn_relaunch(relaunch_script: str = "", no_relaunch: bool = False):
             bat = (
                 "@echo off\r\n"
                 "chcp 65001 >nul\r\n"
+                "setlocal\r\n"
+                "set /a tries=0\r\n"
+                ":waitloop\r\n"
+                f'tasklist /FI "PID eq {pid}" /NH 2>nul | findstr /R "\\<{pid}\\>" >nul\r\n'
+                "if not errorlevel 1 (\r\n"
+                "  set /a tries+=1\r\n"
+                "  if %tries% GEQ 45 goto dorelaunch\r\n"
+                "  ping -n 2 127.0.0.1 >nul\r\n"
+                "  goto waitloop\r\n"
+                ")\r\n"
+                ":dorelaunch\r\n"
                 "ping -n 2 127.0.0.1 >nul\r\n"
                 f'start "" /D "{app_abs}" "{exe}"\r\n'
                 'del "%~f0"\r\n'
@@ -1173,10 +1283,30 @@ def spawn_relaunch(relaunch_script: str = "", no_relaunch: bool = False):
         return
 
     args = [sys.executable] + sys.argv
+    old_pid = os.getpid()
     helper = (
-        "import subprocess, sys, time; "
-        "time.sleep(0.9); "
-        f"subprocess.Popen({args!r}, close_fds=True)"
+        "import os, subprocess, sys, time\n"
+        f"old_pid = {old_pid}\n"
+        "deadline = time.monotonic() + 12.0\n"
+        "if sys.platform == 'win32':\n"
+        "    try:\n"
+        "        import ctypes\n"
+        "        k32 = ctypes.windll.kernel32\n"
+        "        h = k32.OpenProcess(0x00100000, False, old_pid)\n"
+        "        if h:\n"
+        "            k32.WaitForSingleObject(h, 10000)\n"
+        "            k32.CloseHandle(h)\n"
+        "    except Exception:\n"
+        "        time.sleep(1.2)\n"
+        "else:\n"
+        "    while time.monotonic() < deadline:\n"
+        "        try:\n"
+        "            os.kill(old_pid, 0)\n"
+        "        except OSError:\n"
+        "            break\n"
+        "        time.sleep(0.15)\n"
+        "time.sleep(0.25)\n"
+        f"subprocess.Popen({args!r}, close_fds=True)\n"
     )
     kwargs = {"close_fds": True}
     if sys.platform == "win32":

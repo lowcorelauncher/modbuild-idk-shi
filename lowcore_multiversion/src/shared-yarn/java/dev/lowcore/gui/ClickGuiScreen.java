@@ -41,7 +41,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         PERFORMANCE("Optimize"),
         UTILITY("Utility"),
         REPLAYS("Replays"),
-        COSMETICS("Capes"),
+        COSMETICS("Cosmetics"),
         THEMES("Themes");
 
         final String label;
@@ -61,7 +61,7 @@ public class ClickGuiScreen extends LowCoreScreen {
     private static String searchQuery = "";
     private static Module selectedModule;
     private static boolean inspectorOpen = false;
-    private static int cosmeticSubTab = 0; // 0 = Capes, 1 = Skins
+    private static int cosmeticSubTab = 0; // 0 = Capes, 1 = Skins, 2 = 3D & FX
 
     private boolean hudEditor;
     private boolean showGrid = true;
@@ -76,6 +76,8 @@ public class ClickGuiScreen extends LowCoreScreen {
     private int maxInspectorScroll;
     private int maxThemeScroll;
     private int maxReplayScroll;
+    private List<ReplayEngine.ReplaySummary> cachedReplayClips = List.of();
+    private long lastReplayScanMs = 0L;
 
     private boolean searchFocused;
     private Module bindingModule;
@@ -659,7 +661,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
         items.add(new DockItem("HUD Layout", null, true));
         items.add(new DockItem("Replays", Tab.REPLAYS, false));
-        items.add(new DockItem("Capes", Tab.COSMETICS, false));
+        items.add(new DockItem("Cosmetics", Tab.COSMETICS, false));
         items.add(new DockItem("Themes", Tab.THEMES, false));
         return items;
     }
@@ -738,17 +740,40 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         GuiUtil.heading(ctx, "Cosmetics", fx + 46, fy + 14, t.text);
         boolean isSkins = cosmeticSubTab == 1;
-        GuiUtil.small(ctx,
-                isSkins ? "Cracked & custom PNG skins or Ely.by — renders in-game"
-                        : "Your local & custom capes — drag PNG or GIF anywhere",
-                fx + 46, fy + 26, t.muted);
+        boolean isFx = cosmeticSubTab == 2;
+        boolean isPro = LauncherGuard.isPremium();
+        Module pcMod = ModuleManager.get("pro_cosmetics");
+        Setting sEly = pcMod != null ? pcMod.setting("elytraSync") : null;
+        Setting s3d = pcMod != null ? pcMod.setting("cosmetic3d") : null;
+        Setting sCol = pcMod != null ? pcMod.setting("cosmeticColor") : null;
+        Setting sPop = pcMod != null ? pcMod.setting("popEffect") : null;
+        Setting sHit = pcMod != null ? pcMod.setting("hitColorEnabled") : null;
+        Setting sHitCol = pcMod != null ? pcMod.setting("hitColor") : null;
+        Setting sGlint = pcMod != null ? pcMod.setting("glintEnabled") : null;
+        Setting sGlintCol = pcMod != null ? pcMod.setting("glintColor") : null;
+        Setting sChroma = pcMod != null ? pcMod.setting("glintChroma") : null;
 
-        boolean anyActive = isSkins ? SkinManager.enabled() : CapeManager.enabled();
-        String badge = isSkins
-                ? (SkinManager.enabled() ? "Skin Active" : "Default Skin")
-                : (CapeManager.enabled() ? "Cape Active" : "No Cape");
+        String subDesc = isFx
+                ? "Enable/disable & customize 3D wings, crowns, pop FX & glint"
+                : (isSkins
+                ? "Cracked & custom PNG skins or Ely.by — renders in-game"
+                : "Your local & custom capes — drag PNG or GIF anywhere");
+        GuiUtil.small(ctx, subDesc, fx + 46, fy + 26, t.muted);
+
+        boolean fxOn = isPro && pcMod != null && pcMod.enabled;
+        boolean anyActive = isFx ? fxOn : (isSkins ? SkinManager.enabled() : CapeManager.enabled());
+        String badge;
+        if (isFx) {
+            if (!isPro) badge = "PRO Required";
+            else if (fxOn) badge = (s3d != null && s3d.getInt() > 0) ? s3d.getMode() + " On" : "FX Active";
+            else badge = "Disabled";
+        } else {
+            badge = isSkins
+                    ? (SkinManager.enabled() ? "Skin Active" : "Default Skin")
+                    : (CapeManager.enabled() ? "Cape Active" : "No Cape");
+        }
         GuiUtil.small(ctx, badge, fx + fw - 16 - GuiUtil.smallWidth(badge), fy + 20,
-                anyActive ? t.success : t.muted);
+                anyActive ? t.success : (isFx && !isPro ? t.warning : t.muted));
 
         int innerY = fy + 48;
         int innerH = fh - 62;
@@ -756,61 +781,170 @@ public class ClickGuiScreen extends LowCoreScreen {
         int leftX = fx + 16;
 
         drawFrostedBox(ctx, t, leftX, innerY, leftW, innerH, 10, t.light ? 195 : 108, 0x36FFFFFF);
-        BufferedImage prev = isSkins ? SkinManager.previewFrame() : CapeManager.previewFrame();
-        if (prev != null) {
-            drawPreviewImage(ctx, prev, leftX + 12, innerY + 12, leftW - 24, innerH - 36);
+        if (isFx) {
+            int accId = s3d != null ? s3d.getInt() : 0;
+            String accName = s3d != null ? s3d.getMode() : "None";
+            int accCol = (sCol != null ? sCol.getInt() : ConfigManager.proCosmeticColor()) | 0xFF000000;
+            drawCosmetic3dPreview(ctx, t, leftX + leftW / 2, innerY + (innerH - 28) / 2, accId, accCol, fxOn, physicalScale, accent);
+            String line1 = accId > 0 ? (accName + " · " + GuiUtil.hex(accCol)) : "No 3D Accessory";
+            String line2 = !isPro ? "Requires LowCore PRO" : (fxOn ? "Enabled In-Game" : "Disabled In-Game");
+            GuiUtil.centeredSmall(ctx, GuiUtil.trim(line1, leftW - 14), leftX + leftW / 2, innerY + innerH - 27, fxOn ? t.text : t.muted);
+            GuiUtil.centeredSmall(ctx, GuiUtil.trim(line2, leftW - 14), leftX + leftW / 2, innerY + innerH - 15,
+                    fxOn ? t.success : (!isPro ? t.warning : t.muted));
         } else {
-            GuiUtil.fillRounded(ctx, leftX + leftW / 2 - 24, innerY + innerH / 2 - 42, 48, 72, 6, 0x24FFFFFF);
-            GuiUtil.drawRoundedBorder(ctx, leftX + leftW / 2 - 24, innerY + innerH / 2 - 42, 48, 72, 6, 0x42FFFFFF);
-            GuiUtil.drawLogo(ctx, leftX + leftW / 2 - 12, innerY + innerH / 2 - 18, 24, physicalScale, accent);
+            BufferedImage prev = isSkins ? SkinManager.previewFrame() : CapeManager.previewFrame();
+            if (prev != null) {
+                drawPreviewImage(ctx, prev, leftX + 12, innerY + 12, leftW - 24, innerH - 36);
+            } else {
+                GuiUtil.fillRounded(ctx, leftX + leftW / 2 - 24, innerY + innerH / 2 - 42, 48, 72, 6, 0x24FFFFFF);
+                GuiUtil.drawRoundedBorder(ctx, leftX + leftW / 2 - 24, innerY + innerH / 2 - 42, 48, 72, 6, 0x42FFFFFF);
+                GuiUtil.drawLogo(ctx, leftX + leftW / 2 - 12, innerY + innerH / 2 - 18, 24, physicalScale, accent);
+            }
+            String previewStatus = isSkins ? SkinManager.status() : CapeManager.status();
+            GuiUtil.centeredSmall(ctx, GuiUtil.trim(previewStatus, leftW - 14),
+                    leftX + leftW / 2, innerY + innerH - 16, t.muted);
         }
-        String previewStatus = isSkins ? SkinManager.status() : CapeManager.status();
-        GuiUtil.centeredSmall(ctx, GuiUtil.trim(previewStatus, leftW - 14),
-                leftX + leftW / 2, innerY + innerH - 16, t.muted);
 
         int rightX = leftX + leftW + 14;
         int rightW = fw - leftW - 46;
 
-        boolean capeTabHov = GuiUtil.hover(mx, my, rightX, innerY, 50, 18);
-        boolean skinTabHov = GuiUtil.hover(mx, my, rightX + 54, innerY, 50, 18);
-        drawQuickPill(ctx, t, rightX, innerY, 50, 18, "Capes", !isSkins, capeTabHov);
-        drawQuickPill(ctx, t, rightX + 54, innerY, 50, 18, "Skins", isSkins, skinTabHov);
+        boolean capeTabHov = GuiUtil.hover(mx, my, rightX, innerY, 44, 18);
+        boolean skinTabHov = GuiUtil.hover(mx, my, rightX + 47, innerY, 44, 18);
+        boolean fxTabHov = GuiUtil.hover(mx, my, rightX + 94, innerY, 50, 18);
+        drawQuickPill(ctx, t, rightX, innerY, 44, 18, "Capes", cosmeticSubTab == 0, capeTabHov);
+        drawQuickPill(ctx, t, rightX + 47, innerY, 44, 18, "Skins", cosmeticSubTab == 1, skinTabHov);
+        drawQuickPill(ctx, t, rightX + 94, innerY, 50, 18, "3D & FX", cosmeticSubTab == 2, fxTabHov);
 
         if (isSkins) {
             String[] models = {"Classic", "Slim"};
-            int pillX = rightX + 112;
+            int pillX = rightX + 149;
             for (int i = 0; i < 2; i++) {
-                int pw = GuiUtil.smallWidth(models[i]) + 16;
+                int pw = GuiUtil.smallWidth(models[i]) + 14;
+                if (pillX + pw > rightX + rightW) break;
                 boolean active = (i == 1) == SkinManager.isSlim();
                 boolean hov = GuiUtil.hover(mx, my, pillX, innerY, pw, 18);
                 drawQuickPill(ctx, t, pillX, innerY, pw, 18, models[i], active, hov);
-                pillX += pw + 5;
+                pillX += pw + 4;
+            }
+        } else if (isFx) {
+            String syncLbl = rightW >= 230 ? "Sync Launcher" : "Sync";
+            int pw = Math.min(rightW - 149, GuiUtil.smallWidth(syncLbl) + 14);
+            if (pw >= 34) {
+                boolean hov = GuiUtil.hover(mx, my, rightX + 149, innerY, pw, 18);
+                drawQuickPill(ctx, t, rightX + 149, innerY, pw, 18, syncLbl, false, hov);
             }
         } else {
             String[] fits = {"Fit", "Fill", "Stretch"};
-            int pillX = rightX + 112;
+            int pillX = rightX + 149;
             for (int i = 0; i < 3; i++) {
-                int pw = GuiUtil.smallWidth(fits[i]) + 16;
+                int pw = GuiUtil.smallWidth(fits[i]) + 12;
+                if (pillX + pw > rightX + rightW) break;
                 boolean active = CapeManager.fitMode() == i;
                 boolean hov = GuiUtil.hover(mx, my, pillX, innerY, pw, 18);
                 drawQuickPill(ctx, t, pillX, innerY, pw, 18, fits[i], active, hov);
-                pillX += pw + 5;
+                pillX += pw + 4;
             }
         }
 
         int gridY = innerY + 26;
         int gridH = innerH - 26;
+        if (isFx) {
+            int cols = rightW >= 230 ? 2 : 1;
+            int gap = 5;
+            int tileW = cols == 2 ? (rightW - gap) / 2 : rightW;
+            int tileH = Math.min(54, Math.max(40, (gridH - gap * 3) / 4));
+
+            boolean elyOn = sEly != null && sEly.getBool();
+            boolean hitOn = sHit != null && sHit.getBool();
+            boolean glintOn = sGlint != null && sGlint.getBool();
+            boolean chromaOn = sChroma != null && sChroma.getBool();
+            int accCol = sCol != null ? (sCol.getInt() | 0xFF000000) : 0xFFFFD447;
+            int hitCol = sHitCol != null ? (sHitCol.getInt() | 0xFF000000) : 0xFFFF3B5C;
+            int glintCol = sGlintCol != null ? (sGlintCol.getInt() | 0xFF000000) : 0xFFA855F7;
+
+            String[] titles = {
+                    "3D & FX Studio",
+                    "3D Accessory",
+                    "Accessory Color",
+                    "Elytra Sync",
+                    "Kill & Pop FX",
+                    "Hit Flash Tint",
+                    "Enchant Glint",
+                    "Sync Launcher"
+            };
+            String[] subs = {
+                    !isPro ? "Requires LowCore PRO" : (fxOn ? "Active · Renders in-game" : "Disabled (Master Off)"),
+                    s3d != null ? s3d.getMode() : "None",
+                    GuiUtil.hex(accCol) + " · Pick color",
+                    elyOn ? "Mirrors custom cape" : "Default Elytra",
+                    sPop != null ? sPop.getMode() : "None",
+                    (hitOn ? "ON" : "OFF") + " · " + GuiUtil.hex(hitCol),
+                    (glintOn ? (chromaOn ? "Chroma" : GuiUtil.hex(glintCol)) : "OFF") + " · R-Click Chroma",
+                    "Pull skin, cape & 3D from app"
+            };
+
+            for (int i = 0; i < titles.length; i++) {
+                int tx = rightX + (i % cols) * (tileW + gap);
+                int ty = gridY + (i / cols) * (tileH + gap);
+                if (ty + tileH > innerY + innerH + 2) continue;
+
+                boolean hov = GuiUtil.hover(mx, my, tx, ty, tileW, tileH);
+                boolean cardActive = switch (i) {
+                    case 0 -> fxOn;
+                    case 1 -> fxOn && s3d != null && s3d.getInt() > 0;
+                    case 2 -> fxOn && s3d != null && s3d.getInt() > 0;
+                    case 3 -> fxOn && elyOn;
+                    case 4 -> fxOn && sPop != null && sPop.getInt() > 0;
+                    case 5 -> fxOn && hitOn;
+                    case 6 -> fxOn && glintOn;
+                    default -> false;
+                };
+                int rim = hov ? (!isPro ? t.warning : 0x7AFFFFFF)
+                        : (cardActive ? GuiUtil.alpha(accent, 145) : 0x3CFFFFFF);
+                drawFrostedBox(ctx, t, tx, ty, tileW, tileH, 8,
+                        hov ? (t.light ? 226 : 158) : (t.light ? 200 : 124), rim);
+
+                int rightPad = (i == 5 || i == 6) ? 58 : (i == 0 || i == 3 ? 38 : (i == 2 ? 32 : 42));
+                GuiUtil.heading(ctx, GuiUtil.trimHeading(titles[i], tileW - rightPad - 8), tx + 8, ty + 8, t.text);
+                int subCol = !isPro && i == 0 ? t.warning : (cardActive ? t.success : t.muted);
+                GuiUtil.small(ctx, GuiUtil.trim(subs[i], tileW - 16), tx + 8, ty + tileH - 15, subCol);
+
+                if (i == 0) {
+                    drawFrostedToggle(ctx, t, tx + tileW - 34, ty + 7, fxOn ? 1f : 0f);
+                } else if (i == 3) {
+                    drawFrostedToggle(ctx, t, tx + tileW - 34, ty + 7, elyOn ? 1f : 0f);
+                } else if (i == 1 || i == 4) {
+                    int bCol = cardActive ? GuiUtil.alpha(accent, 80) : (t.light ? 0x16000000 : 0x26FFFFFF);
+                    GuiUtil.fillRounded(ctx, tx + tileW - 40, ty + 7, 32, 13, 6, bCol);
+                    GuiUtil.centeredSmall(ctx, "CYCLE", tx + tileW - 24, ty + 10, cardActive ? t.text : t.muted);
+                } else if (i == 2) {
+                    GuiUtil.fillRounded(ctx, tx + tileW - 28, ty + 7, 20, 13, 4, accCol);
+                    GuiUtil.drawRoundedBorder(ctx, tx + tileW - 28, ty + 7, 20, 13, 4, 0x80FFFFFF);
+                } else if (i == 5 || i == 6) {
+                    int swCol = i == 5 ? hitCol : (chromaOn ? Theme.chromaRgb(0L) | 0xFF000000 : glintCol);
+                    int swX = tx + tileW - 54;
+                    GuiUtil.fillRounded(ctx, swX, ty + 7, 16, 13, 4, swCol);
+                    GuiUtil.drawRoundedBorder(ctx, swX, ty + 7, 16, 13, 4, 0x80FFFFFF);
+                    drawFrostedToggle(ctx, t, tx + tileW - 34, ty + 7, (i == 5 ? hitOn : glintOn) ? 1f : 0f);
+                } else {
+                    int bCol = t.light ? 0x16000000 : 0x26FFFFFF;
+                    GuiUtil.fillRounded(ctx, tx + tileW - 38, ty + 7, 30, 13, 6, bCol);
+                    GuiUtil.centeredSmall(ctx, "SYNC", tx + tileW - 23, ty + 10, t.text);
+                }
+            }
+            return;
+        }
+
         int cols = rightW >= 250 ? 2 : 1;
         int gap = 9;
         int tileW = cols == 2 ? (rightW - gap) / 2 : rightW;
         int tileH = Math.min(72, Math.max(50, (gridH - gap * 2) / 3));
-        boolean isPro = LauncherGuard.isPremium();
 
         String[][] tiles = isSkins
                 ? new String[][]{
                         {"Custom Skin", SkinManager.enabled() ? "Equipped" : "Disabled", "toggle"},
                         {"Browse Skin PNG", "64x64 or 64x32 · Free", "browse"},
-                        {"Sync Launcher", "Reload skin from LowCore", "launcher"},
+                        {"Sync Launcher", "Reload from LowCore app", "launcher"},
                         {"Skins Folder", "Open local directory", "folder"},
                         {"Clear Skin", "Revert to default", "clear"}
                 }
@@ -818,6 +952,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                         {"Custom Cape", CapeManager.enabled() ? "Equipped" : "Disabled", "toggle"},
                         {"Browse Custom Cape", isPro ? "Local PNG or GIF · PRO" : "Local PNG (GIF = PRO)", "browse"},
                         {"Import URL", isPro ? "From clipboard · PRO" : "Requires LowCore PRO", "url"},
+                        {"Sync Launcher", "Reload from LowCore app", "launcher"},
                         {"Capes Folder", "Open local directory", "folder"},
                         {"Clear Cape", "Remove active cape", "clear"}
                 };
@@ -859,6 +994,48 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
     }
 
+    private void drawCosmetic3dPreview(DrawContext ctx, Theme t, int cx, int cy, int accId, int tint, boolean active,
+                                       float physicalScale, int accent) {
+        int col = active ? tint : GuiUtil.alpha(tint, 130);
+        int soft = GuiUtil.alpha(col, active ? 52 : 22);
+        GuiUtil.fillCircle(ctx, cx, cy, 34, soft);
+        if (accId == 1) {
+            GuiUtil.fillRounded(ctx, cx - 26, cy - 10, 52, 16, 8, GuiUtil.alpha(col, 60));
+            GuiUtil.drawRoundedBorder(ctx, cx - 26, cy - 10, 52, 16, 8, col);
+            GuiUtil.drawRoundedBorder(ctx, cx - 22, cy - 7, 44, 10, 5, GuiUtil.lerpColor(col, 0xFFFFFFFF, 0.45f));
+        } else if (accId == 2) {
+            GuiUtil.fillRounded(ctx, cx - 24, cy + 2, 48, 12, 2, col);
+            GuiUtil.fillRounded(ctx, cx - 24, cy - 12, 10, 16, 2, col);
+            GuiUtil.fillRounded(ctx, cx - 5, cy - 16, 10, 20, 2, GuiUtil.lerpColor(col, 0xFFFFFFFF, 0.2f));
+            GuiUtil.fillRounded(ctx, cx + 14, cy - 12, 10, 16, 2, col);
+            GuiUtil.fillRounded(ctx, cx - 3, cy + 5, 6, 5, 2, 0xFF38BDF8);
+            GuiUtil.fillRounded(ctx, cx - 18, cy + 5, 5, 5, 2, 0xFFF43F5E);
+            GuiUtil.fillRounded(ctx, cx + 13, cy + 5, 5, 5, 2, 0xFF34D399);
+        } else if (accId == 3) {
+            int bone = GuiUtil.lerpColor(col, 0xFF141821, 0.45f);
+            GuiUtil.fillRounded(ctx, cx - 34, cy - 16, 26, 26, 4, GuiUtil.alpha(col, 190));
+            GuiUtil.fillRounded(ctx, cx + 8, cy - 16, 26, 26, 4, GuiUtil.alpha(col, 190));
+            GuiUtil.fillRounded(ctx, cx - 36, cy - 18, 28, 5, 2, bone);
+            GuiUtil.fillRounded(ctx, cx + 8, cy - 18, 28, 5, 2, bone);
+            GuiUtil.fillRounded(ctx, cx - 6, cy - 10, 12, 22, 3, bone);
+        } else if (accId == 4) {
+            int lightTint = GuiUtil.lerpColor(col, 0xFFFFFFFF, 0.25f);
+            for (int side = -1; side <= 1; side += 2) {
+                GuiUtil.fillRounded(ctx, cx + (side < 0 ? -36 : 8), cy - 18, 28, 11, 4, col);
+                GuiUtil.fillRounded(ctx, cx + (side < 0 ? -32 : 8), cy - 7, 24, 10, 4, lightTint);
+                GuiUtil.fillRounded(ctx, cx + (side < 0 ? -24 : 8), cy + 3, 16, 9, 4, GuiUtil.alpha(col, 210));
+            }
+            GuiUtil.fillRounded(ctx, cx - 4, cy - 10, 8, 20, 3, 0x42FFFFFF);
+        } else if (accId == 5) {
+            GuiUtil.fillRounded(ctx, cx - 15, cy - 15, 30, 30, 6, col);
+            GuiUtil.drawRoundedBorder(ctx, cx - 15, cy - 15, 30, 30, 6, GuiUtil.lerpColor(col, 0xFFFFFFFF, 0.4f));
+            GuiUtil.fillRounded(ctx, cx - 9, cy - 4, 5, 6, 1, 0xFFFFFFFF);
+            GuiUtil.fillRounded(ctx, cx + 4, cy - 4, 5, 6, 1, 0xFFFFFFFF);
+        } else {
+            GuiUtil.drawLogo(ctx, cx - 16, cy - 16, 32, physicalScale, accent);
+        }
+    }
+
     private void renderReplaysFrame(DrawContext ctx, Theme t, Layout l, int mx, int my) {
         int fw = Math.min(l.contentW, 640);
         int fh = Math.min(l.dockY - 26, 350);
@@ -875,9 +1052,9 @@ public class ClickGuiScreen extends LowCoreScreen {
         GuiUtil.centeredSmall(ctx, "<", fx + 25, fy + 21, t.text);
 
         GuiUtil.heading(ctx, "Screen Video Recorder", fx + 46, fy + 14, t.text);
-        GuiUtil.small(ctx, "Real gameplay screen video (.avi) — 100% Free for everyone", fx + 46, fy + 26, t.muted);
+        GuiUtil.small(ctx, "Async PBO gameplay video (.avi) · Live indicator is excluded from video", fx + 46, fy + 26, t.muted);
 
-        String freeBadge = "FREE FOR ALL";
+        String freeBadge = "ZERO-LAG";
         GuiUtil.small(ctx, freeBadge, fx + fw - 16 - GuiUtil.smallWidth(freeBadge), fy + 20, t.success);
 
         int barX = fx + 16;
@@ -890,15 +1067,19 @@ public class ClickGuiScreen extends LowCoreScreen {
         boolean rec = ReplayEngine.isRecording();
         if (rec) {
             GuiUtil.fillCircle(ctx, barX + 14, barY + 16, 4, t.danger);
-            String line1 = "REC " + formatReplayDur(ReplayEngine.elapsedMs()) + "  ·  " + ReplayEngine.recordedFrames() + " video frames";
+            int liveFps = ReplayEngine.actualFps() > 0 ? ReplayEngine.actualFps() : ReplayEngine.targetFps();
+            String line1 = String.format(Locale.ROOT, "REC %s  ·  %d FPS  ·  %.1f MB",
+                    formatReplayDur(ReplayEngine.elapsedMs()), liveFps,
+                    ReplayEngine.liveBytesWritten() / (1024.0 * 1024.0));
             GuiUtil.heading(ctx, line1, barX + 24, barY + 12, t.text);
-            String line2 = String.format(Locale.ROOT, "Overhead: %d us/frame · Kills: %d · Pops: %d · Marks: %d",
-                    ReplayEngine.avgOverheadUs(), ReplayEngine.recordedKills(), ReplayEngine.recordedPops(), ReplayEngine.recordedBookmarks());
+            String line2 = String.format(Locale.ROOT, "%d us/f · %d drop · Kills: %d · Pops: %d · Marks: %d",
+                    ReplayEngine.avgOverheadUs(), ReplayEngine.droppedFrames(),
+                    ReplayEngine.recordedKills(), ReplayEngine.recordedPops(), ReplayEngine.recordedBookmarks());
             GuiUtil.small(ctx, GuiUtil.trim(line2, barW - 256), barX + 12, barY + 30, t.muted);
         } else {
             GuiUtil.fillCircle(ctx, barX + 14, barY + 16, 4, t.success);
-            GuiUtil.heading(ctx, "STANDBY — Ready to Record Screen", barX + 24, barY + 12, t.text);
-            GuiUtil.small(ctx, GuiUtil.trim("Records your real game screen video (.avi) off-thread", barW - 256),
+            GuiUtil.heading(ctx, "STANDBY — Async PBO Recorder Ready", barX + 24, barY + 12, t.text);
+            GuiUtil.small(ctx, GuiUtil.trim("Records .avi off-thread · REC badge stays hidden in video output", barW - 256),
                     barX + 12, barY + 30, t.muted);
         }
 
@@ -925,7 +1106,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                 GuiUtil.hover(mx, my, openX, btnY, openW, btnH));
 
         Path replayDir = ReplayEngine.replayDirectory(FabricLoader.getInstance().getGameDir());
-        List<ReplayEngine.ReplaySummary> clips = ReplayEngine.listReplays(replayDir);
+        List<ReplayEngine.ReplaySummary> clips = getCachedReplays(replayDir, false);
 
         int listX = fx + 16;
         int listY = barY + barH + 10;
@@ -1338,7 +1519,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
 
         if (activeTab == Tab.COSMETICS) {
-            if (clickCosmeticsFrame(l, mx, my)) return true;
+            if (clickCosmeticsFrame(l, mx, my, btn)) return true;
             return super.onMouseClicked(rawMx, rawMy, btn);
         }
         if (activeTab == Tab.REPLAYS) {
@@ -1548,7 +1729,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         return false;
     }
 
-    private boolean clickCosmeticsFrame(Layout l, double mx, double my) {
+    private boolean clickCosmeticsFrame(Layout l, double mx, double my, int btn) {
         int fw = Math.min(l.contentW, 640);
         int fh = Math.min(l.dockY - 26, 350);
         int fx = (l.vw - fw) / 2;
@@ -1566,50 +1747,164 @@ public class ClickGuiScreen extends LowCoreScreen {
         int rightX = leftX + leftW + 14;
         int rightW = fw - leftW - 46;
 
-        if (GuiUtil.hover(mx, my, rightX, innerY, 50, 18)) {
+        if (GuiUtil.hover(mx, my, rightX, innerY, 44, 18)) {
             cosmeticSubTab = 0;
             lastPreviewRef = null;
             return true;
         }
-        if (GuiUtil.hover(mx, my, rightX + 54, innerY, 50, 18)) {
+        if (GuiUtil.hover(mx, my, rightX + 47, innerY, 44, 18)) {
             cosmeticSubTab = 1;
+            lastPreviewRef = null;
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, rightX + 94, innerY, 50, 18)) {
+            cosmeticSubTab = 2;
             lastPreviewRef = null;
             return true;
         }
 
         boolean isSkins = cosmeticSubTab == 1;
+        boolean isFx = cosmeticSubTab == 2;
         if (isSkins) {
             String[] models = {"Classic", "Slim"};
-            int pillX = rightX + 112;
+            int pillX = rightX + 149;
             for (int i = 0; i < 2; i++) {
-                int pw = GuiUtil.smallWidth(models[i]) + 16;
+                int pw = GuiUtil.smallWidth(models[i]) + 14;
+                if (pillX + pw > rightX + rightW) break;
                 if (GuiUtil.hover(mx, my, pillX, innerY, pw, 18)) {
                     SkinManager.setSlim(i == 1);
                     return true;
                 }
-                pillX += pw + 5;
+                pillX += pw + 4;
+            }
+        } else if (isFx) {
+            String syncLbl = rightW >= 230 ? "Sync Launcher" : "Sync";
+            int pw = Math.min(rightW - 149, GuiUtil.smallWidth(syncLbl) + 14);
+            if (pw >= 34 && GuiUtil.hover(mx, my, rightX + 149, innerY, pw, 18)) {
+                SkinManager.syncFromLauncher();
+                showToast("Synced cosmetics from LowCore Launcher");
+                return true;
             }
         } else {
             String[] fits = {"Fit", "Fill", "Stretch"};
-            int pillX = rightX + 112;
+            int pillX = rightX + 149;
             for (int i = 0; i < 3; i++) {
-                int pw = GuiUtil.smallWidth(fits[i]) + 16;
+                int pw = GuiUtil.smallWidth(fits[i]) + 12;
+                if (pillX + pw > rightX + rightW) break;
                 if (GuiUtil.hover(mx, my, pillX, innerY, pw, 18)) {
                     CapeManager.setFitMode(i);
                     return true;
                 }
-                pillX += pw + 5;
+                pillX += pw + 4;
             }
         }
 
         int gridY = innerY + 26;
         int gridH = innerH - 26;
+
+        if (isFx) {
+            int cols = rightW >= 230 ? 2 : 1;
+            int gap = 5;
+            int tileW = cols == 2 ? (rightW - gap) / 2 : rightW;
+            int tileH = Math.min(54, Math.max(40, (gridH - gap * 3) / 4));
+            Module pcMod = ModuleManager.get("pro_cosmetics");
+
+            for (int i = 0; i < 8; i++) {
+                int tx = rightX + (i % cols) * (tileW + gap);
+                int ty = gridY + (i / cols) * (tileH + gap);
+                if (ty + tileH > innerY + innerH + 2) continue;
+                if (!GuiUtil.hover(mx, my, tx, ty, tileW, tileH)) continue;
+
+                if (i == 7) {
+                    SkinManager.syncFromLauncher();
+                    showToast("Synced cosmetics from LowCore Launcher");
+                    return true;
+                }
+                if (!LauncherGuard.isPremium()) {
+                    showToast("3D Cosmetics Studio requires LowCore PRO");
+                    return true;
+                }
+                if (pcMod == null) return true;
+
+                Setting sEly = pcMod.setting("elytraSync");
+                Setting s3d = pcMod.setting("cosmetic3d");
+                Setting sCol = pcMod.setting("cosmeticColor");
+                Setting sPop = pcMod.setting("popEffect");
+                Setting sHit = pcMod.setting("hitColorEnabled");
+                Setting sHitCol = pcMod.setting("hitColor");
+                Setting sGlint = pcMod.setting("glintEnabled");
+                Setting sGlintCol = pcMod.setting("glintColor");
+                Setting sChroma = pcMod.setting("glintChroma");
+
+                switch (i) {
+                    case 0 -> {
+                        pcMod.toggle();
+                        showToast(pcMod.enabled ? "3D Cosmetics & FX enabled" : "3D Cosmetics & FX disabled");
+                    }
+                    case 1 -> {
+                        if (s3d != null) {
+                            s3d.cycle();
+                            if (s3d.getInt() > 0 && !pcMod.enabled) pcMod.setEnabled(true);
+                            showToast("3D Accessory: " + s3d.getMode());
+                        }
+                    }
+                    case 2 -> {
+                        if (sCol != null) {
+                            if (!pcMod.enabled) pcMod.setEnabled(true);
+                            openPicker(sCol, (int) mx - 78, (int) my - 10, l.vw, l.vh);
+                        }
+                    }
+                    case 3 -> {
+                        if (sEly != null) {
+                            sEly.toggle();
+                            if (sEly.getBool() && !pcMod.enabled) pcMod.setEnabled(true);
+                        }
+                    }
+                    case 4 -> {
+                        if (sPop != null) {
+                            sPop.cycle();
+                            if (sPop.getInt() > 0 && !pcMod.enabled) pcMod.setEnabled(true);
+                            showToast("Kill & Pop FX: " + sPop.getMode());
+                        }
+                    }
+                    case 5 -> {
+                        boolean swatchHit = GuiUtil.hover(mx, my, tx + tileW - 56, ty + 4, 21, 19) || btn == 1;
+                        if (swatchHit && sHitCol != null) {
+                            if (!pcMod.enabled) pcMod.setEnabled(true);
+                            if (sHit != null && !sHit.getBool()) sHit.setValue(true);
+                            openPicker(sHitCol, (int) mx - 78, (int) my - 10, l.vw, l.vh);
+                        } else if (sHit != null) {
+                            sHit.toggle();
+                            if (sHit.getBool() && !pcMod.enabled) pcMod.setEnabled(true);
+                        }
+                    }
+                    case 6 -> {
+                        if (btn == 1 && sChroma != null) {
+                            sChroma.toggle();
+                            if (sChroma.getBool() && !pcMod.enabled) pcMod.setEnabled(true);
+                            showToast("Chroma Glint: " + (sChroma.getBool() ? "ON" : "OFF"));
+                        } else if (GuiUtil.hover(mx, my, tx + tileW - 56, ty + 4, 21, 19) && sGlintCol != null) {
+                            if (!pcMod.enabled) pcMod.setEnabled(true);
+                            if (sGlint != null && !sGlint.getBool()) sGlint.setValue(true);
+                            openPicker(sGlintCol, (int) mx - 78, (int) my - 10, l.vw, l.vh);
+                        } else if (sGlint != null) {
+                            sGlint.toggle();
+                            if (sGlint.getBool() && !pcMod.enabled) pcMod.setEnabled(true);
+                        }
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
+
         int cols = rightW >= 250 ? 2 : 1;
         int gap = 9;
         int tileW = cols == 2 ? (rightW - gap) / 2 : rightW;
         int tileH = Math.min(72, Math.max(50, (gridH - gap * 2) / 3));
+        int tileCount = isSkins ? 5 : 6;
 
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < tileCount; i++) {
             int tx = rightX + (i % cols) * (tileW + gap);
             int ty = gridY + (i / cols) * (tileH + gap);
             if (!GuiUtil.hover(mx, my, tx, ty, tileW, tileH)) continue;
@@ -1619,7 +1914,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                     case 1 -> SkinManager.browseAndImport();
                     case 2 -> {
                         SkinManager.syncFromLauncher();
-                        showToast("Synced skin & cape from LowCore Launcher");
+                        showToast("Synced skin & cosmetics from LowCore Launcher");
                     }
                     case 3 -> SkinManager.openFolder();
                     case 4 -> SkinManager.clear();
@@ -1637,8 +1932,12 @@ public class ClickGuiScreen extends LowCoreScreen {
                         String clip = kb != null ? kb.getClipboard() : "";
                         CapeManager.importFromUrl(clip);
                     }
-                    case 3 -> CapeManager.openFolder();
-                    case 4 -> CapeManager.clear();
+                    case 3 -> {
+                        SkinManager.syncFromLauncher();
+                        showToast("Synced capes & cosmetics from LowCore Launcher");
+                    }
+                    case 4 -> CapeManager.openFolder();
+                    case 5 -> CapeManager.clear();
                 }
             }
             return true;
@@ -1674,6 +1973,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         if (GuiUtil.hover(mx, my, recX, btnY, recW, btnH)) {
             if (ReplayEngine.isRecording()) {
                 ReplayEngine.stopRecording();
+                lastReplayScanMs = 0L;
                 showToast("Screen video saved to lowcore_replays");
             } else {
                 boolean ok = ClientState.startReplaySession(MinecraftClient.getInstance(), true);
@@ -1702,7 +2002,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         int scrollY = listY + 13;
         int scrollH = Math.max(40, (fy + fh - 12) - scrollY);
         if (GuiUtil.hover(mx, my, listX, scrollY, listW, scrollH)) {
-            List<ReplayEngine.ReplaySummary> clips = ReplayEngine.listReplays(replayDir);
+            List<ReplayEngine.ReplaySummary> clips = getCachedReplays(replayDir, false);
             int rowH = 38;
             int gap = 6;
             int cardW = listW - 10;
@@ -1714,6 +2014,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                 if (GuiUtil.hover(mx, my, delX, delY, 46, 20)) {
                     String fn = clips.get(i).file;
                     if (ReplayEngine.deleteReplay(replayDir, fn)) {
+                        lastReplayScanMs = 0L;
                         showToast("Deleted " + fn);
                     }
                     return true;
@@ -1721,6 +2022,15 @@ public class ClickGuiScreen extends LowCoreScreen {
             }
         }
         return GuiUtil.hover(mx, my, fx, fy, fw, fh);
+    }
+
+    private List<ReplayEngine.ReplaySummary> getCachedReplays(Path replayDir, boolean force) {
+        long now = System.currentTimeMillis();
+        if (force || (now - lastReplayScanMs) >= 1500L) {
+            cachedReplayClips = ReplayEngine.listReplays(replayDir);
+            lastReplayScanMs = now;
+        }
+        return cachedReplayClips;
     }
 
     private static void openReplayFolder(Path dir) {

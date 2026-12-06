@@ -155,43 +155,47 @@ public final class VersionCosmeticBridge {
         double t = (System.currentTimeMillis() % 6000L) / 1000.0;
         double bob = Math.sin(t * 2.6) * 0.04;
 
+        int tint = argb | 0xFF000000;
         OptimizationEngine.bypassParticleCull = true;
         try {
             switch (style) {
-                case 1 -> { // Multi-tone celestial Halo with inner white core + orbiting sparkles
-                    int innerCore = mixRgb(argb, 0xFFFFF8DC, 0.72f);
+                case 1 -> { // Multi-tone celestial Halo with inner highlight core + orbiting sparkles
+                    int innerCore = mixRgb(tint, 0xFFFFF8DC, 0.45f);
                     for (int i = 0; i < 10; i++) {
                         double a = (i / 10.0) * Math.PI * 2.0 + t * 0.7;
                         addDust(mc, px + Math.cos(a) * 0.31, py + h + 0.34 + bob, pz + Math.sin(a) * 0.31,
-                                0, 0, 0, argb, 0.56f);
+                                0, 0, 0, tint, 0.64f);
                         if ((i & 1) == 0) {
                             addDust(mc, px + Math.cos(a) * 0.25, py + h + 0.35 + bob, pz + Math.sin(a) * 0.25,
-                                    0, 0, 0, innerCore, 0.44f);
+                                    0, 0, 0, innerCore, 0.50f);
                         }
                     }
                     double spAng = -t * 1.4;
                     addDust(mc, px + Math.cos(spAng) * 0.40, py + h + 0.38 + bob, pz + Math.sin(spAng) * 0.40,
-                            0, 0, 0, 0xFFFFFFFF, 0.45f);
+                            0, 0, 0, 0xFFFFFFFF, 0.48f);
                 }
-                case 2 -> { // Royal Crown: brushed gold band, ruby/emerald/sapphire/accent gems, crimson velvet & spires
-                    int[] gems = {0xFFEF4444, 0xFF10B981, 0xFF38BDF8, argb};
+                case 2 -> { // Royal Crown: brushed gold + accent band, jewels, velvet & spires
+                    int bandPrimary = mixRgb(0xFFF59E0B, tint, 0.38f);
+                    int bandSecondary = mixRgb(0xFFD97706, tint, 0.38f);
+                    int spireCol = mixRgb(0xFFFDE68A, tint, 0.32f);
+                    int[] gems = {tint, 0xFF10B981, tint, 0xFF38BDF8};
                     for (int i = 0; i < 8; i++) {
                         double a = (i / 8.0) * Math.PI * 2.0;
                         double cx = px + Math.cos(a) * 0.28;
                         double cz = pz + Math.sin(a) * 0.28;
-                        addDust(mc, cx, py + h + 0.06, cz, 0, 0, 0, (i & 1) == 0 ? 0xFFF59E0B : 0xFFD97706, 0.54f);
+                        addDust(mc, cx, py + h + 0.06, cz, 0, 0, 0, (i & 1) == 0 ? bandPrimary : bandSecondary, 0.58f);
                         if ((i & 1) == 0) {
-                            addDust(mc, cx, py + h + 0.14, cz, 0, 0, 0, gems[(i / 2) % 4], 0.46f);
-                            addDust(mc, cx, py + h + 0.23, cz, 0, 0, 0, 0xFFFDE68A, 0.52f);
+                            addDust(mc, cx, py + h + 0.14, cz, 0, 0, 0, gems[(i / 2) % 4], 0.54f);
+                            addDust(mc, cx, py + h + 0.23, cz, 0, 0, 0, spireCol, 0.54f);
                         }
                     }
-                    addDust(mc, px, py + h + 0.09, pz, 0, 0, 0, mixRgb(0xFF7F1D1D, argb, 0.35f), 0.72f);
+                    addDust(mc, px, py + h + 0.09, pz, 0, 0, 0, mixRgb(0xFF7F1D1D, tint, 0.52f), 0.76f);
                 }
-                case 3 -> { // Dragon Wings: charcoal/obsidian bone arm + shaded veined leather membrane
+                case 3 -> { // Dragon Wings: charcoal/obsidian bone arm + richly tinted membrane
                     double bx = px - fwdX * 0.24;
                     double bz = pz - fwdZ * 0.24;
                     double by = py + h * 0.68;
-                    int darkLeather = mixRgb(0xFF141722, argb, 0.28f);
+                    int darkLeather = mixRgb(0xFF141722, tint, 0.48f);
                     for (int s = -1; s <= 1; s += 2) {
                         for (int k = 1; k <= 4; k++) {
                             double span = k * 0.23;
@@ -201,27 +205,28 @@ public final class VersionCosmeticBridge {
                                     bx + rightX * (s * span) - fwdX * back,
                                     by + arch + 0.06 + bob * 0.6,
                                     bz + rightZ * (s * span) - fwdZ * back,
-                                    0, 0, 0, 0xFF1E2433, 0.64f);
+                                    0, 0, 0, 0xFF1E2433, 0.66f);
                             addDust(mc,
                                     bx + rightX * (s * span * 0.94) - fwdX * (back + 0.03),
                                     by + arch - 0.12 + bob * 0.6,
                                     bz + rightZ * (s * span * 0.94) - fwdZ * (back + 0.03),
-                                    0, 0, 0, argb, 0.58f);
+                                    0, 0, 0, tint, 0.66f);
                             if (k >= 2) {
                                 addDust(mc,
                                         bx + rightX * (s * span * 0.88) - fwdX * (back + 0.06),
                                         by + arch - 0.29 + bob * 0.6,
                                         bz + rightZ * (s * span * 0.88) - fwdZ * (back + 0.06),
-                                        0, 0, 0, darkLeather, 0.62f);
+                                        0, 0, 0, darkLeather, 0.64f);
                             }
                         }
                     }
                 }
-                case 4 -> { // Angel Wings: layered ivory/pearl flight plumes + slate covert shading + tinted tips
+                case 4 -> { // Angel Wings: luminous pearl ridge + strongly tinted coverts + full-color flight tips
                     double bx = px - fwdX * 0.24;
                     double bz = pz - fwdZ * 0.24;
                     double by = py + h * 0.70;
-                    int tipCol = mixRgb(0xFFE2E8F0, argb, 0.38f);
+                    int ridgeCol = mixRgb(0xFFFFFFFF, tint, 0.35f);
+                    int midCol = mixRgb(0xFFF1F5F9, tint, 0.72f);
                     for (int s = -1; s <= 1; s += 2) {
                         for (int k = 1; k <= 4; k++) {
                             double span = k * 0.22;
@@ -231,32 +236,32 @@ public final class VersionCosmeticBridge {
                                     bx + rightX * (s * span) - fwdX * back,
                                     by + lift + 0.05 + bob,
                                     bz + rightZ * (s * span) - fwdZ * back,
-                                    0, 0, 0, 0xFFFFFFFF, 0.68f);
+                                    0, 0, 0, ridgeCol, 0.72f);
                             addDust(mc,
                                     bx + rightX * (s * span * 0.90) - fwdX * (back + 0.03),
                                     by + lift - 0.12 + bob,
                                     bz + rightZ * (s * span * 0.90) - fwdZ * (back + 0.03),
-                                    0, 0, 0, 0xFFCBD5E1, 0.58f);
+                                    0, 0, 0, midCol, 0.64f);
                             if (k >= 2) {
                                 addDust(mc,
                                         bx + rightX * (s * span * 0.82) - fwdX * (back + 0.05),
                                         by + lift - 0.28 + bob,
                                         bz + rightZ * (s * span * 0.82) - fwdZ * (back + 0.05),
-                                        0, 0, 0, tipCol, 0.54f);
+                                        0, 0, 0, tint, 0.62f);
                             }
                         }
                     }
                 }
-                case 5 -> { // Shoulder Companion: shaded voxel body + bright eyes + flapping pearl wings
+                case 5 -> { // Shoulder Companion: shaded voxel body + bright eyes + flapping wings
                     double sx = px + rightX * 0.44 - fwdX * 0.06;
                     double sy = py + h * 0.78 + bob * 1.6;
                     double sz = pz + rightZ * 0.44 - fwdZ * 0.06;
-                    addDust(mc, sx, sy, sz, 0, 0, 0, argb, 0.85f);
-                    addDust(mc, sx, sy - 0.12, sz, 0, 0, 0, mixRgb(argb, 0xFF0F172A, 0.45f), 0.62f);
-                    addDust(mc, sx + fwdX * 0.09 + rightX * 0.05, sy + 0.03, sz + fwdZ * 0.09 + rightZ * 0.05, 0, 0, 0, 0xFFE0F2FE, 0.34f);
-                    addDust(mc, sx + fwdX * 0.09 - rightX * 0.05, sy + 0.03, sz + fwdZ * 0.09 - rightZ * 0.05, 0, 0, 0, 0xFFE0F2FE, 0.34f);
-                    addDust(mc, sx + rightX * 0.13 - fwdX * 0.06, sy + 0.07, sz + rightZ * 0.13 - fwdZ * 0.06, 0, 0, 0, 0xFFFFFFFF, 0.45f);
-                    addDust(mc, sx - rightX * 0.13 - fwdX * 0.06, sy + 0.07, sz - rightZ * 0.13 - fwdZ * 0.06, 0, 0, 0, 0xFFFFFFFF, 0.45f);
+                    addDust(mc, sx, sy, sz, 0, 0, 0, tint, 0.88f);
+                    addDust(mc, sx, sy - 0.12, sz, 0, 0, 0, mixRgb(tint, 0xFF0F172A, 0.45f), 0.64f);
+                    addDust(mc, sx + fwdX * 0.09 + rightX * 0.05, sy + 0.03, sz + fwdZ * 0.09 + rightZ * 0.05, 0, 0, 0, 0xFFE0F2FE, 0.36f);
+                    addDust(mc, sx + fwdX * 0.09 - rightX * 0.05, sy + 0.03, sz + fwdZ * 0.09 - rightZ * 0.05, 0, 0, 0, 0xFFE0F2FE, 0.36f);
+                    addDust(mc, sx + rightX * 0.13 - fwdX * 0.06, sy + 0.07, sz + rightZ * 0.13 - fwdZ * 0.06, 0, 0, 0, mixRgb(0xFFFFFFFF, tint, 0.35f), 0.48f);
+                    addDust(mc, sx - rightX * 0.13 - fwdX * 0.06, sy + 0.07, sz - rightZ * 0.13 - fwdZ * 0.06, 0, 0, 0, mixRgb(0xFFFFFFFF, tint, 0.35f), 0.48f);
                 }
             }
         } catch (Throwable ignored) {

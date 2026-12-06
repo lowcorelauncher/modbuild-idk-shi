@@ -6,6 +6,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import dev.lowcore.replay.ReplayEngine;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
@@ -112,6 +113,7 @@ public final class ConfigManager {
     private static boolean loading;
     private static boolean dirty;
     private static long lastDirtyAt;
+    private static long lastRecorderSyncMtime = -1L;
 
     private ConfigManager() {
     }
@@ -360,7 +362,8 @@ public final class ConfigManager {
                         + (root.has("custom_skin_variant") ? root.get("custom_skin_variant").getAsString() : "classic") + ":"
                         + ntHash + ":" + proHash;
             }
-            if (!force && syncId.equals(cosmeticsSyncId)) {
+            String versionedSyncId = "v2:" + syncId;
+            if (!force && versionedSyncId.equals(cosmeticsSyncId)) {
                 return;
             }
 
@@ -484,49 +487,280 @@ public final class ConfigManager {
 
             if (LauncherGuard.isPremium() && root.has("pro_cosmetics") && root.get("pro_cosmetics").isJsonObject()) {
                 JsonObject pc = root.getAsJsonObject("pro_cosmetics");
-                proElytraSync = pc.has("elytra_sync") && pc.get("elytra_sync").getAsBoolean();
-                proCosmetic3d = pc.has("cosmetic_3d") ? Math.max(0, Math.min(5, pc.get("cosmetic_3d").getAsInt())) : 0;
-                if (pc.has("cosmetic_color")) proCosmeticColor = pc.get("cosmetic_color").getAsInt();
-                proPopEffect = pc.has("pop_effect") ? Math.max(0, Math.min(4, pc.get("pop_effect").getAsInt())) : 0;
-                proHitColorEnabled = pc.has("hit_color_enabled") && pc.get("hit_color_enabled").getAsBoolean();
-                if (pc.has("hit_color")) proHitColor = pc.get("hit_color").getAsInt();
-                proGlintEnabled = pc.has("glint_enabled") && pc.get("glint_enabled").getAsBoolean();
-                if (pc.has("glint_color")) proGlintColor = pc.get("glint_color").getAsInt();
-                proGlintChroma = pc.has("glint_chroma") && pc.get("glint_chroma").getAsBoolean();
+                final boolean pEly = readJsonBool(pc, "elytraSync", "elytra_sync", false);
+                final int p3d = parseCosmetic3d(pc, 0);
+                final int pCol = readJsonColor(pc, "cosmeticColor", "cosmetic_color", proCosmeticColor, true);
+                final int pPop = parsePopEffect(pc, 0);
+                final boolean pHit = readJsonBool(pc, "hitColorEnabled", "hit_color_enabled", false);
+                final int pHitCol = readJsonColor(pc, "hitColor", "hit_color", proHitColor, false);
+                final boolean pGlint = readJsonBool(pc, "glintEnabled", "glint_enabled", false);
+                final int pGlintCol = readJsonColor(pc, "glintColor", "glint_color", proGlintColor, true);
+                final boolean pChroma = readJsonBool(pc, "glintChroma", "glint_chroma", false);
+                final boolean anyActive = pEly || p3d > 0 || pPop > 0 || pHit || pGlint;
 
                 Module pcMod = ModuleManager.get("pro_cosmetics");
                 if (pcMod != null) {
-                    boolean anyActive = proElytraSync || proCosmetic3d > 0 || proPopEffect > 0 || proHitColorEnabled || proGlintEnabled;
-                    Setting sEly = pcMod.setting("elytraSync");
-                    if (sEly != null) sEly.setValue(proElytraSync);
-                    Setting s3d = pcMod.setting("cosmetic3d");
-                    if (s3d != null) s3d.setValue(proCosmetic3d);
-                    Setting sCol = pcMod.setting("cosmeticColor");
-                    if (sCol != null) sCol.setValue(proCosmeticColor);
-                    Setting sPop = pcMod.setting("popEffect");
-                    if (sPop != null) sPop.setValue(proPopEffect);
-                    Setting sHit = pcMod.setting("hitColorEnabled");
-                    if (sHit != null) sHit.setValue(proHitColorEnabled);
-                    Setting sHitCol = pcMod.setting("hitColor");
-                    if (sHitCol != null) sHitCol.setValue(proHitColor);
-                    Setting sGlint = pcMod.setting("glintEnabled");
-                    if (sGlint != null) sGlint.setValue(proGlintEnabled);
-                    Setting sGlintCol = pcMod.setting("glintColor");
-                    if (sGlintCol != null) sGlintCol.setValue(proGlintColor);
-                    Setting sChroma = pcMod.setting("glintChroma");
-                    if (sChroma != null) sChroma.setValue(proGlintChroma);
-                    if (anyActive) pcMod.setEnabled(true);
+                    boolean prevLoading = loading;
+                    loading = true;
+                    try {
+                        pcMod.setEnabled(anyActive);
+                        Setting sEly = pcMod.setting("elytraSync");
+                        if (sEly != null) sEly.setValue(pEly);
+                        Setting s3d = pcMod.setting("cosmetic3d");
+                        if (s3d != null) s3d.setValue(p3d);
+                        Setting sCol = pcMod.setting("cosmeticColor");
+                        if (sCol != null) sCol.setValue(pCol);
+                        Setting sPop = pcMod.setting("popEffect");
+                        if (sPop != null) sPop.setValue(pPop);
+                        Setting sHit = pcMod.setting("hitColorEnabled");
+                        if (sHit != null) sHit.setValue(pHit);
+                        Setting sHitCol = pcMod.setting("hitColor");
+                        if (sHitCol != null) sHitCol.setValue(pHitCol);
+                        Setting sGlint = pcMod.setting("glintEnabled");
+                        if (sGlint != null) sGlint.setValue(pGlint);
+                        Setting sGlintCol = pcMod.setting("glintColor");
+                        if (sGlintCol != null) sGlintCol.setValue(pGlintCol);
+                        Setting sChroma = pcMod.setting("glintChroma");
+                        if (sChroma != null) sChroma.setValue(pChroma);
+                    } finally {
+                        loading = prevLoading;
+                    }
                 }
+                proElytraSync = pEly;
+                proCosmetic3d = p3d;
+                proCosmeticColor = pCol;
+                proPopEffect = pPop;
+                proHitColorEnabled = pHit;
+                proHitColor = pHitCol;
+                proGlintEnabled = pGlint;
+                proGlintColor = pGlintCol;
+                proGlintChroma = pChroma;
             } else if (!LauncherGuard.isPremium()) {
                 resetProCosmetics();
                 Module pcMod = ModuleManager.get("pro_cosmetics");
                 if (pcMod != null) pcMod.setEnabled(false);
             }
 
-            cosmeticsSyncId = syncId;
+            cosmeticsSyncId = versionedSyncId;
             save();
         } catch (Throwable ignored) {
         }
+    }
+
+    public static void syncLauncherRecorderIfUpdated() {
+        try {
+            Path recFile = FabricLoader.getInstance().getConfigDir().resolve("lowcore_recorder.json");
+            if (!Files.isRegularFile(recFile)) return;
+            long mtime = Files.getLastModifiedTime(recFile).toMillis();
+            if (mtime != lastRecorderSyncMtime) {
+                syncLauncherRecorder(true);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void syncLauncherRecorder(boolean force) {
+        try {
+            Path recFile = FabricLoader.getInstance().getConfigDir().resolve("lowcore_recorder.json");
+            if (!Files.isRegularFile(recFile)) {
+                pushRecorderModuleToEngine();
+                return;
+            }
+            long mtime = Files.getLastModifiedTime(recFile).toMillis();
+            if (!force && mtime == lastRecorderSyncMtime) {
+                return;
+            }
+            String raw = Files.readString(recFile, StandardCharsets.UTF_8);
+            JsonObject root = JsonParser.parseString(raw).getAsJsonObject();
+
+            Module rep = ModuleManager.get("replay_recorder");
+            if (rep != null) {
+                boolean prevLoading = loading;
+                loading = true;
+                try {
+                    if (root.has("autoRecord") && root.get("autoRecord").isJsonPrimitive()) {
+                        Setting s = rep.setting("autoRecord");
+                        if (s != null) s.setValue(root.get("autoRecord").getAsBoolean());
+                    }
+                    if (root.has("fps") && root.get("fps").isJsonPrimitive()) {
+                        int fps = root.get("fps").getAsInt();
+                        Setting s = rep.setting("hz");
+                        if (s != null) {
+                            String mode = fps >= 55 ? "60 FPS (Ultra)"
+                                    : (fps >= 28 ? "30 FPS (HD)"
+                                    : (fps >= 18 ? "20 FPS (Smooth)" : "15 FPS (Light)"));
+                            s.setValue(mode);
+                        }
+                    }
+                    if (root.has("maxHeight") && root.get("maxHeight").isJsonPrimitive()) {
+                        int mh = root.get("maxHeight").getAsInt();
+                        Setting s = rep.setting("res");
+                        if (s != null) {
+                            String mode = (mh <= 0) ? "Native"
+                                    : (mh <= 540 ? "480p Fast"
+                                    : (mh <= 860 ? "720p HD" : "1080p FHD"));
+                            s.setValue(mode);
+                        }
+                    }
+                    if (root.has("quality") && root.get("quality").isJsonPrimitive()) {
+                        int q = root.get("quality").getAsInt();
+                        Setting s = rep.setting("quality");
+                        if (s != null) {
+                            String mode = q >= 92 ? "Ultra (95%)"
+                                    : (q >= 84 ? "High (88%)"
+                                    : (q >= 72 ? "Balanced (78%)" : "Light (65%)"));
+                            s.setValue(mode);
+                        }
+                    }
+                    if (root.has("showIndicator") && root.get("showIndicator").isJsonPrimitive()) {
+                        Setting s = rep.setting("showIndicator");
+                        if (s != null) s.setValue(root.get("showIndicator").getAsBoolean());
+                    }
+                    if (root.has("indicatorPos") && root.get("indicatorPos").isJsonPrimitive()) {
+                        String pos = root.get("indicatorPos").getAsString().trim().toLowerCase(java.util.Locale.ROOT);
+                        Setting s = rep.setting("indicatorPos");
+                        if (s != null) {
+                            String mode = switch (pos) {
+                                case "top_left" -> "Top Left";
+                                case "bottom_right" -> "Bottom Right";
+                                case "bottom_left" -> "Bottom Left";
+                                default -> "Top Right";
+                            };
+                            s.setValue(mode);
+                        }
+                    }
+                    if (root.has("indicatorStyle") && root.get("indicatorStyle").isJsonPrimitive()) {
+                        String st = root.get("indicatorStyle").getAsString().trim().toLowerCase(java.util.Locale.ROOT);
+                        Setting s = rep.setting("indicatorStyle");
+                        if (s != null) {
+                            String mode = switch (st) {
+                                case "compact" -> "Compact";
+                                case "detailed" -> "Detailed";
+                                default -> "Pill";
+                            };
+                            s.setValue(mode);
+                        }
+                    }
+                    if (root.has("showTimer") && root.get("showTimer").isJsonPrimitive()) {
+                        Setting s = rep.setting("showTimer");
+                        if (s != null) s.setValue(root.get("showTimer").getAsBoolean());
+                    }
+                    if (root.has("showFps") && root.get("showFps").isJsonPrimitive()) {
+                        Setting s = rep.setting("showFps");
+                        if (s != null) s.setValue(root.get("showFps").getAsBoolean());
+                    }
+                    if (root.has("showSize") && root.get("showSize").isJsonPrimitive()) {
+                        Setting s = rep.setting("showSize");
+                        if (s != null) s.setValue(root.get("showSize").getAsBoolean());
+                    }
+                    if (root.has("showStats") && root.get("showStats").isJsonPrimitive()) {
+                        Setting s = rep.setting("showStats");
+                        if (s != null) s.setValue(root.get("showStats").getAsBoolean());
+                    }
+                } finally {
+                    loading = prevLoading;
+                }
+            }
+            lastRecorderSyncMtime = mtime;
+            pushRecorderModuleToEngine();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void pushRecorderModuleToEngine() {
+        try {
+            Module rep = ModuleManager.get("replay_recorder");
+            if (rep == null) return;
+            boolean showInd = rep.setting("showIndicator") == null || rep.bool("showIndicator");
+            String posMode = rep.setting("indicatorPos") != null ? rep.setting("indicatorPos").getMode() : "Top Right";
+            String styleMode = rep.setting("indicatorStyle") != null ? rep.setting("indicatorStyle").getMode() : "Pill";
+            boolean showTimer = rep.setting("showTimer") == null || rep.bool("showTimer");
+            boolean showFps = rep.setting("showFps") == null || rep.bool("showFps");
+            boolean showSize = rep.setting("showSize") == null || rep.bool("showSize");
+            boolean showStats = rep.setting("showStats") != null && rep.bool("showStats");
+            ReplayEngine.updateIndicatorPrefs(showInd, posMode, styleMode, showTimer, showFps, showSize, showStats);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean readJsonBool(JsonObject o, String k1, String k2, boolean def) {
+        JsonElement el = o.has(k1) ? o.get(k1) : (k2 != null && o.has(k2) ? o.get(k2) : null);
+        if (el == null || !el.isJsonPrimitive()) return def;
+        try {
+            return el.getAsBoolean();
+        } catch (Throwable ignored) {
+            return def;
+        }
+    }
+
+    private static int readJsonColor(JsonObject o, String k1, String k2, int def, boolean forceOpaque) {
+        JsonElement el = o.has(k1) ? o.get(k1) : (k2 != null && o.has(k2) ? o.get(k2) : null);
+        if (el == null || !el.isJsonPrimitive()) return def;
+        try {
+            int val;
+            var prim = el.getAsJsonPrimitive();
+            if (prim.isNumber()) {
+                val = (int) prim.getAsLong();
+            } else if (prim.isString()) {
+                String s = prim.getAsString().trim();
+                if (s.startsWith("#")) s = s.substring(1);
+                else if (s.startsWith("0x") || s.startsWith("0X")) s = s.substring(2);
+                if (s.isEmpty() || s.length() > 8) return def;
+                val = (int) Long.parseLong(s, 16);
+                if (s.length() <= 6) val |= 0xFF000000;
+            } else {
+                return def;
+            }
+            if (forceOpaque && (val >>> 24) == 0) {
+                val |= 0xFF000000;
+            }
+            return val;
+        } catch (Throwable ignored) {
+            return def;
+        }
+    }
+
+    private static int parseCosmetic3d(JsonObject o, int def) {
+        JsonElement el = o.has("cosmetic3d") ? o.get("cosmetic3d") : (o.has("cosmetic_3d") ? o.get("cosmetic_3d") : null);
+        if (el == null || !el.isJsonPrimitive()) return def;
+        try {
+            var prim = el.getAsJsonPrimitive();
+            if (prim.isNumber()) return Math.max(0, Math.min(5, prim.getAsInt()));
+            if (prim.isString()) {
+                String s = prim.getAsString().trim().toLowerCase(java.util.Locale.ROOT);
+                return switch (s) {
+                    case "1", "halo" -> 1;
+                    case "2", "crown", "royal crown", "royal_crown" -> 2;
+                    case "3", "dragon", "dragon wings", "dragon_wings" -> 3;
+                    case "4", "angel", "angel wings", "angel_wings" -> 4;
+                    case "5", "companion", "shoulder", "shoulder companion", "shoulder_companion" -> 5;
+                    default -> 0;
+                };
+            }
+        } catch (Throwable ignored) {
+        }
+        return def;
+    }
+
+    private static int parsePopEffect(JsonObject o, int def) {
+        JsonElement el = o.has("popEffect") ? o.get("popEffect") : (o.has("pop_effect") ? o.get("pop_effect") : null);
+        if (el == null || !el.isJsonPrimitive()) return def;
+        try {
+            var prim = el.getAsJsonPrimitive();
+            if (prim.isNumber()) return Math.max(0, Math.min(4, prim.getAsInt()));
+            if (prim.isString()) {
+                String s = prim.getAsString().trim().toLowerCase(java.util.Locale.ROOT);
+                return switch (s) {
+                    case "1", "lightning", "lightning strike", "lightning_strike" -> 1;
+                    case "2", "firework", "firework burst", "firework_burst" -> 2;
+                    case "3", "ember", "ember vortex", "ember_vortex" -> 3;
+                    case "4", "confetti", "chroma confetti", "chroma_confetti" -> 4;
+                    default -> 0;
+                };
+            }
+        } catch (Throwable ignored) {
+        }
+        return def;
     }
 
     public static void load() {
@@ -613,6 +847,16 @@ public final class ConfigManager {
                         }
                     }
                 }
+                Module pcMod = ModuleManager.get("pro_cosmetics");
+                if (pcMod != null) {
+                    if (mods.has("pro_cosmetics")) {
+                        applyProCosmeticsFromModule(pcMod);
+                    } else if (LauncherGuard.isPremium() && (proElytraSync || proCosmetic3d > 0 || proPopEffect > 0 || proHitColorEnabled || proGlintEnabled)) {
+                        pcMod.setEnabled(true);
+                    } else {
+                        resetProCosmetics();
+                    }
+                }
             }
             macros.clear();
             if (root.has("macros") && root.get("macros").isJsonArray()) {
@@ -661,6 +905,7 @@ public final class ConfigManager {
         } finally {
             loading = false;
         }
+        syncLauncherRecorder(true);
     }
 
     private static final java.util.concurrent.ExecutorService IO_EXECUTOR =

@@ -4702,10 +4702,13 @@ class LowCoreShellWindow(QMainWindow):
         self._wardrobe_prewarm: Any = None
         self._threads_shut_down: bool = False
         self._pending_update_info: Optional[dict] = None
+        self._pending_manual_update_check: bool = False
         self._update_check_worker: Optional[UpdateCheckWorker] = None
         self._update_apply_worker: Optional[UpdateApplyWorker] = None
         self._pending_relaunch_script: str = ""
         self._pending_installer_path: str = ""
+        self._pending_staged_ver: str = ""
+        self._pending_staged_btn_label: str = ""
         self._update_prompted_ver: str = ""
         self._periodic_update_timer = QTimer(self)
         self._periodic_update_timer.setInterval(20 * 60 * 1000)  # Re-check every 20 minutes
@@ -4897,6 +4900,10 @@ class LowCoreShellWindow(QMainWindow):
         if srv is not None:
             try:
                 srv.close()
+            except Exception:
+                pass
+            try:
+                app._lowcore_instance_server = None  # type: ignore[attr-defined]
             except Exception:
                 pass
         if key:
@@ -5236,26 +5243,36 @@ class LowCoreShellWindow(QMainWindow):
                 self.settings_page.set_update_result(None, "Updater service is unavailable.")
             return
         if self._is_worker_running(self._update_check_worker):
+            if manual:
+                self._pending_manual_update_check = True
+                if self.settings_page is not None:
+                    self.settings_page.set_update_checking()
             return
-        if manual and self.settings_page is not None:
-            self.settings_page.set_update_checking()
+        if manual:
+            self._pending_manual_update_check = False
+            if self.settings_page is not None:
+                self.settings_page.set_update_checking()
 
         w = UpdateCheckWorker(self)
         self._update_check_worker = w
 
         def _on_ready(info: dict, is_manual: bool = manual) -> None:
+            eff_manual = bool(is_manual or self._pending_manual_update_check)
+            self._pending_manual_update_check = False
             if self.settings_page is not None:
                 self.settings_page.set_update_result(info)
             is_avail = bool(info and (info.get("available") or info.get("update_available")))
             if is_avail:
-                self._on_silent_update_found(info, force_prompt=is_manual)
-            elif is_manual:
+                self._on_silent_update_found(info, force_prompt=eff_manual)
+            elif eff_manual:
                 self._show_toast(f"You are on the latest release (LowCore v{APP_VERSION}).")
 
         def _on_fail(err: str, is_manual: bool = manual) -> None:
+            eff_manual = bool(is_manual or self._pending_manual_update_check)
+            self._pending_manual_update_check = False
             if self.settings_page is not None:
                 self.settings_page.set_update_result(None, err)
-            if is_manual:
+            if eff_manual:
                 self._show_toast(f"Update check failed: {err}")
 
         def _cleanup(worker=w) -> None:
@@ -5426,24 +5443,59 @@ class LowCoreShellWindow(QMainWindow):
 
         def _on_upd_done(res: dict) -> None:
             self.launch_progress_wrap.hide()
-            if hasattr(self, "update_banner"):
-                self.update_banner.hide()
             res = res or {}
             res_mode = str(res.get("mode") or mode)
             installer_path = str(res.get("installer_path") or "")
             relaunch_script = str(res.get("relaunch_script") or "")
+            updated_files = res.get("updated_files") or []
 
+            if not updated_files and not (installer_path and os.path.isfile(installer_path)):
+                if ver and upd.is_newer(ver, APP_VERSION):
+                    dl_url = str(info.get("installer_url") or info.get("url") or "").strip()
+                    if self.settings_page is not None:
+                        self.settings_page.set_update_error(
+                            f"LowCore v{ver} requires the full installer (currently on v{APP_VERSION})."
+                        )
+                    buttons = [("Close", "secondary", lambda: None)]
+                    if dl_url.lower().startswith("https://"):
+                        buttons.append(("Open Download Page", "primary", lambda u=dl_url: webbrowser.open(u)))
+                    self.modal.show_message(
+                        f"Installer Required — LowCore v{ver}",
+                        (
+                            f"No changed patch files were needed, or this release requires the full installer "
+                            f"(you are still on v{APP_VERSION}).\n\nDownload v{ver} from GitHub Releases to upgrade."
+                        ),
+                        icon_kind="refresh",
+                        tone="accent",
+                        buttons=buttons,
+                    )
+                    return
+                if hasattr(self, "update_banner"):
+                    self.update_banner.hide()
+                if self.settings_page is not None:
+                    self.settings_page.set_update_result({
+                        "available": False,
+                        "update_available": False,
+                        "latest": APP_VERSION,
+                    })
+                self._show_toast("All local launcher files already match the latest release.")
+                return
+
+            if hasattr(self, "update_banner"):
+                self.update_banner.hide()
             self._pending_relaunch_script = relaunch_script
             self._pending_installer_path = installer_path
 
             btn_label = "Run Installer & Restart" if res_mode == "installer_exec" else "Restart Now"
+            self._pending_staged_ver = ver or "latest"
+            self._pending_staged_btn_label = btn_label
             if self.settings_page is not None:
-                self.settings_page.set_update_staged(ver, btn_label)
+                self.settings_page.set_update_staged(self._pending_staged_ver, btn_label)
 
             body_msg = (
                 f"LowCore v{ver} installer has been downloaded. Click '{btn_label}' to install and relaunch LowCore."
                 if res_mode == "installer_exec"
-                else f"LowCore v{ver} has been downloaded and staged. Restart LowCore now to finish applying the update."
+                else f"LowCore v{ver} has been downloaded and staged ({len(updated_files)} file(s)). Restart LowCore now to finish applying the update."
             )
             self.modal.show_message(
                 "LowCore Update Ready!",
@@ -5644,6 +5696,8 @@ class LowCoreShellWindow(QMainWindow):
                 get_active_instance=self._current_instance,
                 theme=self._theme,
                 icon_fn=make_vector_pixmap,
+                cfg_mgr=self.cfg,
+                save_cfg_fn=_cfg_save,
             )
             page.toast_requested.connect(self._show_toast)
             self._replay_slot.layout().addWidget(page)
@@ -5703,7 +5757,9 @@ class LowCoreShellWindow(QMainWindow):
             page.apply_update_requested.connect(self._start_update_now)
             page.review_tos_requested.connect(lambda: self._open_tos_modal(require_acceptance=False))
             page.disable_lowcore_warn_requested.connect(self._confirm_disable_lowcore_warning)
-            if self._pending_update_info:
+            if getattr(self, "_pending_staged_ver", ""):
+                page.set_update_staged(self._pending_staged_ver, self._pending_staged_btn_label or "Restart Now")
+            elif self._pending_update_info:
                 page.set_update_result(self._pending_update_info)
             self._settings_slot.layout().addWidget(page)
             self.settings_page = page
@@ -10106,6 +10162,7 @@ class LowCoreShellWindow(QMainWindow):
             (getattr(self, "hero_canvas", None), "shutdown"),
             (getattr(self, "spotify_bar", None), "shutdown"),
             (getattr(self, "wardrobe_page", None), "shutdown_workers"),
+            (getattr(self, "replay_page", None), "shutdown_workers"),
             (getattr(self, "settings_page", None), "shutdown_workers"),
             (getattr(self, "onboarding", None), "shutdown_workers"),
             (getattr(self, "modal", None), "shutdown_workers"),

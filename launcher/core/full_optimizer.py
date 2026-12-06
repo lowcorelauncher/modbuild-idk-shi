@@ -103,6 +103,8 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["moreculling", "more-culling"],
         "alt_slugs": [],
         "category": "Block & Face Culling",
+        "server_risk": True,
+        "risk_reason": "Aggressively culls block faces, signs, and item frames; can conflict with server resource packs or Sodium versions.",
     },
     {
         "slug": "enhanced-block-entities",
@@ -111,6 +113,8 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["enhancedblockentities", "enhanced-block-entities"],
         "alt_slugs": [],
         "category": "Tile Entity Baking",
+        "server_risk": True,
+        "risk_reason": "Replaces chest, sign, and bed rendering pipelines; can crash on multiplayer hubs or custom server resource packs.",
     },
     {
         "slug": "dynamic-fps",
@@ -150,6 +154,8 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["c2me", "c2me-fabric"],
         "alt_slugs": ["c2me"],
         "category": "Multicore Chunks",
+        "server_risk": True,
+        "risk_reason": "Concurrent chunk threading can crash or desync on multiplayer servers, older CPUs, or newer Minecraft versions.",
     },
     {
         "slug": "noisium",
@@ -192,6 +198,8 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["vmp", "vmp-fabric"],
         "alt_slugs": ["very-many-players"],
         "category": "Entity & Player Scaling",
+        "server_risk": True,
+        "risk_reason": "Alters entity/player tracking and chunk packet handling; can cause disconnects or crashes on some Paper/Aternos servers.",
     },
     # ---- Memory, Heap Allocation & Leak Fixes ----
     {

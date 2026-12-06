@@ -847,11 +847,11 @@ class FirstRunOnboardingOverlay(QWidget):
             from core.auth_service import AuthService
             acc = AuthService.create_offline_account(raw)
         except Exception:
-            import uuid
+            import hashlib, uuid
             acc = {
                 "name": raw,
                 "type": "offline",
-                "id": str(uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{raw}")),
+                "id": str(uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{raw}".encode("utf-8")).digest()[:16], version=3)),
                 "access_token": "0",
                 "refresh_token": "",
             }

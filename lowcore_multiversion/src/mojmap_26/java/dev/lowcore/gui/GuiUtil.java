@@ -162,93 +162,103 @@ public final class GuiUtil {
     public static void disableScissor(GuiGraphicsExtractor ctx) { ctx.disableScissor(); }
 
     public static Component nameTag(Component original) {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc == null || mc.player == null) return original;
-        return nameTagForPlayer(mc.player.getUUID(), mc.player.getName().getString(), original, false);
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.player == null) return original;
+            String selfName = mc.player.getName() != null ? mc.player.getName().getString() : "";
+            return nameTagForPlayer(mc.player.getUUID(), selfName, original, false);
+        } catch (Throwable ignored) {
+            return original;
+        }
     }
 
     public static Component nameTagForPlayer(UUID uuid, String playerName, Component original, boolean forTabList) {
         if (original == null) return null;
-        Module mod = ModuleManager.get("nametag_prefix");
-        if (mod == null || !mod.enabled) return original;
-        if (forTabList && !mod.bool("showTabIcon")) return original;
+        try {
+            Module mod = ModuleManager.get("nametag_prefix");
+            if (mod == null || !mod.enabled) return original;
+            if (forTabList && !mod.bool("showTabIcon")) return original;
 
-        Minecraft mc = Minecraft.getInstance();
-        boolean isSelf = false;
-        if (mc != null && mc.player != null) {
-            if (uuid != null && uuid.equals(mc.player.getUUID())) {
-                isSelf = true;
-            } else if (playerName != null && !playerName.isEmpty() && playerName.equalsIgnoreCase(mc.player.getName().getString())) {
-                isSelf = true;
+            Minecraft mc = Minecraft.getInstance();
+            String selfName = (mc != null && mc.player != null && mc.player.getName() != null)
+                    ? mc.player.getName().getString() : "";
+            boolean isSelf = false;
+            if (mc != null && mc.player != null) {
+                if (uuid != null && uuid.equals(mc.player.getUUID())) {
+                    isSelf = true;
+                } else if (playerName != null && !playerName.isEmpty() && playerName.equalsIgnoreCase(selfName)) {
+                    isSelf = true;
+                }
             }
-        }
 
-        if (isSelf && !forTabList && !mod.bool("showSelf")) return original;
-        if (!isSelf && !mod.bool("showOthers")) return original;
+            if (isSelf && !forTabList && !mod.bool("showSelf")) return original;
+            if (!isSelf && !mod.bool("showOthers")) return original;
 
-        boolean isPro;
-        int style;
-        int badgeColor;
-        String customTag;
+            boolean isPro;
+            int style;
+            int badgeColor;
+            String customTag;
 
-        if (isSelf) {
-            String selfN = playerName != null && !playerName.isEmpty() ? playerName
-                    : (mc != null && mc.player != null ? mc.player.getName().getString() : "");
-            isPro = LauncherGuard.isPremiumForPlayer(selfN);
-            style = LowCorePresence.styleFromLabel(mod.mode("iconStyle"));
-            badgeColor = mod.color("color");
-            customTag = mod.text("tag");
-        } else {
-            LowCorePresence.PeerBadge peer = LowCorePresence.getPeer(uuid, playerName);
-            if (peer == null) return original;
-            isPro = peer.premium;
-            style = peer.style;
-            badgeColor = peer.colorRgb;
-            customTag = peer.customTag;
-        }
-
-        if (customTag == null || customTag.isBlank()) customTag = isPro ? "PRO" : "LOWCORE";
-        if ((badgeColor & 0x00FFFFFF) == 0) {
-            badgeColor = isPro ? 0xFFD447 : Theme.effectiveAccent(ModuleManager.theme(), 0L);
-        }
-        boolean chromaActive = isPro && (style == LowCorePresence.STYLE_CHROMA || (isSelf && mod.bool("chroma")));
-        if (chromaActive) {
-            badgeColor = Theme.chromaRgb(0L);
-        }
-
-        MutableComponent out = Component.empty();
-        if (style != LowCorePresence.STYLE_TEXT_ONLY) {
-            char glyph;
-            int glyphTint = 0xFFFFFF;
-            if (chromaActive) {
-                glyph = BADGE_WHITE;
-                glyphTint = badgeColor & 0xFFFFFF;
-            } else if (style == LowCorePresence.STYLE_CRIMSON) {
-                glyph = BADGE_CRIMSON;
-            } else if (style == LowCorePresence.STYLE_WHITE) {
-                glyph = BADGE_WHITE;
+            if (isSelf) {
+                String selfN = playerName != null && !playerName.isEmpty() ? playerName : selfName;
+                isPro = LauncherGuard.isPremiumForPlayer(selfN);
+                style = LowCorePresence.styleFromLabel(mod.mode("iconStyle"));
+                badgeColor = mod.color("color");
+                customTag = mod.text("tag");
             } else {
-                glyph = isPro ? BADGE_PRO : BADGE_WHITE;
+                LowCorePresence.PeerBadge peer = LowCorePresence.getPeer(uuid, playerName);
+                if (peer == null) return original;
+                isPro = peer.premium;
+                style = peer.style;
+                badgeColor = peer.colorRgb;
+                customTag = peer.customTag;
             }
-            out.append(badgeGlyph(glyph, glyphTint));
-            out.append(Component.literal(" "));
-        }
 
-        boolean wantTextTag = (style == LowCorePresence.STYLE_TEXT_ONLY) || (!forTabList && mod.bool("showTextTag"));
-        if (wantTextTag) {
-            String label = (isPro && mod.bool("crown")) ? ("\u2605 " + customTag) : customTag;
-            final int tagRgb = (isPro && !chromaActive && style == LowCorePresence.STYLE_AUTO)
-                    ? 0xFFD447 : (badgeColor & 0xFFFFFF);
-            out.append(Component.literal("[" + label + "] ")
-                    .withStyle(s -> s.withColor(tagRgb).withBold(true)));
-        }
+            if (customTag == null || customTag.isBlank()) customTag = isPro ? "PRO" : "LOWCORE";
+            if ((badgeColor & 0x00FFFFFF) == 0) {
+                badgeColor = isPro ? 0xFFD447 : Theme.effectiveAccent(ModuleManager.theme(), 0L);
+            }
+            boolean chromaActive = isPro && (style == LowCorePresence.STYLE_CHROMA || (isSelf && mod.bool("chroma")));
+            if (chromaActive) {
+                badgeColor = Theme.chromaRgb(0L);
+            }
 
-        if (isPro && !forTabList && mod.bool("goldName")) {
-            out.append(original.copy().withStyle(s -> s.withColor(0xFFE89E)));
-        } else {
-            out.append(original);
+            MutableComponent out = Component.empty();
+            if (style != LowCorePresence.STYLE_TEXT_ONLY) {
+                char glyph;
+                int glyphTint = 0xFFFFFF;
+                if (chromaActive) {
+                    glyph = BADGE_WHITE;
+                    glyphTint = badgeColor & 0xFFFFFF;
+                } else if (style == LowCorePresence.STYLE_CRIMSON) {
+                    glyph = BADGE_CRIMSON;
+                } else if (style == LowCorePresence.STYLE_WHITE) {
+                    glyph = BADGE_WHITE;
+                } else {
+                    glyph = isPro ? BADGE_PRO : BADGE_WHITE;
+                }
+                out.append(badgeGlyph(glyph, glyphTint));
+                out.append(Component.literal(" "));
+            }
+
+            boolean wantTextTag = (style == LowCorePresence.STYLE_TEXT_ONLY) || (!forTabList && mod.bool("showTextTag"));
+            if (wantTextTag) {
+                String label = (isPro && mod.bool("crown")) ? ("\u2605 " + customTag) : customTag;
+                final int tagRgb = (isPro && !chromaActive && style == LowCorePresence.STYLE_AUTO)
+                        ? 0xFFD447 : (badgeColor & 0xFFFFFF);
+                out.append(Component.literal("[" + label + "] ")
+                        .withStyle(s -> s.withColor(tagRgb).withBold(true)));
+            }
+
+            if (isPro && !forTabList && mod.bool("goldName")) {
+                out.append(original.copy().withStyle(s -> s.withColor(0xFFE89E)));
+            } else {
+                out.append(original);
+            }
+            return out;
+        } catch (Throwable ignored) {
+            return original;
         }
-        return out;
     }
 
     private static int cachedWidth(String fontKey, String s) {

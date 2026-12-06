@@ -3414,6 +3414,12 @@ class LaunchWorker(QRunnable):
                         sanitize_legacy_gpu_mods(self.instance_dir, log_cb=lambda line: self.signals.log.emit(line))
                     except Exception:
                         pass
+                    try:
+                        repaired_cfgs = OptimizationEngine.repair_unsafe_perf_configs(self.instance_dir)
+                        if repaired_cfgs:
+                            self.signals.log.emit(f"[OPT] Hardened unsafe experimental flags in: {', '.join(repaired_cfgs)}")
+                    except Exception:
+                        pass
             except Exception as opt_err:
                 self.signals.log.emit(f"[OPT] Auto-optimize skipped ({opt_err}); continuing launch.")
 

@@ -256,7 +256,18 @@ public final class Setting {
                     else if (p.isString()) setValue(p.getAsString());
                 }
                 case COLOR -> {
-                    if (p.isNumber()) setValue(p.getAsInt());
+                    if (p.isNumber()) {
+                        setValue((int) p.getAsLong());
+                    } else if (p.isString()) {
+                        String hs = p.getAsString().trim();
+                        if (hs.startsWith("#")) hs = hs.substring(1);
+                        else if (hs.startsWith("0x") || hs.startsWith("0X")) hs = hs.substring(2);
+                        if (!hs.isEmpty() && hs.length() <= 8) {
+                            int parsed = (int) Long.parseLong(hs, 16);
+                            if (hs.length() <= 6) parsed |= 0xFF000000;
+                            setValue(parsed);
+                        }
+                    }
                 }
                 case TEXT -> {
                     if (p.isString()) setValue(p.getAsString());

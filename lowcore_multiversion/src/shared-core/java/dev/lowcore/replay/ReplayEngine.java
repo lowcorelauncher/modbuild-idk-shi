@@ -40,8 +40,8 @@ import java.util.concurrent.TimeUnit;
  * LowCore Screen Video Recorder (Motion-JPEG .avi + combat/bookmark timeline .meta.json)
  * 100% FREE for all LowCore users.
  *
- * Captures scaled GPU framebuffer pixels into pre-allocated off-heap ring buffers on the render
- * thread and encodes/writes standard RIFF Motion-JPEG (.avi) off-thread with minimal FPS impact.
+ * Captures scaled GPU framebuffer pixels via async OpenGL PBO ring on the render thread and
+ * encodes standard RIFF Motion-JPEG (.avi) on a low-priority background thread with near-zero FPS impact.
  */
 public final class ReplayEngine {
     public static final byte EV_HIT = 1;
@@ -50,9 +50,9 @@ public final class ReplayEngine {
     public static final byte EV_DEATH = 4;
     public static final byte EV_BOOKMARK = 5;
 
-    private static final int VIDEO_POOL_SIZE = 8;
+    private static final int VIDEO_POOL_SIZE = 10;
     private static final int EVENT_POOL_SIZE = 64;
-    private static final int WRITE_QUEUE_CAP = 32;
+    private static final int WRITE_QUEUE_CAP = 48;
     private static final long MAX_AVI_BYTES = 1_500_000_000L; // Stay safely under 2GB RIFF v1 limit
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
@@ -151,7 +151,8 @@ public final class ReplayEngine {
     private static volatile String activeWorld = "Singleplayer";
     private static volatile String activePlayer = "Player";
     private static volatile int activeFps = 20;
-    private static volatile int activeMaxHeight = 720;
+    private static volatile int activeMaxHeight = 720; // 0 = Native
+    private static volatile int activeQualityPct = 78;
     private static volatile int lockedWidth = 0;
     private static volatile int lockedHeight = 0;
     private static volatile long startWallMs = 0L;
@@ -163,11 +164,70 @@ public final class ReplayEngine {
     private static volatile int recordedBookmarks = 0;
     private static volatile int recordedKills = 0;
     private static volatile int recordedPops = 0;
+    private static volatile long activeBytesWritten = 0L;
+    private static volatile int activeMeasuredFps = 0;
+
+    // Live Unrecorded REC Indicator preferences
+    private static volatile boolean prefShowIndicator = true;
+    private static volatile String prefIndicatorPos = "top_right";
+    private static volatile String prefIndicatorStyle = "pill";
+    private static volatile boolean prefShowTimer = true;
+    private static volatile boolean prefShowFps = true;
+    private static volatile boolean prefShowSize = true;
+    private static volatile boolean prefShowStats = false;
 
     private static Thread writerThread;
     private static final Object LIFECYCLE_LOCK = new Object();
 
     private ReplayEngine() {
+    }
+
+    public static void updateIndicatorPrefs(boolean show, String pos, String style,
+                                            boolean timer, boolean fps, boolean size, boolean stats) {
+        prefShowIndicator = show;
+        String cleanPos = (pos == null ? "top_right" : pos.trim().toLowerCase(Locale.ROOT).replace(' ', '_'));
+        if (!cleanPos.equals("top_right") && !cleanPos.equals("top_left")
+                && !cleanPos.equals("bottom_right") && !cleanPos.equals("bottom_left")) {
+            cleanPos = "top_right";
+        }
+        prefIndicatorPos = cleanPos;
+        String cleanStyle = (style == null ? "pill" : style.trim().toLowerCase(Locale.ROOT));
+        if (!cleanStyle.equals("pill") && !cleanStyle.equals("compact") && !cleanStyle.equals("detailed")) {
+            cleanStyle = "pill";
+        }
+        prefIndicatorStyle = cleanStyle;
+        prefShowTimer = timer;
+        prefShowFps = fps;
+        prefShowSize = size;
+        prefShowStats = stats;
+    }
+
+    public static boolean isIndicatorVisible() {
+        return prefShowIndicator;
+    }
+
+    public static String indicatorPos() {
+        return prefIndicatorPos;
+    }
+
+    public static String indicatorStyle() {
+        return prefIndicatorStyle;
+    }
+
+    public static boolean indicatorShowTimer() {
+        return prefShowTimer;
+    }
+
+    public static boolean indicatorShowFps() {
+        return prefShowFps;
+    }
+
+    public static boolean indicatorShowSize() {
+        return prefShowSize;
+    }
+
+    public static boolean indicatorShowStats() {
+        return prefShowStats;
     }
 
     public static boolean isRecording() {
@@ -186,12 +246,23 @@ public final class ReplayEngine {
         return activeFps;
     }
 
+    public static int targetQualityPct() {
+        return activeQualityPct;
+    }
+
     public static int lockedWidth() {
         return lockedWidth;
     }
 
     public static int lockedHeight() {
         return lockedHeight;
+    }
+
+    public static void lockOutputDimensions(int width, int height) {
+        if (lockedWidth == 0 || lockedHeight == 0) {
+            lockedWidth = Math.max(16, (width + 1) & ~1);
+            lockedHeight = Math.max(16, (height + 1) & ~1);
+        }
     }
 
     public static long elapsedMs() {
@@ -205,6 +276,14 @@ public final class ReplayEngine {
 
     public static int recordedFrames() {
         return recordedFrames;
+    }
+
+    public static long liveBytesWritten() {
+        return activeBytesWritten;
+    }
+
+    public static int actualFps() {
+        return activeMeasuredFps;
     }
 
     public static int recordedBookmarks() {
@@ -223,6 +302,16 @@ public final class ReplayEngine {
         return droppedFrames;
     }
 
+    public static void noteDroppedFrame() {
+        droppedFrames++;
+    }
+
+    public static void recordTriggerOverheadNs(long elapsedNs) {
+        long safe = Math.max(0L, elapsedNs);
+        long prev = avgCaptureNs;
+        avgCaptureNs = (prev == 0L) ? safe : ((prev * 7L + safe) >>> 3);
+    }
+
     public static String activeFileName() {
         return activeFileName;
     }
@@ -233,11 +322,16 @@ public final class ReplayEngine {
     }
 
     public static boolean startRecording(Path replayDir, String worldName, String playerName, int fps, boolean manual) {
-        return startRecording(replayDir, worldName, playerName, fps, 720, manual);
+        return startRecording(replayDir, worldName, playerName, fps, 720, 78, manual);
     }
 
     public static boolean startRecording(Path replayDir, String worldName, String playerName,
                                          int fps, int maxHeight, boolean manual) {
+        return startRecording(replayDir, worldName, playerName, fps, maxHeight, 78, manual);
+    }
+
+    public static boolean startRecording(Path replayDir, String worldName, String playerName,
+                                         int fps, int maxHeight, int qualityPct, boolean manual) {
         synchronized (LIFECYCLE_LOCK) {
             if (recording) return true;
             try {
@@ -254,8 +348,18 @@ public final class ReplayEngine {
             }
             drainStaleQueueSlots();
 
-            int clampedFps = Math.max(10, Math.min(30, fps));
-            int clampedMaxH = (maxHeight <= 540) ? 480 : 720;
+            int clampedFps = Math.max(10, Math.min(60, fps));
+            int clampedMaxH;
+            if (maxHeight <= 0) {
+                clampedMaxH = 0; // Native
+            } else if (maxHeight <= 540) {
+                clampedMaxH = 480;
+            } else if (maxHeight <= 860) {
+                clampedMaxH = 720;
+            } else {
+                clampedMaxH = 1080;
+            }
+            int clampedQual = Math.max(50, Math.min(96, qualityPct));
 
             String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(new Date());
             String baseName = "replay_" + stamp;
@@ -273,6 +377,7 @@ public final class ReplayEngine {
             activePlayer = safePlayer;
             activeFps = clampedFps;
             activeMaxHeight = clampedMaxH;
+            activeQualityPct = clampedQual;
             lockedWidth = 0;
             lockedHeight = 0;
             startWallMs = System.currentTimeMillis();
@@ -284,6 +389,8 @@ public final class ReplayEngine {
             recordedBookmarks = 0;
             recordedKills = 0;
             recordedPops = 0;
+            activeBytesWritten = 0L;
+            activeMeasuredFps = 0;
             manualRecording = manual;
             recording = true;
 
@@ -291,7 +398,7 @@ public final class ReplayEngine {
             Path finalFile = outFile;
             Thread t = new Thread(
                     () -> runVideoWriterLoop(replayDir, fileName, tmpFile, finalFile,
-                            clampedFps, startWallMs, safeWorld, safePlayer),
+                            clampedFps, clampedQual, startWallMs, safeWorld, safePlayer),
                     "LowCore-VideoIO"
             );
             t.setDaemon(true);
@@ -324,6 +431,8 @@ public final class ReplayEngine {
                 Thread.currentThread().interrupt();
             }
         }
+        activeBytesWritten = 0L;
+        activeMeasuredFps = 0;
     }
 
     public static boolean shouldCaptureVideoFrameNow() {
@@ -338,18 +447,20 @@ public final class ReplayEngine {
     }
 
     public static VideoFrameSlot borrowVideoFrameSlot(int width, int height) {
+        int dt = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, (System.nanoTime() - startMonoNs) / 1_000_000L));
+        return borrowVideoFrameSlot(width, height, dt);
+    }
+
+    public static VideoFrameSlot borrowVideoFrameSlot(int width, int height, int dtMs) {
         if (!recording || width <= 0 || height <= 0) return null;
         VideoFrameSlot slot = FREE_VIDEO_SLOTS.poll();
         if (slot == null) {
             droppedFrames++;
             return null;
         }
-        if (lockedWidth == 0 || lockedHeight == 0) {
-            lockedWidth = (width + 1) & ~1;
-            lockedHeight = (height + 1) & ~1;
-        }
+        lockOutputDimensions(width, height);
         slot.ensureCapacity(width, height);
-        slot.dtMs = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, (System.nanoTime() - startMonoNs) / 1_000_000L));
+        slot.dtMs = Math.max(0, dtMs);
         return slot;
     }
 
@@ -367,9 +478,9 @@ public final class ReplayEngine {
             return;
         }
         recordedFrames++;
-        long elapsed = Math.max(0L, System.nanoTime() - startCaptureNano);
-        long prev = avgCaptureNs;
-        avgCaptureNs = (prev == 0L) ? elapsed : ((prev * 7L + elapsed) >>> 3);
+        if (startCaptureNano > 0L) {
+            recordTriggerOverheadNs(System.nanoTime() - startCaptureNano);
+        }
     }
 
     public static void recordEvent(byte evType, int entityId, double x, double y, double z, String label) {
@@ -418,7 +529,7 @@ public final class ReplayEngine {
     }
 
     private static void runVideoWriterLoop(Path replayDir, String fileName, Path tmpFile, Path finalFile,
-                                           int targetFps, long startedAtMs, String worldName, String playerName) {
+                                           int targetFps, int qualityPct, long startedAtMs, String worldName, String playerName) {
         int frames = 0;
         int events = 0;
         int hits = 0;
@@ -440,11 +551,16 @@ public final class ReplayEngine {
         long moviTypePos = -1L;
         long bytesWritten = 0L;
 
+        long fpsWindowStartMs = System.currentTimeMillis();
+        int fpsWindowFrames = 0;
+
         BufferedImage bgrImg = null;
         byte[] bgrBytes = null;
+        BufferedImage tmpResizeSrc = null;
+        byte[] tmpResizeBytes = null;
         byte[] rgbaRowScratch = null;
         BufferedOutputStream outStream = null;
-        ByteArrayOutputStream jpegBuf = new ByteArrayOutputStream(65536);
+        ByteArrayOutputStream jpegBuf = new ByteArrayOutputStream(96 * 1024);
 
         ImageWriter jpegWriter = null;
         ImageWriteParam jpegParam = null;
@@ -455,7 +571,7 @@ public final class ReplayEngine {
                 jpegParam = jpegWriter.getDefaultWriteParam();
                 if (jpegParam.canWriteCompressed()) {
                     jpegParam.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-                    jpegParam.setCompressionQuality(0.78f);
+                    jpegParam.setCompressionQuality(Math.max(0.50f, Math.min(0.96f, qualityPct / 100.0f)));
                 }
             }
         } catch (Throwable ignored) {
@@ -463,7 +579,7 @@ public final class ReplayEngine {
         }
 
         try {
-            outStream = new BufferedOutputStream(Files.newOutputStream(tmpFile), 65536);
+            outStream = new BufferedOutputStream(Files.newOutputStream(tmpFile), 128 * 1024);
 
             while (true) {
                 Object msg = WRITE_QUEUE.poll(150L, TimeUnit.MILLISECONDS);
@@ -513,25 +629,17 @@ public final class ReplayEngine {
                             bgrImg = new BufferedImage(outW, outH, BufferedImage.TYPE_3BYTE_BGR);
                             bgrBytes = ((DataBufferByte) bgrImg.getRaster().getDataBuffer()).getData();
 
-                            // Write RIFF AVI Header Skeleton
                             byte[] hdr = buildAviHeader(outW, outH, targetFps);
-                            // Header layout positions:
-                            // "RIFF" (0..3), riffSize(4..7), "AVI "(8..11)
-                            // "LIST"(12..15), hdrlSize(16..19), "hdrl"(20..23)
-                            // "avih"(24..27), avihSize(28..31), avihData(32..87) -> avihPos = 32
-                            // "LIST"(88..91), strlSize(92..95), "strl"(96..99)
-                            // "strh"(100..103), strhSize(104..107), strhData(108..163) -> strhPos = 108
-                            // "strf"(164..167), strfSize(168..171), strfData(172..211)
-                            // "LIST"(212..215), moviSize(216..219), "movi"(220..223)
                             avihPos = 32L;
                             strhPos = 108L;
                             moviSizePos = 216L;
                             moviTypePos = 220L;
                             outStream.write(hdr);
                             bytesWritten = hdr.length;
+                            activeBytesWritten = bytesWritten;
                         }
 
-                        // Convert bottom-up RGBA DirectByteBuffer -> top-down BGR
+                        // Bulk SIMD copy from DirectByteBuffer into reusable row scratch
                         ByteBuffer src = vfs.rgba;
                         src.rewind();
                         int rawLen = fw * fh * 4;
@@ -546,33 +654,41 @@ public final class ReplayEngine {
                             for (int y = 0; y < outH; y++) {
                                 int sRow = (outH - 1 - y) * srcStride;
                                 int dRow = y * dstStride;
-                                for (int x = 0; x < outW; x++) {
-                                    int si = sRow + (x << 2);
-                                    int di = dRow + x * 3;
+                                int sRowEnd = sRow + srcStride;
+                                int si = sRow;
+                                int di = dRow;
+                                while (si < sRowEnd) {
                                     bgrBytes[di] = rgbaRowScratch[si + 2];     // B
                                     bgrBytes[di + 1] = rgbaRowScratch[si + 1]; // G
                                     bgrBytes[di + 2] = rgbaRowScratch[si];     // R
+                                    si += 4;
+                                    di += 3;
                                 }
                             }
                         } else {
-                            BufferedImage tmpSrc = new BufferedImage(fw, fh, BufferedImage.TYPE_3BYTE_BGR);
-                            byte[] tmpData = ((DataBufferByte) tmpSrc.getRaster().getDataBuffer()).getData();
+                            if (tmpResizeSrc == null || tmpResizeSrc.getWidth() != fw || tmpResizeSrc.getHeight() != fh) {
+                                tmpResizeSrc = new BufferedImage(fw, fh, BufferedImage.TYPE_3BYTE_BGR);
+                                tmpResizeBytes = ((DataBufferByte) tmpResizeSrc.getRaster().getDataBuffer()).getData();
+                            }
                             int srcStride = fw * 4;
                             int dstStride = fw * 3;
                             for (int y = 0; y < fh; y++) {
                                 int sRow = (fh - 1 - y) * srcStride;
                                 int dRow = y * dstStride;
-                                for (int x = 0; x < fw; x++) {
-                                    int si = sRow + (x << 2);
-                                    int di = dRow + x * 3;
-                                    tmpData[di] = rgbaRowScratch[si + 2];
-                                    tmpData[di + 1] = rgbaRowScratch[si + 1];
-                                    tmpData[di + 2] = rgbaRowScratch[si];
+                                int sRowEnd = sRow + srcStride;
+                                int si = sRow;
+                                int di = dRow;
+                                while (si < sRowEnd) {
+                                    tmpResizeBytes[di] = rgbaRowScratch[si + 2];
+                                    tmpResizeBytes[di + 1] = rgbaRowScratch[si + 1];
+                                    tmpResizeBytes[di + 2] = rgbaRowScratch[si];
+                                    si += 4;
+                                    di += 3;
                                 }
                             }
                             Graphics2D g2 = bgrImg.createGraphics();
                             g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                            g2.drawImage(tmpSrc, 0, 0, outW, outH, null);
+                            g2.drawImage(tmpResizeSrc, 0, 0, outW, outH, null);
                             g2.dispose();
                         }
 
@@ -606,8 +722,17 @@ public final class ReplayEngine {
                             outStream.write(0);
                             bytesWritten += 1L;
                         }
+                        activeBytesWritten = bytesWritten;
                         index.add(new AviIndexEntry(offsetFromMovi, jpgLen));
                         frames++;
+                        fpsWindowFrames++;
+                        long nowWall = System.currentTimeMillis();
+                        if (nowWall - fpsWindowStartMs >= 1000L) {
+                            double secs = (nowWall - fpsWindowStartMs) / 1000.0;
+                            activeMeasuredFps = (int) Math.round(fpsWindowFrames / Math.max(0.2, secs));
+                            fpsWindowStartMs = nowWall;
+                            fpsWindowFrames = 0;
+                        }
                         if (vfs.dtMs > lastDtMs) lastDtMs = vfs.dtMs;
                     } finally {
                         FREE_VIDEO_SLOTS.offer(vfs);
@@ -617,7 +742,6 @@ public final class ReplayEngine {
 
             if (outStream != null && frames > 0) {
                 long moviEndPos = bytesWritten;
-                // Write idx1 chunk
                 int idxByteLen = index.size() * 16;
                 writeFourCcAndLeInt(outStream, 'i', 'd', 'x', '1', idxByteLen);
                 byte[] entryBuf = new byte[16];
@@ -635,30 +759,25 @@ public final class ReplayEngine {
                 outStream.close();
                 outStream = null;
 
-                // Patch RIFF, movi, avih, strh sizes & timing
                 long durMs = stop != null ? Math.max(stop.durationMs, lastDtMs) : Math.max(1L, lastDtMs);
                 int usPerFrame = (frames > 0 && durMs > 0)
-                        ? (int) Math.max(16_667L, Math.min(250_000L, (durMs * 1000L) / frames))
+                        ? (int) Math.max(16_000L, Math.min(250_000L, (durMs * 1000L) / frames))
                         : (1_000_000 / Math.max(1, targetFps));
                 int effectiveRate = (frames > 0 && durMs > 0)
                         ? (int) Math.max(1000L, Math.min(60000L, Math.round((frames * 1_000_000.0) / durMs)))
                         : (targetFps * 1000);
 
                 try (RandomAccessFile raf = new RandomAccessFile(tmpFile.toFile(), "rw")) {
-                    // RIFF size at offset 4
                     raf.seek(4L);
                     writeLeIntRaf(raf, (int) (bytesWritten - 8L));
-                    // avih: dwMicroSecPerFrame (+0), dwTotalFrames (+16)
                     raf.seek(avihPos);
                     writeLeIntRaf(raf, usPerFrame);
                     raf.seek(avihPos + 16L);
                     writeLeIntRaf(raf, frames);
-                    // strh: dwRate (+24), dwLength (+32)
                     raf.seek(strhPos + 24L);
                     writeLeIntRaf(raf, effectiveRate);
                     raf.seek(strhPos + 32L);
                     writeLeIntRaf(raf, frames);
-                    // movi LIST size
                     raf.seek(moviSizePos);
                     writeLeIntRaf(raf, (int) (moviEndPos - moviTypePos));
                 }
@@ -722,72 +841,65 @@ public final class ReplayEngine {
 
     private static byte[] buildAviHeader(int width, int height, int fps) {
         ByteBuffer b = ByteBuffer.allocate(224).order(ByteOrder.LITTLE_ENDIAN);
-        // 0..11: RIFF <size> AVI
         putFourCc(b, "RIFF");
-        b.putInt(0); // patched
+        b.putInt(0);
         putFourCc(b, "AVI ");
 
-        // 12..23: LIST <hdrlSize=192> hdrl
         putFourCc(b, "LIST");
-        b.putInt(192); // 4 ("hdrl") + 64 ("avih") + 124 ("LIST strl")
+        b.putInt(192);
         putFourCc(b, "hdrl");
 
-        // 24..87: avih (8 + 56 = 64 bytes)
         putFourCc(b, "avih");
         b.putInt(56);
-        b.putInt(1_000_000 / Math.max(1, fps)); // dwMicroSecPerFrame
-        b.putInt(fps * 120_000);                 // dwMaxBytesPerSec
-        b.putInt(0);                             // dwPaddingGranularity
-        b.putInt(0x00000810);                    // dwFlags: HASINDEX | ISINTERLEAVED
-        b.putInt(0);                             // dwTotalFrames (patched)
-        b.putInt(0);                             // dwInitialFrames
-        b.putInt(1);                             // dwStreams
-        b.putInt(1_048_576);                     // dwSuggestedBufferSize
-        b.putInt(width);                         // dwWidth
-        b.putInt(height);                        // dwHeight
+        b.putInt(1_000_000 / Math.max(1, fps));
+        b.putInt(fps * 120_000);
+        b.putInt(0);
+        b.putInt(0x00000810);
+        b.putInt(0);
+        b.putInt(0);
+        b.putInt(1);
+        b.putInt(1_048_576);
+        b.putInt(width);
+        b.putInt(height);
         b.putInt(0).putInt(0).putInt(0).putInt(0);
 
-        // 88..99: LIST <strlSize=116> strl
         putFourCc(b, "LIST");
-        b.putInt(116); // 4 ("strl") + 64 ("strh") + 48 ("strf")
+        b.putInt(116);
         putFourCc(b, "strl");
 
-        // 100..163: strh (8 + 56 = 64 bytes)
         putFourCc(b, "strh");
         b.putInt(56);
         putFourCc(b, "vids");
         putFourCc(b, "MJPG");
-        b.putInt(0);             // dwFlags
-        b.putShort((short) 0);   // wPriority
-        b.putShort((short) 0);   // wLanguage
-        b.putInt(0);             // dwInitialFrames
-        b.putInt(1000);          // dwScale
-        b.putInt(fps * 1000);    // dwRate (patched)
-        b.putInt(0);             // dwStart
-        b.putInt(0);             // dwLength (patched)
-        b.putInt(1_048_576);     // dwSuggestedBufferSize
-        b.putInt(-1);            // dwQuality
-        b.putInt(0);             // dwSampleSize
+        b.putInt(0);
+        b.putShort((short) 0);
+        b.putShort((short) 0);
+        b.putInt(0);
+        b.putInt(1000);
+        b.putInt(fps * 1000);
+        b.putInt(0);
+        b.putInt(0);
+        b.putInt(1_048_576);
+        b.putInt(-1);
+        b.putInt(0);
         b.putShort((short) 0).putShort((short) 0).putShort((short) width).putShort((short) height);
 
-        // 164..211: strf (8 + 40 = 48 bytes BITMAPINFOHEADER)
         putFourCc(b, "strf");
-        b.putInt(40);            // strf chunk size
-        b.putInt(40);            // BITMAPINFOHEADER.biSize
-        b.putInt(width);         // biWidth
-        b.putInt(height);        // biHeight
-        b.putShort((short) 1);   // biPlanes
-        b.putShort((short) 24);  // biBitCount
-        putFourCc(b, "MJPG");    // biCompression
-        b.putInt(width * height * 3); // biSizeImage
-        b.putInt(0);             // biXPelsPerMeter
-        b.putInt(0);             // biYPelsPerMeter
-        b.putInt(0);             // biClrUsed
-        b.putInt(0);             // biClrImportant
+        b.putInt(40);
+        b.putInt(40);
+        b.putInt(width);
+        b.putInt(height);
+        b.putShort((short) 1);
+        b.putShort((short) 24);
+        putFourCc(b, "MJPG");
+        b.putInt(width * height * 3);
+        b.putInt(0);
+        b.putInt(0);
+        b.putInt(0);
+        b.putInt(0);
 
-        // 212..223: LIST <moviSize> movi
         putFourCc(b, "LIST");
-        b.putInt(0); // patched
+        b.putInt(0);
         putFourCc(b, "movi");
 
         return b.array();

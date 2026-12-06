@@ -13,6 +13,9 @@ public abstract class WindowMixin {
     @Inject(method = "updateDisplay", at = @At("HEAD"), require = 0)
     private void lowcore$captureVideoFrame(CallbackInfo ci) {
         Window self = (Window) (Object) this;
-        VideoScreenCapture.onBeforeSwapBuffers(self.getWidth(), self.getHeight());
+        int fbW = self.getWidth();
+        int fbH = self.getHeight();
+        VideoScreenCapture.onBeforeSwapBuffers(fbW, fbH);
+        VideoScreenCapture.renderUnrecordedIndicator(fbW, fbH);
     }
 }

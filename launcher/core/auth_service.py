@@ -32,7 +32,7 @@ class AuthService:
     @staticmethod
     def create_offline_account(username: str) -> dict:
         raw_hash = hashlib.md5(f"OfflinePlayer:{username}".encode("utf-8")).digest()
-        offline_uuid = str(uuid.UUID(bytes=raw_hash[:16]))
+        offline_uuid = str(uuid.UUID(bytes=raw_hash[:16], version=3))
 
         return {
             "id": offline_uuid,

@@ -374,7 +374,7 @@ def sync_cosmetics_to_instance(instance_dir: str, account: dict = None, cfg_data
         pro_glint_chroma = bool(is_premium and cfg_data.get("pro_glint_chroma", False))
 
         sync_payload = (
-            f"{acct_type}|{player_name}|{int(skin_enabled)}|{skin_variant}|{skin_sha}|0|"
+            f"v2|{acct_type}|{player_name}|{int(skin_enabled)}|{skin_variant}|{skin_sha}|0|"
             f"{int(cape_ok)}|{cape_fname}|{cape_sha}|"
             f"{int(nt_custom)}|{nt_style}|{nt_tag}|{int(nt_show_text)}|{int(nt_crown)}|{int(nt_gold_name)}|{int(nt_chroma)}|"
             f"{int(is_premium)}|{int(pro_elytra)}|{pro_cos3d}|{pro_cos_col:08x}|{pro_pop_fx}|"
@@ -430,10 +430,78 @@ def sync_cosmetics_to_instance(instance_dir: str, account: dict = None, cfg_data
                 log("[CLIENT] Synced Wardrobe custom cape to instance for in-game rendering")
             if nt_custom:
                 log(f"[CLIENT] Synced PRO Sovereign Badge [{nt_tag}] to instance")
-            if is_premium and (pro_cos3d != "None" or pro_pop_fx != "None" or pro_hit_on or pro_glint_on):
-                log("[CLIENT] Synced PRO In-Game Cosmetics Studio preset to instance")
+            if is_premium and (pro_elytra or pro_cos3d != "None" or pro_pop_fx != "None" or pro_hit_on or pro_glint_on):
+                log(f"[CLIENT] Synced PRO In-Game Cosmetics ({pro_cos3d}, #{pro_cos_col & 0xFFFFFF:06X}) to instance")
     except Exception:
         pass
+
+
+def sync_recorder_to_instance(instance_dir: str, cfg_data: dict = None, log=None) -> None:
+    """Sync launcher screen recorder & unrecorded indicator preferences into <instance>/config/lowcore_recorder.json."""
+    try:
+        if not instance_dir or not os.path.isdir(instance_dir):
+            return
+        if cfg_data is None:
+            cfg_fp = os.path.join(os.path.expanduser("~"), ".lowcorelauncher", "launcher_config.json")
+            if os.path.isfile(cfg_fp):
+                try:
+                    with open(cfg_fp, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        cfg_data = loaded
+                except Exception:
+                    cfg_data = {}
+            else:
+                cfg_data = {}
+
+        rec = cfg_data.get("recorder_settings") if isinstance(cfg_data.get("recorder_settings"), dict) else {}
+        try:
+            fps = int(rec.get("fps", 20))
+        except Exception:
+            fps = 20
+        fps = min((15, 20, 30, 60), key=lambda x: abs(x - fps))
+        try:
+            res = int(rec.get("resolution", 720))
+        except Exception:
+            res = 720
+        if res not in (0, 480, 720, 1080):
+            res = 720
+        try:
+            qual = int(rec.get("quality", 78))
+        except Exception:
+            qual = 78
+        qual = min((65, 78, 88, 95), key=lambda x: abs(x - qual))
+
+        pos = str(rec.get("indicator_pos") or "top_right").lower()
+        if pos not in ("top_right", "top_left", "bottom_right", "bottom_left"):
+            pos = "top_right"
+        style = str(rec.get("indicator_style") or "pill").lower()
+        if style not in ("pill", "compact", "detailed"):
+            style = "pill"
+
+        payload = {
+            "fps": fps,
+            "maxHeight": res,
+            "quality": qual,
+            "autoRecord": bool(rec.get("auto_record", False)),
+            "showIndicator": bool(rec.get("show_indicator", True)),
+            "indicatorPos": pos,
+            "indicatorStyle": style,
+            "showTimer": bool(rec.get("show_timer", True)),
+            "showFps": bool(rec.get("show_fps", True)),
+            "showSize": bool(rec.get("show_size", True)),
+            "showStats": bool(rec.get("show_stats", False)),
+        }
+        cfg_dir = os.path.join(instance_dir, "config")
+        os.makedirs(cfg_dir, exist_ok=True)
+        dst = os.path.join(cfg_dir, "lowcore_recorder.json")
+        tmp = dst + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+        os.replace(tmp, dst)
+    except Exception:
+        pass
+
 
 
 def _remove_bundled_lowcore_mods(instance_dir: str, log=None) -> int:
@@ -602,7 +670,11 @@ class GameLauncher:
 
     def sanitize_uuid(self, account: dict) -> str:
         raw_id = str(account.get("id", "")).strip().replace("-", "")
-        uname = account.get("name", "Player")
+        uname = str(account.get("name", "Player") or "Player").strip() or "Player"
+        acc_type = str(account.get("type", "") or "").strip().lower()
+
+        if acc_type == "offline":
+            return str(uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{uname}".encode("utf-8")).digest()[:16], version=3))
 
         if len(raw_id) == 32:
             return f"{raw_id[:8]}-{raw_id[8:12]}-{raw_id[12:16]}-{raw_id[16:20]}-{raw_id[20:]}"
@@ -611,7 +683,7 @@ class GameLauncher:
         if len(original_id) == 36 and original_id.count("-") == 4:
             return original_id
 
-        return str(uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{uname}".encode("utf-8")).digest()[:16]))
+        return str(uuid.UUID(bytes=hashlib.md5(f"OfflinePlayer:{uname}".encode("utf-8")).digest()[:16], version=3))
 
     def launch(
         self,
@@ -685,6 +757,7 @@ class GameLauncher:
         else:
             _inject_bundled_mods(version_id, instance_dir, self.log_callback)
             sync_cosmetics_to_instance(instance_dir, account=account, is_premium=is_premium, log=self.log_callback)
+            sync_recorder_to_instance(instance_dir, log=self.log_callback)
 
         cmd = minecraft_launcher_lib.command.get_minecraft_command(
             version=version_id,

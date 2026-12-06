@@ -26,35 +26,39 @@ public class PlayerCapeMixin {
 
     @Inject(method = "getSkin", at = @At("RETURN"), cancellable = true, require = 0)
     private void lowcore$cape(CallbackInfoReturnable<PlayerSkin> info) {
-        if ((Object) this != Minecraft.getInstance().player) return;
-        Object skinObj = SkinManager.activeIdentifier();
-        Object capeObj = CapeManager.activeIdentifier();
-        Identifier customSkin = (skinObj instanceof Identifier s) ? s : null;
-        Identifier customCape = (capeObj instanceof Identifier c) ? c : null;
-        if (customSkin == null && customCape == null) return;
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || (Object) this != mc.player) return;
+            Object skinObj = SkinManager.activeIdentifier();
+            Object capeObj = CapeManager.activeIdentifier();
+            Identifier customSkin = (skinObj instanceof Identifier s) ? s : null;
+            Identifier customCape = (capeObj instanceof Identifier c) ? c : null;
+            if (customSkin == null && customCape == null) return;
 
-        PlayerSkin base = info.getReturnValue();
-        if (base == null) return;
+            PlayerSkin base = info.getReturnValue();
+            if (base == null) return;
 
-        boolean wantSlim = customSkin != null && SkinManager.isSlim();
-        boolean wantElytra = customCape != null && ConfigManager.isProElytraSync();
-        if (base != baseSkin
-                || !Objects.equals(customSkin, lastSkin)
-                || !Objects.equals(customCape, lastCape)
-                || wantSlim != lastSlim
-                || wantElytra != lastElytraSync) {
-            baseSkin = base;
-            lastSkin = customSkin;
-            lastCape = customCape;
-            lastSlim = wantSlim;
-            lastElytraSync = wantElytra;
-            ClientAsset.Texture body = customSkin != null ? new ClientAsset.ResourceTexture(customSkin, customSkin) : base.body();
-            ClientAsset.Texture cape = customCape != null ? new ClientAsset.ResourceTexture(customCape, customCape) : base.cape();
-            ClientAsset.Texture elytra = wantElytra ? new ClientAsset.ResourceTexture(customCape, customCape) : base.elytra();
-            var model = customSkin != null ? resolveModel(base.model(), wantSlim) : base.model();
-            capeSkin = new PlayerSkin(body, cape, elytra, model, base.secure());
+            boolean wantSlim = customSkin != null && SkinManager.isSlim();
+            boolean wantElytra = customCape != null && ConfigManager.isProElytraSync();
+            if (base != baseSkin
+                    || !Objects.equals(customSkin, lastSkin)
+                    || !Objects.equals(customCape, lastCape)
+                    || wantSlim != lastSlim
+                    || wantElytra != lastElytraSync) {
+                baseSkin = base;
+                lastSkin = customSkin;
+                lastCape = customCape;
+                lastSlim = wantSlim;
+                lastElytraSync = wantElytra;
+                ClientAsset.Texture body = customSkin != null ? new ClientAsset.ResourceTexture(customSkin, customSkin) : base.body();
+                ClientAsset.Texture cape = customCape != null ? new ClientAsset.ResourceTexture(customCape, customCape) : base.cape();
+                ClientAsset.Texture elytra = wantElytra ? new ClientAsset.ResourceTexture(customCape, customCape) : base.elytra();
+                var model = customSkin != null ? resolveModel(base.model(), wantSlim) : base.model();
+                capeSkin = new PlayerSkin(body, cape, elytra, model, base.secure());
+            }
+            if (capeSkin != null) info.setReturnValue(capeSkin);
+        } catch (Throwable ignored) {
         }
-        info.setReturnValue(capeSkin);
     }
 
     private static <E extends Enum<E>> E resolveModel(E fallback, boolean slim) {
