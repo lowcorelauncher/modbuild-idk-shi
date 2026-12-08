@@ -11,13 +11,20 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.DataLine;
+import javax.sound.sampled.Mixer;
+import javax.sound.sampled.TargetDataLine;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
@@ -166,6 +173,13 @@ public final class ReplayEngine {
     private static volatile int recordedPops = 0;
     private static volatile long activeBytesWritten = 0L;
     private static volatile int activeMeasuredFps = 0;
+    private static volatile String activeVideoFormat = "mp4";
+    private static volatile boolean activeRecordAudio = true;
+    private static volatile String activeAudioSource = "mic";
+    private static volatile int activeAudioBitrate = 192;
+    private static volatile boolean audioCaptureActive = false;
+    private static volatile int capturedAudioSampleRate = 44100;
+    private static volatile int capturedAudioChannels = 2;
 
     // Live Unrecorded REC Indicator preferences
     private static volatile boolean prefShowIndicator = true;
@@ -177,6 +191,7 @@ public final class ReplayEngine {
     private static volatile boolean prefShowStats = false;
 
     private static Thread writerThread;
+    private static Thread audioThread;
     private static final Object LIFECYCLE_LOCK = new Object();
 
     private ReplayEngine() {
@@ -322,16 +337,23 @@ public final class ReplayEngine {
     }
 
     public static boolean startRecording(Path replayDir, String worldName, String playerName, int fps, boolean manual) {
-        return startRecording(replayDir, worldName, playerName, fps, 720, 78, manual);
+        return startRecording(replayDir, worldName, playerName, fps, 720, 78, "MP4", true, "Mic", 192, manual);
     }
 
     public static boolean startRecording(Path replayDir, String worldName, String playerName,
                                          int fps, int maxHeight, boolean manual) {
-        return startRecording(replayDir, worldName, playerName, fps, maxHeight, 78, manual);
+        return startRecording(replayDir, worldName, playerName, fps, maxHeight, 78, "MP4", true, "Mic", 192, manual);
     }
 
     public static boolean startRecording(Path replayDir, String worldName, String playerName,
                                          int fps, int maxHeight, int qualityPct, boolean manual) {
+        return startRecording(replayDir, worldName, playerName, fps, maxHeight, qualityPct, "MP4", true, "Mic", 192, manual);
+    }
+
+    public static boolean startRecording(Path replayDir, String worldName, String playerName,
+                                         int fps, int maxHeight, int qualityPct,
+                                         String videoFormat, boolean recordAudio, String audioSource, int audioBitrate,
+                                         boolean manual) {
         synchronized (LIFECYCLE_LOCK) {
             if (recording) return true;
             try {
@@ -342,6 +364,14 @@ public final class ReplayEngine {
             if (writerThread != null && writerThread.isAlive()) {
                 try {
                     writerThread.join(1500L);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (audioThread != null && audioThread.isAlive()) {
+                audioCaptureActive = false;
+                try {
+                    audioThread.join(1000L);
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
                 }
@@ -360,15 +390,24 @@ public final class ReplayEngine {
                 clampedMaxH = 1080;
             }
             int clampedQual = Math.max(50, Math.min(96, qualityPct));
+            String normFmt = (videoFormat == null ? "mp4" : videoFormat.trim().toLowerCase(Locale.ROOT));
+            if (!normFmt.equals("avi") && !normFmt.equals("mkv")) normFmt = "mp4";
+            String normSrc = (audioSource == null ? "mic" : audioSource.trim().toLowerCase(Locale.ROOT));
+            if (normSrc.equals("none") || normSrc.equals("off")) normSrc = "muted";
+            if (!normSrc.equals("system") && !normSrc.equals("both") && !normSrc.equals("muted")) normSrc = "mic";
+            boolean wantAudio = recordAudio && !normSrc.equals("muted");
+            int clampedBitrate = Math.max(96, Math.min(320, audioBitrate));
 
             String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(new Date());
             String baseName = "replay_" + stamp;
-            Path outFile = replayDir.resolve(baseName + ".avi");
             int suffix = 1;
-            while (Files.exists(outFile)) {
-                outFile = replayDir.resolve(baseName + "_" + suffix++ + ".avi");
+            while (Files.exists(replayDir.resolve(baseName + "." + normFmt))
+                    || Files.exists(replayDir.resolve(baseName + ".avi"))
+                    || Files.exists(replayDir.resolve(baseName + ".mp4"))
+                    || Files.exists(replayDir.resolve(baseName + ".mkv"))) {
+                baseName = "replay_" + stamp + "_" + suffix++;
             }
-            String fileName = outFile.getFileName().toString();
+            String fileName = baseName + "." + normFmt;
             String safeWorld = sanitizeLabel(worldName, "World", 64);
             String safePlayer = sanitizeLabel(playerName, "Player", 32);
 
@@ -378,6 +417,12 @@ public final class ReplayEngine {
             activeFps = clampedFps;
             activeMaxHeight = clampedMaxH;
             activeQualityPct = clampedQual;
+            activeVideoFormat = normFmt;
+            activeRecordAudio = wantAudio;
+            activeAudioSource = normSrc;
+            activeAudioBitrate = clampedBitrate;
+            capturedAudioSampleRate = 44100;
+            capturedAudioChannels = 2;
             lockedWidth = 0;
             lockedHeight = 0;
             startWallMs = System.currentTimeMillis();
@@ -394,11 +439,30 @@ public final class ReplayEngine {
             manualRecording = manual;
             recording = true;
 
-            Path tmpFile = replayDir.resolve(fileName + ".tmp");
-            Path finalFile = outFile;
+            Path tmpAviFile = replayDir.resolve(baseName + ".raw.avi.tmp");
+            Path tmpWavFile = wantAudio ? replayDir.resolve(baseName + ".wav.tmp") : null;
+            if (wantAudio && tmpWavFile != null) {
+                audioCaptureActive = true;
+                final Path wavTarget = tmpWavFile;
+                final String srcFinal = normSrc;
+                Thread at = new Thread(() -> runAudioCaptureLoop(wavTarget, srcFinal), "LowCore-AudioCapture");
+                at.setDaemon(true);
+                at.setPriority(Thread.MIN_PRIORITY + 2);
+                audioThread = at;
+                at.start();
+            } else {
+                audioCaptureActive = false;
+                audioThread = null;
+            }
+
+            final String fBaseName = baseName;
+            final String fFmt = normFmt;
+            final String fAudioSrc = normSrc;
+            final int fAudioBitrate = clampedBitrate;
             Thread t = new Thread(
-                    () -> runVideoWriterLoop(replayDir, fileName, tmpFile, finalFile,
-                            clampedFps, clampedQual, startWallMs, safeWorld, safePlayer),
+                    () -> runVideoWriterLoop(replayDir, fBaseName, fFmt, tmpAviFile, tmpWavFile,
+                            clampedFps, clampedQual, fAudioSrc, fAudioBitrate,
+                            startWallMs, safeWorld, safePlayer),
                     "LowCore-VideoIO"
             );
             t.setDaemon(true);
@@ -415,6 +479,7 @@ public final class ReplayEngine {
             if (!recording) return;
             recording = false;
             manualRecording = false;
+            audioCaptureActive = false;
             long durMs = Math.max(0L, (System.nanoTime() - startMonoNs) / 1_000_000L);
             StopSentinel sentinel = new StopSentinel(durMs, avgOverheadUs(), droppedFrames);
             while (!WRITE_QUEUE.offer(sentinel)) {
@@ -528,8 +593,133 @@ public final class ReplayEngine {
         };
     }
 
-    private static void runVideoWriterLoop(Path replayDir, String fileName, Path tmpFile, Path finalFile,
-                                           int targetFps, int qualityPct, long startedAtMs, String worldName, String playerName) {
+    private static void runAudioCaptureLoop(Path wavFile, String audioSource) {
+        TargetDataLine line = null;
+        int sampleRate = 44100;
+        int channels = 2;
+        AudioFormat chosenFormat = null;
+        try {
+            AudioFormat stereo = new AudioFormat(44100.0f, 16, 2, true, false);
+            AudioFormat mono = new AudioFormat(44100.0f, 16, 1, true, false);
+            if ("system".equals(audioSource) || "both".equals(audioSource)) {
+                for (Mixer.Info mi : AudioSystem.getMixerInfo()) {
+                    String desc = (mi.getName() + " " + mi.getDescription()).toLowerCase(Locale.ROOT);
+                    if (desc.contains("stereo mix") || desc.contains("loopback")
+                            || desc.contains("what u hear") || desc.contains("monitor")
+                            || desc.contains("wave out")) {
+                        try {
+                            Mixer m = AudioSystem.getMixer(mi);
+                            DataLine.Info info2 = new DataLine.Info(TargetDataLine.class, stereo);
+                            if (m.isLineSupported(info2)) {
+                                line = (TargetDataLine) m.getLine(info2);
+                                line.open(stereo, 8192);
+                                chosenFormat = stereo;
+                                channels = 2;
+                                break;
+                            }
+                            DataLine.Info info1 = new DataLine.Info(TargetDataLine.class, mono);
+                            if (m.isLineSupported(info1)) {
+                                line = (TargetDataLine) m.getLine(info1);
+                                line.open(mono, 4096);
+                                chosenFormat = mono;
+                                channels = 1;
+                                break;
+                            }
+                        } catch (Throwable ignored) {
+                            if (line != null) {
+                                try { line.close(); } catch (Throwable ignored2) {}
+                                line = null;
+                            }
+                        }
+                    }
+                }
+            }
+            if (line == null) {
+                for (AudioFormat fmt : new AudioFormat[]{stereo, mono}) {
+                    try {
+                        DataLine.Info info = new DataLine.Info(TargetDataLine.class, fmt);
+                        if (AudioSystem.isLineSupported(info)) {
+                            line = (TargetDataLine) AudioSystem.getLine(info);
+                            line.open(fmt, fmt.getChannels() * 4096);
+                            chosenFormat = fmt;
+                            channels = fmt.getChannels();
+                            break;
+                        }
+                    } catch (Throwable ignored) {
+                        if (line != null) {
+                            try { line.close(); } catch (Throwable ignored2) {}
+                            line = null;
+                        }
+                    }
+                }
+            }
+            if (line == null || chosenFormat == null) return;
+            capturedAudioSampleRate = sampleRate;
+            capturedAudioChannels = channels;
+
+            line.start();
+            long dataBytes = 0L;
+            long maxPcmBytes = 512L * 1024L * 1024L;
+            byte[] buf = new byte[4096];
+            try (OutputStream os = new BufferedOutputStream(Files.newOutputStream(wavFile), 65536)) {
+                os.write(buildWavHeader(sampleRate, channels, 0));
+                while (audioCaptureActive && dataBytes < maxPcmBytes) {
+                    int n = line.read(buf, 0, buf.length);
+                    if (n > 0) {
+                        os.write(buf, 0, n);
+                        dataBytes += n;
+                    } else if (!audioCaptureActive) {
+                        break;
+                    } else {
+                        try { Thread.sleep(10L); } catch (InterruptedException ignored) { break; }
+                    }
+                }
+                os.flush();
+            }
+            if (dataBytes > 0L) {
+                try (RandomAccessFile raf = new RandomAccessFile(wavFile.toFile(), "rw")) {
+                    raf.seek(4L);
+                    writeLeIntRaf(raf, (int) Math.min(Integer.MAX_VALUE, 36L + dataBytes));
+                    raf.seek(40L);
+                    writeLeIntRaf(raf, (int) Math.min(Integer.MAX_VALUE, dataBytes));
+                }
+            } else {
+                Files.deleteIfExists(wavFile);
+            }
+        } catch (Throwable ignored) {
+            try { Files.deleteIfExists(wavFile); } catch (IOException ignored2) {}
+        } finally {
+            if (line != null) {
+                try { line.stop(); } catch (Throwable ignored) {}
+                try { line.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static byte[] buildWavHeader(int sampleRate, int channels, int dataBytes) {
+        int blockAlign = channels * 2;
+        int byteRate = sampleRate * blockAlign;
+        ByteBuffer b = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+        putFourCc(b, "RIFF");
+        b.putInt(36 + dataBytes);
+        putFourCc(b, "WAVE");
+        putFourCc(b, "fmt ");
+        b.putInt(16);
+        b.putShort((short) 1);
+        b.putShort((short) channels);
+        b.putInt(sampleRate);
+        b.putInt(byteRate);
+        b.putShort((short) blockAlign);
+        b.putShort((short) 16);
+        putFourCc(b, "data");
+        b.putInt(dataBytes);
+        return b.array();
+    }
+
+    private static void runVideoWriterLoop(Path replayDir, String baseName, String targetFmt,
+                                           Path tmpAviFile, Path tmpWavFile,
+                                           int targetFps, int qualityPct, String audioSource, int audioBitrate,
+                                           long startedAtMs, String worldName, String playerName) {
         int frames = 0;
         int events = 0;
         int hits = 0;
@@ -540,6 +730,7 @@ public final class ReplayEngine {
         int lastDtMs = 0;
         int outW = 0;
         int outH = 0;
+        int effectiveRate = targetFps * 1000;
         StopSentinel stop = null;
 
         List<AviIndexEntry> index = new ArrayList<>(512);
@@ -579,7 +770,7 @@ public final class ReplayEngine {
         }
 
         try {
-            outStream = new BufferedOutputStream(Files.newOutputStream(tmpFile), 128 * 1024);
+            outStream = new BufferedOutputStream(Files.newOutputStream(tmpAviFile), 128 * 1024);
 
             while (true) {
                 Object msg = WRITE_QUEUE.poll(150L, TimeUnit.MILLISECONDS);
@@ -639,7 +830,6 @@ public final class ReplayEngine {
                             activeBytesWritten = bytesWritten;
                         }
 
-                        // Bulk SIMD copy from DirectByteBuffer into reusable row scratch
                         ByteBuffer src = vfs.rgba;
                         src.rewind();
                         int rawLen = fw * fh * 4;
@@ -763,11 +953,11 @@ public final class ReplayEngine {
                 int usPerFrame = (frames > 0 && durMs > 0)
                         ? (int) Math.max(16_000L, Math.min(250_000L, (durMs * 1000L) / frames))
                         : (1_000_000 / Math.max(1, targetFps));
-                int effectiveRate = (frames > 0 && durMs > 0)
+                effectiveRate = (frames > 0 && durMs > 0)
                         ? (int) Math.max(1000L, Math.min(60000L, Math.round((frames * 1_000_000.0) / durMs)))
                         : (targetFps * 1000);
 
-                try (RandomAccessFile raf = new RandomAccessFile(tmpFile.toFile(), "rw")) {
+                try (RandomAccessFile raf = new RandomAccessFile(tmpAviFile.toFile(), "rw")) {
                     raf.seek(4L);
                     writeLeIntRaf(raf, (int) (bytesWritten - 8L));
                     raf.seek(avihPos);
@@ -798,45 +988,441 @@ public final class ReplayEngine {
             }
         }
 
+        audioCaptureActive = false;
+        Thread atJoin = audioThread;
+        if (atJoin != null && atJoin.isAlive()) {
+            try {
+                atJoin.join(2500L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
         try {
-            if (Files.exists(tmpFile)) {
-                if (frames == 0) {
-                    Files.deleteIfExists(tmpFile);
-                    return;
+            if (frames == 0 || !Files.exists(tmpAviFile)) {
+                Files.deleteIfExists(tmpAviFile);
+                if (tmpWavFile != null) Files.deleteIfExists(tmpWavFile);
+                return;
+            }
+
+            boolean hasWav = tmpWavFile != null && Files.isRegularFile(tmpWavFile) && Files.size(tmpWavFile) > 44L;
+            String actualExt = "avi";
+            String actualFileName = baseName + ".avi";
+            boolean actualHasAudio = false;
+            Path finalFile = replayDir.resolve(actualFileName);
+
+            String ffmpegExe = resolveFfmpegExecutable(replayDir);
+            boolean muxedViaFfmpeg = false;
+            if (ffmpegExe != null && (!"avi".equals(targetFmt) || hasWav)) {
+                Path muxTmp = replayDir.resolve(baseName + ".mux." + targetFmt + ".tmp");
+                try {
+                    int crf = Math.max(16, Math.min(30, 32 - Math.round((qualityPct - 50) * 14.0f / 46.0f)));
+                    List<String> cmd = new ArrayList<>();
+                    cmd.add(ffmpegExe);
+                    cmd.add("-y");
+                    cmd.add("-loglevel");
+                    cmd.add("error");
+                    cmd.add("-i");
+                    cmd.add(tmpAviFile.toString());
+                    if (hasWav) {
+                        cmd.add("-i");
+                        cmd.add(tmpWavFile.toString());
+                    }
+                    if ("mp4".equals(targetFmt) || "mkv".equals(targetFmt)) {
+                        cmd.add("-c:v");
+                        cmd.add("libx264");
+                        cmd.add("-preset");
+                        cmd.add("veryfast");
+                        cmd.add("-crf");
+                        cmd.add(String.valueOf(crf));
+                        cmd.add("-pix_fmt");
+                        cmd.add("yuv420p");
+                    } else {
+                        cmd.add("-c:v");
+                        cmd.add("copy");
+                    }
+                    if (hasWav) {
+                        if ("avi".equals(targetFmt)) {
+                            cmd.add("-c:a");
+                            cmd.add("pcm_s16le");
+                        } else {
+                            cmd.add("-c:a");
+                            cmd.add("aac");
+                            cmd.add("-b:a");
+                            cmd.add(audioBitrate + "k");
+                        }
+                        cmd.add("-shortest");
+                    }
+                    if ("mp4".equals(targetFmt)) {
+                        cmd.add("-movflags");
+                        cmd.add("+faststart");
+                        cmd.add("-f");
+                        cmd.add("mp4");
+                    } else if ("mkv".equals(targetFmt)) {
+                        cmd.add("-f");
+                        cmd.add("matroska");
+                    } else {
+                        cmd.add("-f");
+                        cmd.add("avi");
+                    }
+                    cmd.add(muxTmp.toString());
+
+                    Process proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+                    boolean finished = proc.waitFor(120L, TimeUnit.SECONDS);
+                    if (!finished) {
+                        proc.destroyForcibly();
+                    } else if (proc.exitValue() == 0 && Files.isRegularFile(muxTmp) && Files.size(muxTmp) > 0L) {
+                        Path dest = replayDir.resolve(baseName + "." + targetFmt);
+                        Files.move(muxTmp, dest, StandardCopyOption.REPLACE_EXISTING);
+                        finalFile = dest;
+                        actualExt = targetFmt;
+                        actualFileName = baseName + "." + targetFmt;
+                        actualHasAudio = hasWav;
+                        muxedViaFfmpeg = true;
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    try { Files.deleteIfExists(muxTmp); } catch (IOException ignored) {}
                 }
-                Files.move(tmpFile, finalFile, StandardCopyOption.REPLACE_EXISTING);
-                long sizeBytes = Files.size(finalFile);
-                long durMs = stop != null ? Math.max(stop.durationMs, lastDtMs) : lastDtMs;
+            }
 
-                JsonObject meta = new JsonObject();
-                meta.addProperty("format", "avi");
-                meta.addProperty("file", fileName);
-                meta.addProperty("world", worldName);
-                meta.addProperty("player", playerName);
-                meta.addProperty("startedAt", startedAtMs);
-                meta.addProperty("durationMs", durMs);
-                meta.addProperty("hz", targetFps);
-                meta.addProperty("fps", targetFps);
-                meta.addProperty("width", outW);
-                meta.addProperty("height", outH);
-                meta.addProperty("frames", frames);
-                meta.addProperty("events", events);
-                meta.addProperty("hits", hits);
-                meta.addProperty("pops", pops);
-                meta.addProperty("kills", kills);
-                meta.addProperty("deaths", deaths);
-                meta.addProperty("bookmarks", bookmarks);
-                meta.addProperty("sizeBytes", sizeBytes);
-                meta.addProperty("overheadUs", stop != null ? stop.overheadUs : avgOverheadUs());
-                meta.addProperty("droppedFrames", stop != null ? stop.droppedFrames : droppedFrames);
-                meta.add("eventsList", eventsJson);
+            if (!muxedViaFfmpeg) {
+                if (hasWav) {
+                    Path twoStreamTmp = replayDir.resolve(baseName + ".avi2.tmp");
+                    if (muxTwoStreamAviWithWav(tmpAviFile, tmpWavFile, twoStreamTmp,
+                            outW, outH, targetFps, effectiveRate, index,
+                            capturedAudioSampleRate, capturedAudioChannels)) {
+                        Files.move(twoStreamTmp, finalFile, StandardCopyOption.REPLACE_EXISTING);
+                        actualHasAudio = true;
+                    } else {
+                        Files.deleteIfExists(twoStreamTmp);
+                        Files.move(tmpAviFile, finalFile, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                } else {
+                    Files.move(tmpAviFile, finalFile, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
 
-                String stem = stripReplayExt(fileName);
-                Path metaFile = replayDir.resolve(stem + ".meta.json");
-                Files.writeString(metaFile, GSON.toJson(meta), StandardCharsets.UTF_8);
+            Files.deleteIfExists(tmpAviFile);
+            if (tmpWavFile != null) Files.deleteIfExists(tmpWavFile);
+
+            activeFileName = actualFileName;
+            long sizeBytes = Files.size(finalFile);
+            long durMs = stop != null ? Math.max(stop.durationMs, lastDtMs) : lastDtMs;
+
+            JsonObject meta = new JsonObject();
+            meta.addProperty("format", actualExt);
+            meta.addProperty("file", actualFileName);
+            meta.addProperty("world", worldName);
+            meta.addProperty("player", playerName);
+            meta.addProperty("startedAt", startedAtMs);
+            meta.addProperty("durationMs", durMs);
+            meta.addProperty("hz", targetFps);
+            meta.addProperty("fps", targetFps);
+            meta.addProperty("width", outW);
+            meta.addProperty("height", outH);
+            meta.addProperty("frames", frames);
+            meta.addProperty("hasAudio", actualHasAudio);
+            meta.addProperty("audioSource", actualHasAudio ? audioSource : "muted");
+            meta.addProperty("audioBitrate", audioBitrate);
+            meta.addProperty("events", events);
+            meta.addProperty("hits", hits);
+            meta.addProperty("pops", pops);
+            meta.addProperty("kills", kills);
+            meta.addProperty("deaths", deaths);
+            meta.addProperty("bookmarks", bookmarks);
+            meta.addProperty("sizeBytes", sizeBytes);
+            meta.addProperty("overheadUs", stop != null ? stop.overheadUs : avgOverheadUs());
+            meta.addProperty("droppedFrames", stop != null ? stop.droppedFrames : droppedFrames);
+            meta.add("eventsList", eventsJson);
+
+            String stem = stripReplayExt(actualFileName);
+            Path metaFile = replayDir.resolve(stem + ".meta.json");
+            Files.writeString(metaFile, GSON.toJson(meta), StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            try { Files.deleteIfExists(tmpAviFile); } catch (IOException ignored2) {}
+            if (tmpWavFile != null) {
+                try { Files.deleteIfExists(tmpWavFile); } catch (IOException ignored2) {}
+            }
+        }
+    }
+
+    private static String resolveFfmpegExecutable(Path replayDir) {
+        List<String> candidates = new ArrayList<>();
+        String envFfmpeg = System.getenv("LOWCORE_FFMPEG");
+        if (envFfmpeg != null && !envFfmpeg.isBlank()) candidates.add(envFfmpeg.trim());
+        String localAppData = System.getenv("LOCALAPPDATA");
+        if (localAppData != null && !localAppData.isBlank()) {
+            candidates.add(Path.of(localAppData, "LowCoreLauncher", "bin", "ffmpeg.exe").toString());
+        }
+        String userHome = System.getProperty("user.home");
+        if (userHome != null && !userHome.isBlank()) {
+            candidates.add(Path.of(userHome, "LowCoreLauncher", "bin", "ffmpeg.exe").toString());
+            candidates.add(Path.of(userHome, ".lowcore", "bin", "ffmpeg").toString());
+        }
+        if (replayDir != null && replayDir.getParent() != null) {
+            Path p = replayDir.getParent();
+            candidates.add(p.resolve("bin/ffmpeg.exe").toString());
+            candidates.add(p.resolve("bin/ffmpeg").toString());
+        }
+        candidates.add("ffmpeg");
+        candidates.add("/usr/bin/ffmpeg");
+        candidates.add("/usr/local/bin/ffmpeg");
+
+        for (String c : candidates) {
+            try {
+                if (!"ffmpeg".equals(c) && !Files.isRegularFile(Path.of(c))) continue;
+                Process p = new ProcessBuilder(c, "-version").redirectErrorStream(true).start();
+                boolean ok = p.waitFor(3L, TimeUnit.SECONDS) && p.exitValue() == 0;
+                if (ok) return c;
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static boolean muxTwoStreamAviWithWav(Path srcAvi, Path srcWav, Path outAvi,
+                                                  int width, int height, int fps, int effectiveRate,
+                                                  List<AviIndexEntry> videoIndex,
+                                                  int sampleRate, int channels) {
+        if (videoIndex == null || videoIndex.isEmpty()) return false;
+        try {
+            long wavSize = Files.size(srcWav);
+            if (wavSize <= 44L) return false;
+            long pcmTotal = wavSize - 44L;
+            int blockAlign = Math.max(2, channels * 2);
+            int byteRate = sampleRate * blockAlign;
+            int numFrames = videoIndex.size();
+            long bytesPerFrameRaw = Math.max(blockAlign, (byteRate * 1000L) / Math.max(1000, effectiveRate));
+            int pcmChunkBytes = (int) ((bytesPerFrameRaw / blockAlign) * blockAlign);
+            if (pcmChunkBytes < blockAlign) pcmChunkBytes = blockAlign;
+
+            byte[] hdr = buildTwoStreamAviHeader(width, height, fps, effectiveRate, numFrames,
+                    sampleRate, channels, (int) Math.min(Integer.MAX_VALUE, pcmTotal / blockAlign));
+
+            final long avihPos = 32L;
+            final long strh0Pos = 108L;
+            final long strh1Pos = 232L;
+            final long moviSizePos = 318L;
+            final long moviTypePos = 322L;
+
+            List<int[]> newIndex = new ArrayList<>(numFrames * 2);
+            long bytesWritten = hdr.length;
+
+            try (RandomAccessFile vidRaf = new RandomAccessFile(srcAvi.toFile(), "r");
+                 InputStream wavIn = new BufferedInputStream(Files.newInputStream(srcWav), 65536);
+                 OutputStream out = new BufferedOutputStream(Files.newOutputStream(outAvi), 131072)) {
+
+                long skipped = 0L;
+                while (skipped < 44L) {
+                    long s = wavIn.skip(44L - skipped);
+                    if (s <= 0) break;
+                    skipped += s;
+                }
+
+                out.write(hdr);
+                long pcmRemaining = pcmTotal;
+                byte[] vBuf = new byte[65536];
+                byte[] aBuf = new byte[pcmChunkBytes];
+
+                for (AviIndexEntry ve : videoIndex) {
+                    // Read frame payload from single-stream AVI (offsetFromMovi is relative to 'movi' fourCC; add 220 + 8)
+                    long framePayloadPos = 220L + ve.offsetFromMovi + 8L;
+                    vidRaf.seek(framePayloadPos);
+                    if (vBuf.length < ve.size) vBuf = new byte[ve.size];
+                    vidRaf.readFully(vBuf, 0, ve.size);
+
+                    long vOff = bytesWritten - moviTypePos;
+                    writeFourCcAndLeInt(out, '0', '0', 'd', 'c', ve.size);
+                    out.write(vBuf, 0, ve.size);
+                    bytesWritten += 8L + ve.size;
+                    if ((ve.size & 1) != 0) {
+                        out.write(0);
+                        bytesWritten++;
+                    }
+                    newIndex.add(new int[]{0, (int) vOff, ve.size});
+
+                    if (pcmRemaining >= blockAlign) {
+                        int want = (int) Math.min(pcmRemaining, pcmChunkBytes);
+                        int read = 0;
+                        while (read < want) {
+                            int n = wavIn.read(aBuf, read, want - read);
+                            if (n <= 0) break;
+                            read += n;
+                        }
+                        if (read > 0) {
+                            long aOff = bytesWritten - moviTypePos;
+                            writeFourCcAndLeInt(out, '0', '1', 'w', 'b', read);
+                            out.write(aBuf, 0, read);
+                            bytesWritten += 8L + read;
+                            if ((read & 1) != 0) {
+                                out.write(0);
+                                bytesWritten++;
+                            }
+                            newIndex.add(new int[]{1, (int) aOff, read});
+                            pcmRemaining -= read;
+                        }
+                    }
+                }
+
+                while (pcmRemaining >= blockAlign) {
+                    int want = (int) Math.min(pcmRemaining, aBuf.length);
+                    int n = wavIn.read(aBuf, 0, want);
+                    if (n <= 0) break;
+                    long aOff = bytesWritten - moviTypePos;
+                    writeFourCcAndLeInt(out, '0', '1', 'w', 'b', n);
+                    out.write(aBuf, 0, n);
+                    bytesWritten += 8L + n;
+                    if ((n & 1) != 0) {
+                        out.write(0);
+                        bytesWritten++;
+                    }
+                    newIndex.add(new int[]{1, (int) aOff, n});
+                    pcmRemaining -= n;
+                }
+
+                long moviEndPos = bytesWritten;
+                int idxByteLen = newIndex.size() * 16;
+                writeFourCcAndLeInt(out, 'i', 'd', 'x', '1', idxByteLen);
+                byte[] entryBuf = new byte[16];
+                ByteBuffer eb = ByteBuffer.wrap(entryBuf).order(ByteOrder.LITTLE_ENDIAN);
+                for (int[] ie : newIndex) {
+                    eb.clear();
+                    if (ie[0] == 0) {
+                        eb.put((byte) '0').put((byte) '0').put((byte) 'd').put((byte) 'c');
+                    } else {
+                        eb.put((byte) '0').put((byte) '1').put((byte) 'w').put((byte) 'b');
+                    }
+                    eb.putInt(0x00000010);
+                    eb.putInt(ie[1]);
+                    eb.putInt(ie[2]);
+                    out.write(entryBuf);
+                }
+                bytesWritten += 8L + idxByteLen;
+                out.flush();
+
+                try (RandomAccessFile raf = new RandomAccessFile(outAvi.toFile(), "rw")) {
+                    raf.seek(4L);
+                    writeLeIntRaf(raf, (int) (bytesWritten - 8L));
+                    raf.seek(avihPos + 16L);
+                    writeLeIntRaf(raf, numFrames);
+                    raf.seek(strh0Pos + 32L);
+                    writeLeIntRaf(raf, numFrames);
+                    raf.seek(strh1Pos + 32L);
+                    writeLeIntRaf(raf, (int) Math.min(Integer.MAX_VALUE, pcmTotal / blockAlign));
+                    raf.seek(moviSizePos);
+                    writeLeIntRaf(raf, (int) (moviEndPos - moviTypePos));
+                }
+                return true;
             }
         } catch (Throwable ignored) {
+            return false;
         }
+    }
+
+    private static byte[] buildTwoStreamAviHeader(int width, int height, int fps, int effectiveRate,
+                                                  int numFrames, int sampleRate, int channels, int totalAudioSamples) {
+        int blockAlign = channels * 2;
+        int byteRate = sampleRate * blockAlign;
+        int usPerFrame = 1_000_000_000 / Math.max(1000, effectiveRate);
+        return buildTwoStreamAviHeaderExact(width, height, fps, effectiveRate, numFrames, sampleRate, channels, totalAudioSamples, usPerFrame, blockAlign, byteRate);
+    }
+
+    private static byte[] buildTwoStreamAviHeaderExact(int width, int height, int fps, int effectiveRate,
+                                                       int numFrames, int sampleRate, int channels,
+                                                       int totalAudioSamples, int usPerFrame,
+                                                       int blockAlign, int byteRate) {
+        // Total before movi data: 12(RIFF AVI ) + 8(LIST hdrl) + 294 + 12(LIST 0 movi) = 326 bytes
+        ByteBuffer b = ByteBuffer.allocate(326).order(ByteOrder.LITTLE_ENDIAN);
+        putFourCc(b, "RIFF");
+        b.putInt(0);
+        putFourCc(b, "AVI ");
+
+        putFourCc(b, "LIST");
+        b.putInt(294);
+        putFourCc(b, "hdrl");
+
+        putFourCc(b, "avih"); // at 24..31, payload at 32
+        b.putInt(56);
+        b.putInt(usPerFrame);
+        b.putInt(fps * 120_000 + byteRate);
+        b.putInt(0);
+        b.putInt(0x00000110); // HASINDEX | ISINTERLEAVED
+        b.putInt(numFrames);
+        b.putInt(0);
+        b.putInt(2); // dwStreams = 2
+        b.putInt(1_048_576);
+        b.putInt(width);
+        b.putInt(height);
+        b.putInt(0).putInt(0).putInt(0).putInt(0);
+
+        // Video strl (size 116: 'strl'(4) + strh(64) + strf(48))
+        putFourCc(b, "LIST");
+        b.putInt(116);
+        putFourCc(b, "strl");
+        putFourCc(b, "strh"); // payload at 108
+        b.putInt(56);
+        putFourCc(b, "vids");
+        putFourCc(b, "MJPG");
+        b.putInt(0);
+        b.putShort((short) 0).putShort((short) 0);
+        b.putInt(0);
+        b.putInt(1000);
+        b.putInt(effectiveRate);
+        b.putInt(0);
+        b.putInt(numFrames);
+        b.putInt(1_048_576);
+        b.putInt(-1);
+        b.putInt(0);
+        b.putShort((short) 0).putShort((short) 0).putShort((short) width).putShort((short) height);
+
+        putFourCc(b, "strf");
+        b.putInt(40);
+        b.putInt(40);
+        b.putInt(width);
+        b.putInt(height);
+        b.putShort((short) 1);
+        b.putShort((short) 24);
+        putFourCc(b, "MJPG");
+        b.putInt(width * height * 3);
+        b.putInt(0).putInt(0).putInt(0).putInt(0);
+
+        // Audio strl (size 94: 'strl'(4) + strh(64) + strf(26))
+        putFourCc(b, "LIST");
+        b.putInt(94);
+        putFourCc(b, "strl");
+        putFourCc(b, "strh"); // offset 224 + 8? Wait: 100(strh0 hdr) + 64 + 48 = 212! Let's check:
+        // 0..11 RIFF, 12..23 LIST hdrl, 24..87 avih, 88..99 LIST strl0, 100..163 strh0(payload 108), 164..211 strf0,
+        // 212..223 LIST strl1, 224..287 strh1(payload 232), 288..313 strf1(8+18=26), 314..325 LIST movi (size at 318, 'movi' at 322)!
+        b.putInt(56);
+        putFourCc(b, "auds");
+        b.putInt(0);
+        b.putInt(0);
+        b.putShort((short) 0).putShort((short) 0);
+        b.putInt(0);
+        b.putInt(blockAlign);
+        b.putInt(byteRate);
+        b.putInt(0);
+        b.putInt(totalAudioSamples);
+        b.putInt(12288);
+        b.putInt(-1);
+        b.putInt(blockAlign);
+        b.putShort((short) 0).putShort((short) 0).putShort((short) 0).putShort((short) 0);
+
+        putFourCc(b, "strf");
+        b.putInt(18);
+        b.putShort((short) 1); // PCM
+        b.putShort((short) channels);
+        b.putInt(sampleRate);
+        b.putInt(byteRate);
+        b.putShort((short) blockAlign);
+        b.putShort((short) 16);
+        b.putShort((short) 0);
+
+        putFourCc(b, "LIST");
+        b.putInt(0);
+        putFourCc(b, "movi");
+        return b.array();
     }
 
     private static byte[] buildAviHeader(int width, int height, int fps) {

@@ -16,11 +16,14 @@ import datetime
 import json
 import os
 import queue
+import re
+import shutil
 import struct
 import subprocess
 import sys
 import threading
 import time
+import wave
 from collections import OrderedDict
 from functools import lru_cache
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -34,12 +37,12 @@ from PyQt6.QtCore import (
     Qt,
     QThread,
     QTimer,
+    QUrl,
     pyqtSignal,
 )
-from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PyQt6.QtGui import QColor, QCursor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -52,7 +55,17 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ui.shell_overlays import AnimatedDropdown
+try:
+    from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
+    HAS_QT_MEDIA = True
+except Exception:
+    QMediaPlayer = None  # type: ignore
+    QAudioOutput = None  # type: ignore
+    HAS_QT_MEDIA = False
+
+from ui.shell_overlays import AnimatedDropdown, AnimatedToggleSwitch
+
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 VIDEO_EXTS = (".avi", ".mp4", ".mkv", ".webm")
 ALL_REPLAY_EXTS = VIDEO_EXTS + (".lcr",)
@@ -77,6 +90,12 @@ DEFAULT_RECORDER_SETTINGS: Dict[str, Any] = {
     "fps": 20,                  # 15, 20, 30, 60
     "resolution": 720,          # 480, 720, 1080, 0 (Native)
     "quality": 78,              # 65 (Light), 78 (Balanced), 88 (High), 95 (Ultra)
+    "video_format": "mp4",      # mp4, avi, mkv
+    "export_mp4": True,         # Derived compatibility flag (True when format != avi)
+    "audio_enabled": True,      # Capture audio track alongside screen/gameplay video
+    "audio_source": "mic",      # mic, system, both, none
+    "audio_bitrate": 192,       # 128, 192, 256, 320 kbps
+    "capture_cursor": True,     # Draw mouse cursor on desktop screen captures
     "background_rec": True,     # Keep recording if switching tabs / minimizing
     "live_preview": True,       # Throttled live preview inside Replay Vault
     "auto_record": False,       # In-game auto-record on world join
@@ -92,7 +111,9 @@ DEFAULT_RECORDER_SETTINGS: Dict[str, Any] = {
 
 def normalize_recorder_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     s = dict(DEFAULT_RECORDER_SETTINGS)
+    has_explicit_fmt = False
     if isinstance(raw, dict):
+        has_explicit_fmt = "video_format" in raw
         for k in DEFAULT_RECORDER_SETTINGS:
             if k in raw:
                 s[k] = raw[k]
@@ -111,6 +132,27 @@ def normalize_recorder_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]
     except Exception:
         qual = 78
     s["quality"] = min((65, 78, 88, 95), key=lambda x: abs(x - qual))
+
+    fmt = str(s.get("video_format") or "").strip().lower()
+    if not has_explicit_fmt and isinstance(raw, dict) and "export_mp4" in raw:
+        fmt = "mp4" if bool(raw.get("export_mp4", True)) else "avi"
+    if fmt not in ("mp4", "avi", "mkv"):
+        fmt = "mp4" if bool(s.get("export_mp4", True)) else "avi"
+    s["video_format"] = fmt
+    s["export_mp4"] = (fmt != "avi")
+
+    audio_src = str(s.get("audio_source") or "mic").strip().lower()
+    if audio_src not in ("mic", "system", "both", "none"):
+        audio_src = "mic"
+    s["audio_source"] = audio_src
+    s["audio_enabled"] = bool(s.get("audio_enabled", True)) and (audio_src != "none")
+    try:
+        abit = int(s.get("audio_bitrate", 192))
+    except Exception:
+        abit = 192
+    s["audio_bitrate"] = min((128, 192, 256, 320), key=lambda x: abs(x - abit))
+    s["capture_cursor"] = bool(s.get("capture_cursor", True))
+
     s["background_rec"] = bool(s.get("background_rec", True))
     s["live_preview"] = bool(s.get("live_preview", True))
     s["auto_record"] = bool(s.get("auto_record", False))
@@ -133,6 +175,11 @@ def sync_recorder_settings_to_instances(settings: Dict[str, Any], instances: Lis
         "fps": clean["fps"],
         "maxHeight": clean["resolution"],
         "quality": clean["quality"],
+        "videoFormat": clean["video_format"].upper(),
+        "recordAudio": clean["audio_enabled"],
+        "audioSource": clean["audio_source"] if clean["audio_enabled"] else "none",
+        "audioBitrate": clean["audio_bitrate"],
+        "captureCursor": clean["capture_cursor"],
         "autoRecord": clean["auto_record"],
         "showIndicator": clean["show_indicator"],
         "indicatorPos": clean["indicator_pos"],
@@ -198,8 +245,64 @@ def _fmt_bytes(n: int) -> str:
     return f"{n / (1024.0 * 1024.0):.2f} MB"
 
 
-def _build_avi_header(width: int, height: int, fps: int) -> bytes:
+def _find_ffmpeg() -> str:
+    """Locate ffmpeg binary in PATH, local launcher bin, imageio-ffmpeg, or common Windows paths."""
+    found = shutil.which("ffmpeg")
+    if found and os.path.isfile(found):
+        return found
+    try:
+        import imageio_ffmpeg  # type: ignore
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and os.path.isfile(exe):
+            return exe
+    except Exception:
+        pass
+    exe_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    candidates = [
+        os.path.join(os.path.expanduser("~"), ".lowcorelauncher", "bin", exe_name),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", exe_name),
+        os.path.join(os.path.dirname(sys.executable), exe_name),
+    ]
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        candidates.extend([
+            r"C:\ffmpeg\bin\ffmpeg.exe",
+            os.path.join(prog_files, "ffmpeg", "bin", "ffmpeg.exe"),
+            os.path.join(local_app, "Microsoft", "WinGet", "Links", "ffmpeg.exe"),
+        ])
+    for cand in candidates:
+        cand = os.path.normpath(cand)
+        if cand and os.path.isfile(cand):
+            return cand
+    return ""
+
+
+def _find_ffprobe() -> str:
+    found = shutil.which("ffprobe")
+    if found and os.path.isfile(found):
+        return found
+    ffm = _find_ffmpeg()
+    if ffm:
+        name = "ffprobe.exe" if sys.platform == "win32" else "ffprobe"
+        sib = os.path.join(os.path.dirname(ffm), name)
+        if os.path.isfile(sib):
+            return sib
+    return ""
+
+
+def _build_avi_header(
+    width: int,
+    height: int,
+    fps: int,
+    has_audio: bool = False,
+    sample_rate: int = 44100,
+    channels: int = 2,
+) -> bytes:
+    """Build single-stream (video) or two-stream (MJPEG video + PCM audio) RIFF/AVI header.
+    Fixed chunk offsets match _patch_avi_header()."""
     us_per_frame = max(16_667, 1_000_000 // max(1, fps))
+    streams = 2 if has_audio else 1
     avih = struct.pack(
         "<IIIIIIIIIIIIII",
         us_per_frame,
@@ -208,13 +311,13 @@ def _build_avi_header(width: int, height: int, fps: int) -> bytes:
         0x00000810,
         0,
         0,
-        1,
+        streams,
         1_048_576,
         width,
         height,
         0, 0, 0, 0,
     )
-    strh = struct.pack(
+    strh_v = struct.pack(
         "<4s4sIHHIIIIIIIIhhhh",
         b"vids",
         b"MJPG",
@@ -231,7 +334,7 @@ def _build_avi_header(width: int, height: int, fps: int) -> bytes:
         0,
         0, 0, width, height,
     )
-    strf = struct.pack(
+    strf_v = struct.pack(
         "<IiiHH4sIiiii",
         40,
         width,
@@ -242,9 +345,36 @@ def _build_avi_header(width: int, height: int, fps: int) -> bytes:
         width * height * 3,
         0, 0, 0, 0,
     )
-    strl_payload = b"strl" + b"strh" + struct.pack("<I", len(strh)) + strh + b"strf" + struct.pack("<I", len(strf)) + strf
-    strl_list = b"LIST" + struct.pack("<I", len(strl_payload)) + strl_payload
-    hdrl_payload = b"hdrl" + b"avih" + struct.pack("<I", len(avih)) + avih + strl_list
+    strl_v_payload = b"strl" + b"strh" + struct.pack("<I", len(strh_v)) + strh_v + b"strf" + struct.pack("<I", len(strf_v)) + strf_v
+    strl_v_list = b"LIST" + struct.pack("<I", len(strl_v_payload)) + strl_v_payload
+
+    strl_a_list = b""
+    if has_audio:
+        block_align = channels * 2
+        byte_rate = sample_rate * block_align
+        strh_a = struct.pack(
+            "<4s4sIHHIIIIIIIIhhhh",
+            b"auds",
+            b"\x01\x00\x00\x00",
+            0,
+            0,
+            0,
+            0,
+            block_align,
+            byte_rate,
+            0,
+            0,
+            65_536,
+            0xFFFFFFFF,
+            block_align,
+            0, 0, 0, 0,
+        )
+        # WAVEFORMATEX (18 bytes)
+        strf_a = struct.pack("<HHIIHHH", 1, channels, sample_rate, byte_rate, block_align, 16, 0)
+        strl_a_payload = b"strl" + b"strh" + struct.pack("<I", len(strh_a)) + strh_a + b"strf" + struct.pack("<I", len(strf_a)) + strf_a
+        strl_a_list = b"LIST" + struct.pack("<I", len(strl_a_payload)) + strl_a_payload
+
+    hdrl_payload = b"hdrl" + b"avih" + struct.pack("<I", len(avih)) + avih + strl_v_list + strl_a_list
     hdrl_list = b"LIST" + struct.pack("<I", len(hdrl_payload)) + hdrl_payload
     riff_hdr = b"RIFF" + struct.pack("<I", 0) + b"AVI "
     movi_hdr = b"LIST" + struct.pack("<I", 0) + b"movi"
@@ -467,6 +597,7 @@ class AviMjpegVideo:
 
     def _parse_strl(self, f, start: int, end: int) -> None:
         p = start
+        stream_type = b""
         while p + 8 <= end:
             f.seek(p)
             ch = f.read(8)
@@ -478,10 +609,11 @@ class AviMjpegVideo:
             if cid == b"strh" and sz >= 48:
                 raw = f.read(48)
                 fcc_type, _, _, _, _, _, scale, rate = struct.unpack("<4s4sIHHIII", raw[:28])
+                stream_type = fcc_type
                 if fcc_type == b"vids":
                     self._parsed_scale = scale
                     self._parsed_rate = rate
-            elif cid == b"strf" and sz >= 16 and (self.width == 0 or self.height == 0):
+            elif cid == b"strf" and sz >= 16 and stream_type == b"vids" and (self.width == 0 or self.height == 0):
                 raw = f.read(16)
                 _, w, h, _, _ = struct.unpack("<IiiHH", raw)
                 if w > 0 and abs(h) > 0:
@@ -550,14 +682,192 @@ class AviMjpegVideo:
             self._cache.clear()
 
 
+class FfmpegVideoReader:
+    """Built-in .mp4/.mkv/.webm reader powered by FFmpeg pipes — requires zero OpenCV (cv2)."""
+
+    def __init__(self, path: str):
+        self.ffmpeg_bin = _find_ffmpeg()
+        if not self.ffmpeg_bin:
+            raise RuntimeError("FFmpeg not found for MP4/MKV playback")
+        self.path = path
+        self.width = 0
+        self.height = 0
+        self.fps = 20.0
+        self.duration_ms = 0
+        self.total_frames = 0
+        self.has_audio = False
+        self._proc: Optional[subprocess.Popen] = None
+        self._next_idx = 0
+        self._lock = threading.Lock()
+        self._cache: OrderedDict[int, QImage] = OrderedDict()
+        self._closed = False
+        self._probe_stream()
+        if self.width <= 0 or self.height <= 0:
+            raise RuntimeError("Could not detect video dimensions")
+
+    def _probe_stream(self) -> None:
+        ffprobe_bin = _find_ffprobe()
+        if ffprobe_bin:
+            try:
+                res = subprocess.run(
+                    [
+                        ffprobe_bin, "-v", "quiet", "-print_format", "json",
+                        "-show_streams", "-show_format", self.path,
+                    ],
+                    capture_output=True, text=True, timeout=8, creationflags=NO_WINDOW,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    info = json.loads(res.stdout)
+                    v_stream = None
+                    for st in info.get("streams", []):
+                        ctype = st.get("codec_type")
+                        if ctype == "video" and v_stream is None:
+                            v_stream = st
+                        elif ctype == "audio":
+                            self.has_audio = True
+                    if v_stream:
+                        self.width = int(v_stream.get("width") or 0)
+                        self.height = int(v_stream.get("height") or 0)
+                        rate_s = str(v_stream.get("avg_frame_rate") or v_stream.get("r_frame_rate") or "20/1")
+                        if "/" in rate_s:
+                            num_s, den_s = rate_s.split("/", 1)
+                            den = float(den_s or 1.0)
+                            if den > 0:
+                                self.fps = max(1.0, min(120.0, float(num_s or 20.0) / den))
+                        else:
+                            self.fps = max(1.0, min(120.0, float(rate_s)))
+                        dur_s = v_stream.get("duration") or (info.get("format") or {}).get("duration") or 0
+                        self.duration_ms = max(100, int(round(float(dur_s) * 1000.0))) if float(dur_s or 0) > 0 else 0
+                        nb_f = int(v_stream.get("nb_frames") or 0)
+                        if nb_f > 0:
+                            self.total_frames = nb_f
+                        elif self.duration_ms > 0:
+                            self.total_frames = max(1, int(round((self.duration_ms / 1000.0) * self.fps)))
+            except Exception:
+                pass
+
+        if self.width <= 0 or self.height <= 0 or self.duration_ms <= 0:
+            try:
+                res = subprocess.run(
+                    [self.ffmpeg_bin, "-hide_banner", "-i", self.path],
+                    capture_output=True, text=True, timeout=8, creationflags=NO_WINDOW,
+                )
+                err = res.stderr or ""
+                if self.width <= 0:
+                    m_dim = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})", err)
+                    if m_dim:
+                        self.width = int(m_dim.group(1))
+                        self.height = int(m_dim.group(2))
+                m_fps = re.search(r"(\d+(?:\.\d+)?)\s*fps\b", err)
+                if m_fps:
+                    self.fps = max(1.0, min(120.0, float(m_fps.group(1))))
+                if self.duration_ms <= 0:
+                    m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err)
+                    if m_dur:
+                        secs = int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3))
+                        self.duration_ms = max(100, int(round(secs * 1000.0)))
+                if "Audio:" in err:
+                    self.has_audio = True
+            except Exception:
+                pass
+
+        if self.duration_ms <= 0:
+            self.duration_ms = 1000
+        if self.total_frames <= 0:
+            self.total_frames = max(1, int(round((self.duration_ms / 1000.0) * self.fps)))
+
+    @property
+    def frames(self) -> int:
+        return self.total_frames
+
+    def frame_index_for_ms(self, t_ms: int) -> int:
+        if self.total_frames <= 0:
+            return 0
+        idx = int(round((max(0, t_ms) / 1000.0) * self.fps))
+        return max(0, min(self.total_frames - 1, idx))
+
+    def _stop_pipe(self) -> None:
+        if self._proc is not None:
+            try:
+                self._proc.kill()
+                self._proc.wait(timeout=0.5)
+            except Exception:
+                pass
+            self._proc = None
+
+    def _start_pipe_at(self, idx: int) -> None:
+        self._stop_pipe()
+        t_sec = max(0.0, idx / max(1.0, self.fps))
+        cmd = [self.ffmpeg_bin, "-v", "error"]
+        if idx > 0:
+            cmd.extend(["-ss", f"{t_sec:.4f}"])
+        cmd.extend([
+            "-i", self.path,
+            "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-vsync", "cfr", "pipe:1",
+        ])
+        self._proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            bufsize=self.width * self.height * 3 * 2, creationflags=NO_WINDOW,
+        )
+        self._next_idx = idx
+
+    def _read_exact(self, n: int) -> Optional[bytes]:
+        if self._proc is None or self._proc.stdout is None:
+            return None
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = self._proc.stdout.read(n - len(buf))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def get_frame(self, idx: int) -> Optional[QImage]:
+        if self._closed or self.total_frames <= 0:
+            return None
+        idx = max(0, min(self.total_frames - 1, idx))
+        with self._lock:
+            cached = self._cache.get(idx)
+            if cached is not None:
+                self._cache.move_to_end(idx)
+                return cached
+            frame_sz = self.width * self.height * 3
+            if self._proc is None or idx < self._next_idx or idx > self._next_idx + 12:
+                self._start_pipe_at(idx)
+
+            result_img: Optional[QImage] = None
+            while self._next_idx <= idx:
+                raw = self._read_exact(frame_sz)
+                if not raw:
+                    self._stop_pipe()
+                    break
+                cur = self._next_idx
+                self._next_idx += 1
+                img = QImage(raw, self.width, self.height, self.width * 3, QImage.Format.Format_RGB888).copy()
+                self._cache[cur] = img
+                while len(self._cache) > 48:
+                    self._cache.popitem(last=False)
+                if cur == idx:
+                    result_img = img
+            return result_img
+
+    def close(self) -> None:
+        self._closed = True
+        with self._lock:
+            self._stop_pipe()
+            self._cache.clear()
+
+
 class OpenCvVideoReader:
-    """Optional reader for .mp4/.mkv/.webm files if OpenCV is installed."""
+    """Optional fallback reader for .mp4/.mkv/.webm files if OpenCV is installed and FFmpeg is absent."""
 
     def __init__(self, path: str):
         import cv2  # type: ignore
 
         self._cv2 = cv2
         self.path = path
+        self.has_audio = False
         self._cap = cv2.VideoCapture(path)
         if not self._cap.isOpened():
             raise RuntimeError("OpenCV failed to open video stream")
@@ -610,8 +920,305 @@ class OpenCvVideoReader:
         self._cache.clear()
 
 
+def _detect_windows_dshow_audio_devices(ffmpeg_bin: str) -> Tuple[List[str], List[str]]:
+    """Return (mics, system_loopbacks) discovered by FFmpeg DirectShow."""
+    mics: List[str] = []
+    loopbacks: List[str] = []
+    if not ffmpeg_bin or sys.platform != "win32":
+        return mics, loopbacks
+    try:
+        res = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
+            capture_output=True, text=True, timeout=4, creationflags=NO_WINDOW,
+        )
+        in_audio = False
+        for line in (res.stderr or "").splitlines():
+            if "(audio)" in line.lower() and '"' in line:
+                m = re.search(r'"([^"]+)"', line)
+                if m:
+                    dev = m.group(1)
+                    dl = dev.lower()
+                    if any(k in dl for k in ("stereo mix", "what u hear", "wave out", "loopback", "cable output", "voicemeeter")):
+                        loopbacks.append(dev)
+                    else:
+                        mics.append(dev)
+            elif "directshow audio devices" in line.lower():
+                in_audio = True
+            elif "directshow video devices" in line.lower():
+                in_audio = False
+            elif in_audio and '"' in line:
+                m = re.search(r'"([^"]+)"', line)
+                if m and "(none)" not in m.group(1).lower():
+                    dev = m.group(1)
+                    dl = dev.lower()
+                    if any(k in dl for k in ("stereo mix", "what u hear", "wave out", "loopback", "cable output", "voicemeeter")):
+                        loopbacks.append(dev)
+                    else:
+                        mics.append(dev)
+    except Exception:
+        pass
+    return mics, loopbacks
+
+
+class _WinmmMicRecorder:
+    """Zero-dependency Windows microphone recorder using winmm.dll waveIn (44.1kHz 16-bit stereo)."""
+
+    def __init__(self, wav_path: str, sample_rate: int = 44100, channels: int = 2):
+        self.wav_path = wav_path
+        self.sample_rate = sample_rate
+        self.channels = channels
+        self.active = False
+        self._stop_ev = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.bytes_captured = 0
+
+    def start(self) -> bool:
+        if sys.platform != "win32":
+            return False
+        self._thread = threading.Thread(target=self._run, name="LowCore-WinmmMic", daemon=True)
+        self._thread.start()
+        for _ in range(15):
+            if self.active or self._stop_ev.is_set():
+                break
+            time.sleep(0.02)
+        return self.active
+
+    def _run(self) -> None:
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            winmm = ctypes.WinDLL("winmm")
+
+            class WAVEFORMATEX(ctypes.Structure):
+                _fields_ = [
+                    ("wFormatTag", wintypes.WORD),
+                    ("nChannels", wintypes.WORD),
+                    ("nSamplesPerSec", wintypes.DWORD),
+                    ("nAvgBytesPerSec", wintypes.DWORD),
+                    ("nBlockAlign", wintypes.WORD),
+                    ("wBitsPerSample", wintypes.WORD),
+                    ("cbSize", wintypes.WORD),
+                ]
+
+            class WAVEHDR(ctypes.Structure):
+                _fields_ = [
+                    ("lpData", ctypes.c_void_p),
+                    ("dwBufferLength", wintypes.DWORD),
+                    ("dwBytesRecorded", wintypes.DWORD),
+                    ("dwUser", ctypes.c_void_p),
+                    ("dwFlags", wintypes.DWORD),
+                    ("dwLoops", wintypes.DWORD),
+                    ("lpNext", ctypes.c_void_p),
+                    ("reserved", ctypes.c_void_p),
+                ]
+
+            block_align = self.channels * 2
+            wfx = WAVEFORMATEX(
+                1, self.channels, self.sample_rate,
+                self.sample_rate * block_align, block_align, 16, 0,
+            )
+            hwi = ctypes.c_void_p()
+            rc = winmm.waveInOpen(ctypes.byref(hwi), 0xFFFFFFFF, ctypes.byref(wfx), 0, 0, 0)
+            if rc != 0:
+                self._stop_ev.set()
+                return
+
+            buf_bytes = (self.sample_rate // 10) * block_align  # 100ms buffers
+            raw_bufs = [(ctypes.c_char * buf_bytes)() for _ in range(4)]
+            hdrs = []
+            for rb in raw_bufs:
+                h = WAVEHDR(ctypes.cast(rb, ctypes.c_void_p), buf_bytes, 0, 0, 0, 0, 0, 0)
+                winmm.waveInPrepareHeader(hwi, ctypes.byref(h), ctypes.sizeof(WAVEHDR))
+                winmm.waveInAddBuffer(hwi, ctypes.byref(h), ctypes.sizeof(WAVEHDR))
+                hdrs.append(h)
+
+            if winmm.waveInStart(hwi) != 0:
+                winmm.waveInClose(hwi)
+                self._stop_ev.set()
+                return
+
+            self.active = True
+            with wave.open(self.wav_path, "wb") as wf:
+                wf.setnchannels(self.channels)
+                wf.setsampwidth(2)
+                wf.setframerate(self.sample_rate)
+                while not self._stop_ev.is_set():
+                    wrote_any = False
+                    for idx, h in enumerate(hdrs):
+                        if h.dwFlags & 0x00000001:  # WHDR_DONE
+                            rec_n = int(h.dwBytesRecorded)
+                            if rec_n > 0:
+                                chunk = bytes(raw_bufs[idx])[:rec_n]
+                                wf.writeframes(chunk)
+                                self.bytes_captured += rec_n
+                            h.dwFlags &= ~0x00000001
+                            h.dwBytesRecorded = 0
+                            winmm.waveInAddBuffer(hwi, ctypes.byref(h), ctypes.sizeof(WAVEHDR))
+                            wrote_any = True
+                    if not wrote_any:
+                        time.sleep(0.015)
+
+            winmm.waveInStop(hwi)
+            winmm.waveInReset(hwi)
+            for h in hdrs:
+                winmm.waveInUnprepareHeader(hwi, ctypes.byref(h), ctypes.sizeof(WAVEHDR))
+            winmm.waveInClose(hwi)
+        except Exception:
+            self._stop_ev.set()
+
+    def stop(self) -> Optional[str]:
+        self._stop_ev.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.5)
+        self.active = False
+        if self.bytes_captured > 0 and os.path.isfile(self.wav_path):
+            return self.wav_path
+        return None
+
+
+class _AudioCaptureSession:
+    """Captures 44.1kHz stereo PCM WAV using FFmpeg or Windows waveIn fallback."""
+
+    def __init__(self, wav_path: str, source: str = "mic", ffmpeg_bin: str = ""):
+        self.wav_path = wav_path
+        self.source = source
+        self.ffmpeg_bin = ffmpeg_bin or _find_ffmpeg()
+        self._proc: Optional[subprocess.Popen] = None
+        self._winmm: Optional[_WinmmMicRecorder] = None
+        self.active = False
+
+    def start(self) -> bool:
+        if self.source == "none":
+            return False
+        if self.ffmpeg_bin and self._start_ffmpeg():
+            self.active = True
+            return True
+        if sys.platform == "win32" and self.source in ("mic", "both"):
+            wm = _WinmmMicRecorder(self.wav_path)
+            if wm.start():
+                self._winmm = wm
+                self.active = True
+                return True
+        return False
+
+    def _start_ffmpeg(self) -> bool:
+        cmd: List[str] = []
+        if sys.platform == "win32":
+            mics, loopbacks = _detect_windows_dshow_audio_devices(self.ffmpeg_bin)
+            in_args: List[str] = []
+            if self.source == "both" and mics and loopbacks:
+                in_args = [
+                    "-f", "dshow", "-i", f"audio={mics[0]}",
+                    "-f", "dshow", "-i", f"audio={loopbacks[0]}",
+                    "-filter_complex", "amix=inputs=2:duration=longest:dropout_transition=0",
+                ]
+            elif self.source == "system" and loopbacks:
+                in_args = ["-f", "dshow", "-i", f"audio={loopbacks[0]}"]
+            elif mics:
+                in_args = ["-f", "dshow", "-i", f"audio={mics[0]}"]
+            elif loopbacks:
+                in_args = ["-f", "dshow", "-i", f"audio={loopbacks[0]}"]
+            if not in_args:
+                return False
+            cmd = [self.ffmpeg_bin, "-y", "-v", "error"] + in_args + [
+                "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", self.wav_path,
+            ]
+        elif sys.platform == "darwin":
+            cmd = [
+                self.ffmpeg_bin, "-y", "-v", "error",
+                "-f", "avfoundation", "-i", ":0",
+                "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", self.wav_path,
+            ]
+        else:
+            dev = "default.monitor" if self.source == "system" else "default"
+            cmd = [
+                self.ffmpeg_bin, "-y", "-v", "error",
+                "-f", "pulse", "-i", dev,
+                "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", self.wav_path,
+            ]
+        try:
+            self._proc = subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=NO_WINDOW,
+            )
+            time.sleep(0.12)
+            if self._proc.poll() is not None:
+                self._proc = None
+                return False
+            return True
+        except Exception:
+            self._proc = None
+            return False
+
+    def stop(self) -> Optional[str]:
+        if self._winmm is not None:
+            out = self._winmm.stop()
+            self._winmm = None
+            self.active = False
+            return out
+        if self._proc is not None:
+            try:
+                if self._proc.poll() is None:
+                    if self._proc.stdin:
+                        try:
+                            self._proc.stdin.write(b"q\n")
+                            self._proc.stdin.flush()
+                        except Exception:
+                            pass
+                    try:
+                        self._proc.wait(timeout=2.5)
+                    except subprocess.TimeoutExpired:
+                        self._proc.terminate()
+                        try:
+                            self._proc.wait(timeout=1.5)
+                        except subprocess.TimeoutExpired:
+                            self._proc.kill()
+            except Exception:
+                pass
+            self._proc = None
+        self.active = False
+        if os.path.isfile(self.wav_path) and os.path.getsize(self.wav_path) > 44:
+            return self.wav_path
+        return None
+
+
+def _draw_cursor_on_qimage(img: QImage, screen_geom, cursor_global: QPoint) -> QImage:
+    """Composite a crisp desktop cursor onto the captured screen QImage."""
+    try:
+        rx = cursor_global.x() - screen_geom.left()
+        ry = cursor_global.y() - screen_geom.top()
+        if not (0 <= rx < screen_geom.width() and 0 <= ry < screen_geom.height()):
+            return img
+        sx = (rx * img.width()) / float(max(1, screen_geom.width()))
+        sy = (ry * img.height()) / float(max(1, screen_geom.height()))
+        p = QPainter(img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        poly = [
+            QPointF(sx, sy),
+            QPointF(sx, sy + 16.0),
+            QPointF(sx + 4.5, sy + 12.0),
+            QPointF(sx + 8.5, sy + 18.5),
+            QPointF(sx + 10.8, sy + 17.2),
+            QPointF(sx + 7.0, sy + 10.8),
+            QPointF(sx + 12.0, sy + 10.2),
+        ]
+        path = QPainterPath()
+        path.moveTo(poly[0])
+        for pt in poly[1:]:
+            path.lineTo(pt)
+        path.closeSubpath()
+        p.setPen(QPen(QColor("#0F172A"), 1.6))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawPath(path)
+        p.end()
+    except Exception:
+        pass
+    return img
+
+
 class LauncherScreenRecorder:
-    """Zero-GUI-lag Motion-JPEG .avi screen recorder: all scaling & JPEG compression runs off-thread."""
+    """Zero-GUI-lag screen + audio recorder writing MP4, MKV, or Motion-JPEG AVI."""
 
     def __init__(
         self,
@@ -620,33 +1227,53 @@ class LauncherScreenRecorder:
         fps: int = 20,
         max_height: int = 720,
         quality: int = 78,
+        video_format: str = "mp4",
+        audio_enabled: bool = True,
+        audio_source: str = "mic",
+        audio_bitrate: int = 192,
     ):
         self.replay_dir = replay_dir
         self.instance_label = instance_label
         self.fps = max(10, min(60, int(fps)))
         self.max_height = int(max_height)  # 0 = Native
         self.quality = max(50, min(96, int(quality)))
+        fmt = str(video_format or "mp4").strip().lower()
+        self.video_format = fmt if fmt in ("mp4", "avi", "mkv") else "mp4"
+        self.audio_enabled = bool(audio_enabled) and (str(audio_source or "mic").lower() != "none")
+        self.audio_source = str(audio_source or "mic").lower() if self.audio_enabled else "none"
+        self.audio_bitrate = max(64, min(320, int(audio_bitrate)))
+        self._ffmpeg_bin = _find_ffmpeg()
+
         os.makedirs(self.replay_dir, exist_ok=True)
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"screen_{stamp}.avi"
+        stem = f"screen_{stamp}"
         suf = 1
-        while os.path.exists(os.path.join(self.replay_dir, fname)):
-            fname = f"screen_{stamp}_{suf}.avi"
+        while any(os.path.exists(os.path.join(self.replay_dir, f"{stem}{e}")) for e in (".mp4", ".avi", ".mkv")):
+            stem = f"screen_{stamp}_{suf}"
             suf += 1
-        self.file_name = fname
-        self.final_path = os.path.join(self.replay_dir, fname)
-        self.tmp_path = self.final_path + ".tmp"
+        self.stem = stem
+        self.avi_tmp_path = os.path.join(self.replay_dir, f"{stem}.raw.avi.tmp")
+        self.wav_tmp_path = os.path.join(self.replay_dir, f"{stem}.audio.wav.tmp")
+        self.final_path = os.path.join(self.replay_dir, f"{stem}.avi")
+        self.file_name = f"{stem}.avi"
+
         self.width = 0
         self.height = 0
         self.frame_count = 0
         self.dropped_frames = 0
         self.bytes_written = 0
+        self.has_audio = False
         self.actual_fps = float(self.fps)
         self.started_ms = int(time.time() * 1000)
         self._t0 = time.monotonic()
-        # Store raw QImage frames so the GUI thread NEVER pays resize or JPEG encode cost!
-        self._q: "queue.Queue[Optional[QImage]]" = queue.Queue(maxsize=10)
+        self._stop_mono: Optional[float] = None
+        self._q: "queue.Queue[Optional[QImage]]" = queue.Queue(maxsize=12)
         self._stop = False
+        self._audio_cap: Optional[_AudioCaptureSession] = None
+        if self.audio_enabled:
+            ac = _AudioCaptureSession(self.wav_tmp_path, source=self.audio_source, ffmpeg_bin=self._ffmpeg_bin)
+            if ac.start():
+                self._audio_cap = ac
         self._thread = threading.Thread(target=self._writer_loop, name="LowCore-LauncherRec", daemon=True)
         self._thread.start()
 
@@ -668,7 +1295,6 @@ class LauncherScreenRecorder:
         try:
             self._q.put_nowait(img)
         except queue.Full:
-            # Drop oldest queued frame to stay realtime without ever blocking UI
             try:
                 self._q.get_nowait()
                 self.dropped_frames += 1
@@ -680,11 +1306,13 @@ class LauncherScreenRecorder:
                 self.dropped_frames += 1
 
     def elapsed_ms(self) -> int:
-        return max(0, int((time.monotonic() - self._t0) * 1000.0))
+        end_t = self._stop_mono if self._stop_mono is not None else time.monotonic()
+        return max(0, int((end_t - self._t0) * 1000.0))
 
     def stop(self) -> Optional[str]:
         if self._stop:
             return self.final_path if os.path.isfile(self.final_path) else None
+        self._stop_mono = time.monotonic()
         self._stop = True
         try:
             self._q.put(None, timeout=1.0)
@@ -698,8 +1326,94 @@ class LauncherScreenRecorder:
                 self._q.put_nowait(None)
             except queue.Full:
                 pass
-        self._thread.join(timeout=5.0)
+        self._thread.join(timeout=60.0)
         return self.final_path if os.path.isfile(self.final_path) else None
+
+    def _mux_pure_python_avi_with_wav(self, raw_avi: str, wav_path: str, out_avi: str, eff_fps: int) -> bool:
+        """Merge raw MJPEG AVI video frames + 16-bit PCM WAV into a valid 2-stream RIFF/AVI."""
+        try:
+            vid_reader = AviMjpegVideo(raw_avi, start_prefetch=False)
+            v_frames = list(vid_reader.frames)
+            vw, vh = vid_reader.width or self.width, vid_reader.height or self.height
+            v_fp = open(raw_avi, "rb", buffering=65536)
+            wf = wave.open(wav_path, "rb")
+            sr = wf.getframerate()
+            ch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            pcm_all = wf.readframes(wf.getnframes())
+            wf.close()
+            if sw != 2 or not v_frames or not pcm_all:
+                vid_reader.close()
+                v_fp.close()
+                return False
+
+            hdr = _build_avi_header(vw, vh, max(1, eff_fps), has_audio=True, sample_rate=sr, channels=ch)
+            movi_size_pos = len(hdr) - 8
+            movi_type_pos = len(hdr) - 4
+            bytes_per_frame_audio = int(round((sr * ch * 2) / float(max(1, eff_fps))))
+            block_align = ch * 2
+            bytes_per_frame_audio = max(block_align, (bytes_per_frame_audio // block_align) * block_align)
+
+            tmp_out = out_avi + ".mux.tmp"
+            index: List[Tuple[bytes, int, int]] = []
+            with open(tmp_out, "wb", buffering=131072) as out:
+                out.write(hdr)
+                bytes_written = len(hdr)
+                a_cursor = 0
+                for idx, (v_off, v_sz) in enumerate(v_frames):
+                    v_fp.seek(v_off)
+                    jpg = v_fp.read(v_sz)
+                    v_rel = bytes_written - movi_type_pos
+                    out.write(b"00dc" + struct.pack("<I", len(jpg)))
+                    out.write(jpg)
+                    bytes_written += 8 + len(jpg)
+                    if len(jpg) & 1:
+                        out.write(b"\x00")
+                        bytes_written += 1
+                    index.append((b"00dc", v_rel, len(jpg)))
+
+                    end_a = len(pcm_all) if idx == len(v_frames) - 1 else min(len(pcm_all), a_cursor + bytes_per_frame_audio)
+                    achunk = pcm_all[a_cursor:end_a]
+                    a_cursor = end_a
+                    if achunk:
+                        a_rel = bytes_written - movi_type_pos
+                        out.write(b"01wb" + struct.pack("<I", len(achunk)))
+                        out.write(achunk)
+                        bytes_written += 8 + len(achunk)
+                        if len(achunk) & 1:
+                            out.write(b"\x00")
+                            bytes_written += 1
+                        index.append((b"01wb", a_rel, len(achunk)))
+
+                movi_end = bytes_written
+                out.write(b"idx1" + struct.pack("<I", len(index) * 16))
+                bytes_written += 8
+                for ckid, off_rel, sz in index:
+                    out.write(struct.pack("<4sIII", ckid, 0x00000010, off_rel, sz))
+                    bytes_written += 16
+                out.flush()
+
+            vid_reader.close()
+            v_fp.close()
+
+            us_per_frame = max(16_667, min(1_000_000, 1_000_000 // max(1, eff_fps)))
+            with open(tmp_out, "r+b") as raf:
+                raf.seek(4)
+                raf.write(struct.pack("<I", bytes_written - 8))
+                raf.seek(32)
+                raf.write(struct.pack("<I", us_per_frame))
+                raf.seek(32 + 16)
+                raf.write(struct.pack("<I", len(v_frames)))
+                raf.seek(108 + 24)
+                raf.write(struct.pack("<I", max(1000, eff_fps * 1000)))
+                raf.seek(108 + 32)
+                raf.write(struct.pack("<I", len(v_frames)))
+                raf.seek(movi_size_pos)
+                raf.write(struct.pack("<I", movi_end - movi_type_pos))
+            os.replace(tmp_out, out_avi)
+            return True
+        except Exception:
+            return False
 
     def _writer_loop(self) -> None:
         hdr = b""
@@ -711,7 +1425,7 @@ class LauncherScreenRecorder:
         qbuf = QBuffer()
         qbuf.open(QIODevice.OpenModeFlag.WriteOnly)
         try:
-            with open(self.tmp_path, "wb", buffering=131072) as fp:
+            with open(self.avi_tmp_path, "wb", buffering=131072) as fp:
                 while True:
                     img = self._q.get()
                     if img is None:
@@ -757,19 +1471,21 @@ class LauncherScreenRecorder:
 
                 if frames > 0:
                     movi_end = bytes_written
-                    idx_hdr = b"idx1" + struct.pack("<I", len(index) * 16)
-                    fp.write(idx_hdr)
+                    fp.write(b"idx1" + struct.pack("<I", len(index) * 16))
                     bytes_written += 8
                     for off_rel, sz in index:
                         fp.write(struct.pack("<4sIII", b"00dc", 0x00000010, off_rel, sz))
                         bytes_written += 16
                     fp.flush()
 
+            wav_ready = self._audio_cap.stop() if self._audio_cap is not None else None
+
             if frames > 0:
-                dur_ms = max(100, self.elapsed_ms())
-                us_per_frame = max(16_667, min(250_000, (dur_ms * 1000) // frames))
-                eff_rate = max(1000, min(120000, int(round((frames * 1_000_000.0) / dur_ms))))
-                with open(self.tmp_path, "r+b") as raf:
+                dur_ms = max(250, self.elapsed_ms())
+                us_per_frame = max(16_667, min(1_000_000, (dur_ms * 1000) // frames))
+                real_fps = max(1.0, (frames * 1000.0) / float(dur_ms))
+                eff_rate = max(1000, int(round(real_fps * 1000.0)))
+                with open(self.avi_tmp_path, "r+b") as raf:
                     raf.seek(4)
                     raf.write(struct.pack("<I", bytes_written - 8))
                     raf.seek(32)
@@ -782,19 +1498,66 @@ class LauncherScreenRecorder:
                     raf.write(struct.pack("<I", frames))
                     raf.seek(movi_size_pos)
                     raf.write(struct.pack("<I", movi_end - movi_type_pos))
-                os.replace(self.tmp_path, self.final_path)
+
+                target_ext = f".{self.video_format}"
+                converted = False
+                if self._ffmpeg_bin and (self.video_format in ("mp4", "mkv") or wav_ready):
+                    out_target = os.path.join(self.replay_dir, f"{self.stem}{target_ext}")
+                    crf = {65: "28", 78: "23", 88: "19", 95: "15"}.get(self.quality, "22")
+                    cmd = [self._ffmpeg_bin, "-y", "-v", "error", "-i", self.avi_tmp_path]
+                    if wav_ready:
+                        cmd.extend(["-i", wav_ready])
+                    if self.video_format in ("mp4", "mkv"):
+                        cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", crf, "-pix_fmt", "yuv420p"])
+                    else:
+                        cmd.extend(["-c:v", "copy"])
+                    if wav_ready:
+                        a_codec = "pcm_s16le" if self.video_format == "avi" else "aac"
+                        cmd.extend(["-c:a", a_codec])
+                        if a_codec == "aac":
+                            cmd.extend(["-b:a", f"{self.audio_bitrate}k"])
+                        cmd.append("-shortest")
+                    else:
+                        cmd.append("-an")
+                    if self.video_format == "mp4":
+                        cmd.extend(["-movflags", "+faststart"])
+                    cmd.append(out_target)
+                    try:
+                        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90, creationflags=NO_WINDOW)
+                        if res.returncode == 0 and os.path.isfile(out_target) and os.path.getsize(out_target) > 0:
+                            self.final_path = out_target
+                            self.file_name = os.path.basename(out_target)
+                            self.has_audio = bool(wav_ready)
+                            converted = True
+                    except Exception:
+                        converted = False
+
+                if not converted:
+                    avi_out = os.path.join(self.replay_dir, f"{self.stem}.avi")
+                    if wav_ready and self._mux_pure_python_avi_with_wav(self.avi_tmp_path, wav_ready, avi_out, max(1, int(round(real_fps)))):
+                        self.has_audio = True
+                    else:
+                        os.replace(self.avi_tmp_path, avi_out)
+                        self.has_audio = False
+                    self.final_path = avi_out
+                    self.file_name = os.path.basename(avi_out)
+
+                actual_ext = os.path.splitext(self.final_path)[1].lower().lstrip(".") or "avi"
                 meta = {
-                    "format": "avi",
+                    "format": actual_ext,
                     "file": self.file_name,
                     "world": self.instance_label,
                     "player": "Desktop Screen",
                     "startedAt": self.started_ms,
                     "durationMs": dur_ms,
-                    "hz": self.fps,
-                    "fps": self.fps,
+                    "hz": max(1, int(round(real_fps))),
+                    "fps": max(1, int(round(real_fps))),
                     "width": self.width,
                     "height": self.height,
                     "frames": frames,
+                    "hasAudio": self.has_audio,
+                    "audioSource": self.audio_source if self.has_audio else "none",
+                    "audioBitrate": self.audio_bitrate if self.has_audio else 0,
                     "events": 0,
                     "hits": 0,
                     "pops": 0,
@@ -806,19 +1569,18 @@ class LauncherScreenRecorder:
                     "droppedFrames": self.dropped_frames,
                     "eventsList": [],
                 }
-                stem = os.path.splitext(self.file_name)[0]
-                with open(os.path.join(self.replay_dir, f"{stem}.meta.json"), "w", encoding="utf-8") as mf:
+                with open(os.path.join(self.replay_dir, f"{self.stem}.meta.json"), "w", encoding="utf-8") as mf:
                     json.dump(meta, mf, indent=2)
-            elif os.path.isfile(self.tmp_path):
-                os.remove(self.tmp_path)
         except Exception:
-            if os.path.isfile(self.tmp_path):
-                try:
-                    os.remove(self.tmp_path)
-                except OSError:
-                    pass
+            pass
         finally:
             qbuf.close()
+            for tmp_p in (self.avi_tmp_path, self.wav_tmp_path):
+                if os.path.isfile(tmp_p):
+                    try:
+                        os.remove(tmp_p)
+                    except OSError:
+                        pass
 
 
 class RecordingIndicatorOverlay(QWidget):
@@ -1097,6 +1859,7 @@ def list_instance_replays(instance_dir: str) -> List[Dict[str, Any]]:
                 "width": w,
                 "height": h,
                 "frames": frames,
+                "hasAudio": bool(meta.get("hasAudio", False)),
                 "hits": int(meta.get("hits") or 0),
                 "pops": int(meta.get("pops") or 0),
                 "kills": int(meta.get("kills") or 0),
@@ -1136,14 +1899,26 @@ class _ClipOpenWorker(QThread):
 
     def run(self) -> None:
         ext = self.clip.get("ext", "")
+        fp = self.clip["path"]
         reader = None
         first_frame: Optional[QImage] = None
         err_msg = ""
         try:
-            if ext == "avi":
-                reader = AviMjpegVideo(self.clip["path"], start_prefetch=True)
+            # Sniff container header first so misnamed AVI-inside-.mp4 files load seamlessly
+            hdr = b""
+            try:
+                with open(fp, "rb") as hf:
+                    hdr = hf.read(12)
+            except OSError:
+                hdr = b""
+            is_riff_avi = len(hdr) >= 12 and hdr[0:4] == b"RIFF" and hdr[8:12] == b"AVI "
+            if is_riff_avi or ext == "avi":
+                reader = AviMjpegVideo(fp, start_prefetch=True)
             elif ext in ("mp4", "mkv", "webm"):
-                reader = OpenCvVideoReader(self.clip["path"])
+                if _find_ffmpeg():
+                    reader = FfmpegVideoReader(fp)
+                else:
+                    reader = OpenCvVideoReader(fp)
         except Exception as exc:
             err_msg = f"Could not read video frames ({exc}). Click 'Open Video' below to launch it in your media player."
             reader = None
@@ -1313,7 +2088,7 @@ class ReplayVideoPlayerWidget(QWidget):
             p.drawText(r.adjusted(28, 20, -28, -20), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, msg)
 
         if self._is_recording:
-            badge_txt = f"REC  {_fmt_dur(self._rec_elapsed_ms)}  ·  {self._rec_frames} frames  ·  Saving .avi (Indicator Excluded)"
+            badge_txt = f"REC  {_fmt_dur(self._rec_elapsed_ms)}  ·  {self._rec_frames} frames  ·  Capturing Screen (Indicator Excluded)"
             p.setFont(_rfont(9, 800))
             bw = p.fontMetrics().horizontalAdvance(badge_txt) + 34.0
             brect = QRectF(r.left() + 14.0, r.top() + 14.0, bw, 30.0)
@@ -1386,8 +2161,21 @@ class ReplayVaultView(QWidget):
         self._play_timer.timeout.connect(self._on_play_tick)
 
         self._rec_timer = QTimer(self)
-        self._rec_timer.setInterval(max(16, 1000 // max(10, int(self._rec_settings["fps"]))))
+        self._rec_timer.setSingleShot(True)
         self._rec_timer.timeout.connect(self._on_rec_tick)
+
+        self._audio_muted = False
+        self._audio_player = None
+        self._audio_output = None
+        if HAS_QT_MEDIA and QMediaPlayer is not None and QAudioOutput is not None:
+            try:
+                self._audio_output = QAudioOutput(self)
+                self._audio_output.setVolume(1.0)
+                self._audio_player = QMediaPlayer(self)
+                self._audio_player.setAudioOutput(self._audio_output)
+            except Exception:
+                self._audio_player = None
+                self._audio_output = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(32, 18, 32, 22)
@@ -1464,7 +2252,7 @@ class ReplayVaultView(QWidget):
 
         self._opt_labels: List[QLabel] = []
 
-        def _add_opt_dd(col: int, caption: str, items: List[Tuple[str, Any]]) -> AnimatedDropdown:
+        def _add_opt_dd(row_i: int, col: int, caption: str, items: List[Tuple[str, Any]]) -> AnimatedDropdown:
             lbl = QLabel(caption)
             lbl.setFont(_rfont(8, 700))
             self._opt_labels.append(lbl)
@@ -1472,62 +2260,83 @@ class ReplayVaultView(QWidget):
             dd.setFixedHeight(32)
             for label_s, data_v in items:
                 dd.addItem(label_s, data_v)
-            og.addWidget(lbl, 0, col)
-            og.addWidget(dd, 1, col)
+            og.addWidget(lbl, row_i * 2, col)
+            og.addWidget(dd, row_i * 2 + 1, col)
             return dd
 
-        self.dd_fps = _add_opt_dd(0, "CAPTURE FPS", [
+        self.dd_fps = _add_opt_dd(0, 0, "CAPTURE FPS", [
             ("15 FPS (Ultra Light)", 15),
             ("20 FPS (Low Overhead)", 20),
             ("30 FPS (Smooth)", 30),
             ("60 FPS (Pro)", 60),
         ])
-        self.dd_res = _add_opt_dd(1, "RESOLUTION", [
+        self.dd_res = _add_opt_dd(0, 1, "RESOLUTION", [
             ("480p (Lightweight)", 480),
             ("720p HD (Balanced)", 720),
             ("1080p Full HD", 1080),
             ("Native Window/Screen", 0),
         ])
-        self.dd_qual = _add_opt_dd(2, "COMPRESSION QUALITY", [
+        self.dd_qual = _add_opt_dd(0, 2, "COMPRESSION QUALITY", [
             ("Light (65% — Smallest)", 65),
             ("Balanced (78%)", 78),
             ("High (88%)", 88),
             ("Ultra (95% — Max Crisp)", 95),
         ])
-        self.dd_ind_pos = _add_opt_dd(3, "REC INDICATOR CORNER", [
+        self.dd_format = _add_opt_dd(0, 3, "OUTPUT FORMAT", [
+            ("MP4 (H.264 + AAC)", "mp4"),
+            ("AVI (Zero-Lag MJPEG)", "avi"),
+            ("MKV (Matroska)", "mkv"),
+        ])
+
+        self.dd_audio_src = _add_opt_dd(1, 0, "AUDIO SOURCE", [
+            ("Microphone", "mic"),
+            ("Desktop Audio", "system"),
+            ("Mic + Desktop", "both"),
+            ("Muted (Video Only)", "none"),
+        ])
+        self.dd_audio_bitrate = _add_opt_dd(1, 1, "AUDIO BITRATE", [
+            ("128 kbps (Compact)", 128),
+            ("192 kbps (Standard)", 192),
+            ("256 kbps (High)", 256),
+            ("320 kbps (Studio)", 320),
+        ])
+        self.dd_ind_pos = _add_opt_dd(1, 2, "REC INDICATOR CORNER", [
             ("Top Right", "top_right"),
             ("Top Left", "top_left"),
             ("Bottom Right", "bottom_right"),
             ("Bottom Left", "bottom_left"),
         ])
-        self.dd_ind_style = _add_opt_dd(4, "INDICATOR STYLE", [
+        self.dd_ind_style = _add_opt_dd(1, 3, "INDICATOR STYLE", [
             ("HUD Pill Badge", "pill"),
             ("Compact Timer", "compact"),
             ("Detailed Studio", "detailed"),
         ])
         oc_l.addLayout(og)
 
-        chk_row = QHBoxLayout()
-        chk_row.setSpacing(14)
-        self._opt_checks: List[QCheckBox] = []
+        sw_grid = QGridLayout()
+        sw_grid.setHorizontalSpacing(18)
+        sw_grid.setVerticalSpacing(6)
+        self._opt_switches: List[AnimatedToggleSwitch] = []
 
-        def _make_chk(txt: str) -> QCheckBox:
-            cb = QCheckBox(txt)
-            cb.setFont(_rfont(8, 600))
-            self._opt_checks.append(cb)
-            chk_row.addWidget(cb)
-            return cb
+        def _make_switch(row_i: int, col_i: int, txt: str) -> AnimatedToggleSwitch:
+            sw = AnimatedToggleSwitch(txt, self._theme)
+            self._opt_switches.append(sw)
+            sw_grid.addWidget(sw, row_i, col_i)
+            return sw
 
-        self.chk_show_ind = _make_chk("Show Unrecorded REC Indicator")
-        self.chk_ind_timer = _make_chk("Timer")
-        self.chk_ind_fps = _make_chk("FPS")
-        self.chk_ind_size = _make_chk("Size / Frames")
-        self.chk_ind_stats = _make_chk("Dropped Stats")
-        self.chk_bg_rec = _make_chk("Record Across Tabs")
-        self.chk_live_prev = _make_chk("Live Preview")
-        self.chk_auto_rec = _make_chk("In-Game Auto-Record")
-        chk_row.addStretch(1)
-        oc_l.addLayout(chk_row)
+        self.sw_audio_enabled = _make_switch(0, 0, "Record Audio")
+        self.sw_capture_cursor = _make_switch(0, 1, "Capture Mouse Cursor")
+        self.sw_bg_rec = _make_switch(0, 2, "Record Across Tabs")
+        self.sw_live_prev = _make_switch(0, 3, "Live Preview")
+
+        self.sw_show_ind = _make_switch(1, 0, "Unrecorded REC HUD")
+        self.sw_ind_timer = _make_switch(1, 1, "HUD Timer")
+        self.sw_ind_fps = _make_switch(1, 2, "HUD FPS")
+        self.sw_ind_size = _make_switch(1, 3, "HUD Size / Frames")
+
+        self.sw_ind_stats = _make_switch(2, 0, "HUD Dropped Stats")
+        self.sw_auto_rec = _make_switch(2, 1, "In-Game Auto-Record")
+        oc_l.addLayout(sw_grid)
 
         self._opts_hint = QLabel(
             "Settings sync automatically to Minecraft (config/lowcore_recorder.json). "
@@ -1540,10 +2349,13 @@ class ReplayVaultView(QWidget):
         root.addWidget(self._opts_card)
 
         self._sync_options_ui()
-        for dd in (self.dd_fps, self.dd_res, self.dd_qual, self.dd_ind_pos, self.dd_ind_style):
+        for dd in (
+            self.dd_fps, self.dd_res, self.dd_qual, self.dd_format,
+            self.dd_audio_src, self.dd_audio_bitrate, self.dd_ind_pos, self.dd_ind_style,
+        ):
             dd.currentIndexChanged.connect(lambda _i=0: self._on_recorder_option_changed())
-        for cb in self._opt_checks:
-            cb.toggled.connect(lambda _c=False: self._on_recorder_option_changed())
+        for sw in self._opt_switches:
+            sw.toggled.connect(lambda _c=False: self._on_recorder_option_changed())
 
         # Body Split: Clips Sidebar + Video Stage & Controls
         body = QHBoxLayout()
@@ -1632,6 +2444,14 @@ class ReplayVaultView(QWidget):
         self.btn_speed.clicked.connect(self._cycle_speed)
         ctrl_row.addWidget(self.btn_speed)
 
+        self.btn_mute = QPushButton("Audio On")
+        self.btn_mute.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mute.setFixedHeight(32)
+        self.btn_mute.clicked.connect(self._toggle_mute)
+        if not HAS_QT_MEDIA:
+            self.btn_mute.hide()
+        ctrl_row.addWidget(self.btn_mute)
+
         self.scrub = QSlider(Qt.Orientation.Horizontal)
         self.scrub.setRange(0, 1000)
         self.scrub.sliderPressed.connect(self._on_scrub_start)
@@ -1694,20 +2514,25 @@ class ReplayVaultView(QWidget):
                 (self.dd_fps, s["fps"]),
                 (self.dd_res, s["resolution"]),
                 (self.dd_qual, s["quality"]),
+                (self.dd_format, s["video_format"]),
+                (self.dd_audio_src, s["audio_source"]),
+                (self.dd_audio_bitrate, s["audio_bitrate"]),
                 (self.dd_ind_pos, s["indicator_pos"]),
                 (self.dd_ind_style, s["indicator_style"]),
             ):
                 idx = dd.findData(val)
                 if idx >= 0:
                     dd.setCurrentIndex(idx)
-            self.chk_show_ind.setChecked(bool(s["show_indicator"]))
-            self.chk_ind_timer.setChecked(bool(s["show_timer"]))
-            self.chk_ind_fps.setChecked(bool(s["show_fps"]))
-            self.chk_ind_size.setChecked(bool(s["show_size"]))
-            self.chk_ind_stats.setChecked(bool(s["show_stats"]))
-            self.chk_bg_rec.setChecked(bool(s["background_rec"]))
-            self.chk_live_prev.setChecked(bool(s["live_preview"]))
-            self.chk_auto_rec.setChecked(bool(s["auto_record"]))
+            self.sw_audio_enabled.setChecked(bool(s["audio_enabled"]))
+            self.sw_capture_cursor.setChecked(bool(s["capture_cursor"]))
+            self.sw_show_ind.setChecked(bool(s["show_indicator"]))
+            self.sw_ind_timer.setChecked(bool(s["show_timer"]))
+            self.sw_ind_fps.setChecked(bool(s["show_fps"]))
+            self.sw_ind_size.setChecked(bool(s["show_size"]))
+            self.sw_ind_stats.setChecked(bool(s["show_stats"]))
+            self.sw_bg_rec.setChecked(bool(s["background_rec"]))
+            self.sw_live_prev.setChecked(bool(s["live_preview"]))
+            self.sw_auto_rec.setChecked(bool(s["auto_record"]))
         finally:
             self._syncing_opts = False
 
@@ -1717,20 +2542,42 @@ class ReplayVaultView(QWidget):
     def _on_recorder_option_changed(self) -> None:
         if self._syncing_opts:
             return
+        audio_src = str(self.dd_audio_src.currentData() or "mic")
+        audio_on = self.sw_audio_enabled.isChecked()
+        if not audio_on and audio_src != "none":
+            pass
+        elif audio_src == "none" and audio_on and self.sender() is self.dd_audio_src:
+            audio_on = False
+            self._syncing_opts = True
+            self.sw_audio_enabled.setChecked(False)
+            self._syncing_opts = False
+        elif audio_src == "none" and audio_on and self.sender() is self.sw_audio_enabled:
+            audio_src = "mic"
+            self._syncing_opts = True
+            idx = self.dd_audio_src.findData("mic")
+            if idx >= 0:
+                self.dd_audio_src.setCurrentIndex(idx)
+            self._syncing_opts = False
+
         self._rec_settings = normalize_recorder_settings({
             "fps": self.dd_fps.currentData(),
             "resolution": self.dd_res.currentData(),
             "quality": self.dd_qual.currentData(),
+            "video_format": self.dd_format.currentData(),
+            "audio_enabled": audio_on,
+            "audio_source": audio_src,
+            "audio_bitrate": self.dd_audio_bitrate.currentData(),
+            "capture_cursor": self.sw_capture_cursor.isChecked(),
             "indicator_pos": self.dd_ind_pos.currentData(),
             "indicator_style": self.dd_ind_style.currentData(),
-            "show_indicator": self.chk_show_ind.isChecked(),
-            "show_timer": self.chk_ind_timer.isChecked(),
-            "show_fps": self.chk_ind_fps.isChecked(),
-            "show_size": self.chk_ind_size.isChecked(),
-            "show_stats": self.chk_ind_stats.isChecked(),
-            "background_rec": self.chk_bg_rec.isChecked(),
-            "live_preview": self.chk_live_prev.isChecked(),
-            "auto_record": self.chk_auto_rec.isChecked(),
+            "show_indicator": self.sw_show_ind.isChecked(),
+            "show_timer": self.sw_ind_timer.isChecked(),
+            "show_fps": self.sw_ind_fps.isChecked(),
+            "show_size": self.sw_ind_size.isChecked(),
+            "show_stats": self.sw_ind_stats.isChecked(),
+            "background_rec": self.sw_bg_rec.isChecked(),
+            "live_preview": self.sw_live_prev.isChecked(),
+            "auto_record": self.sw_auto_rec.isChecked(),
         })
         if self._cfg is not None:
             try:
@@ -1746,7 +2593,6 @@ class ReplayVaultView(QWidget):
         except Exception:
             pass
         if self._recorder is not None:
-            self._rec_timer.setInterval(max(16, 1000 // max(10, int(self._rec_settings["fps"]))))
             if self._rec_settings["show_indicator"]:
                 if self._indicator is None:
                     self._show_indicator_overlay()
@@ -1764,6 +2610,7 @@ class ReplayVaultView(QWidget):
             self._playing = False
             self.player.set_playing(False)
             self._play_timer.stop()
+            self._pause_audio()
             self.btn_play.setText("Play")
         # Pause video preview repaints while tab is hidden, but keep background screen recording if enabled!
         if self._recorder is not None and not self._rec_settings.get("background_rec", True):
@@ -1772,6 +2619,7 @@ class ReplayVaultView(QWidget):
     def shutdown_workers(self) -> None:
         self._play_timer.stop()
         self._playing = False
+        self._stop_audio()
         if self._recorder is not None:
             self._stop_screen_recording(silent=True)
         self._hide_indicator_overlay()
@@ -1788,6 +2636,7 @@ class ReplayVaultView(QWidget):
                 setattr(self, attr, None)
 
     def _close_reader(self) -> None:
+        self._stop_audio()
         if self._reader is not None:
             try:
                 self._reader.close()
@@ -1825,10 +2674,13 @@ class ReplayVaultView(QWidget):
             vl.setStyleSheet(f"color: {txt}; background: transparent;")
         for ol in self._opt_labels:
             ol.setStyleSheet(f"color: {sub}; background: transparent; letter-spacing: 0.5px;")
-        for cb in self._opt_checks:
-            cb.setStyleSheet(f"QCheckBox {{ color: {txt}; background: transparent; spacing: 6px; }}")
+        for sw in self._opt_switches:
+            sw.set_theme(t)
 
-        for dd in (self.inst_cb, self.dd_fps, self.dd_res, self.dd_qual, self.dd_ind_pos, self.dd_ind_style):
+        for dd in (
+            self.inst_cb, self.dd_fps, self.dd_res, self.dd_qual, self.dd_format,
+            self.dd_audio_src, self.dd_audio_bitrate, self.dd_ind_pos, self.dd_ind_style,
+        ):
             dd.set_theme(t)
         self.player.set_theme(t)
 
@@ -2118,6 +2970,8 @@ class ReplayVaultView(QWidget):
 
         events = clip.get("eventsList") or []
         self.player.set_clip(clip, events, status_msg=err_msg)
+        if reader is not None and clip.get("path"):
+            self._load_audio_source(clip["path"])
         if first_frame is not None and not first_frame.isNull():
             self._last_drawn_frame = 0
             self.player.set_frame(first_frame, 0)
@@ -2125,6 +2979,53 @@ class ReplayVaultView(QWidget):
             self._draw_frame_at_ms(0)
         else:
             self.player.set_frame(None, 0)
+
+    def _load_audio_source(self, path: str) -> None:
+        if self._audio_player is None or self._audio_output is None:
+            return
+        try:
+            self._audio_player.stop()
+            self._audio_player.setSource(QUrl.fromLocalFile(path))
+            self._audio_player.setPlaybackRate(self._speed)
+            self._audio_output.setMuted(self._audio_muted)
+        except Exception:
+            pass
+
+    def _play_audio_from(self, pos_ms: int) -> None:
+        if self._audio_player is None:
+            return
+        try:
+            if self._audio_player.source().isEmpty():
+                return
+            self._audio_player.setPlaybackRate(self._speed)
+            self._audio_player.setPosition(max(0, int(pos_ms)))
+            self._audio_player.play()
+        except Exception:
+            pass
+
+    def _pause_audio(self) -> None:
+        if self._audio_player is not None:
+            try:
+                self._audio_player.pause()
+            except Exception:
+                pass
+
+    def _stop_audio(self) -> None:
+        if self._audio_player is not None:
+            try:
+                self._audio_player.stop()
+                self._audio_player.setSource(QUrl())
+            except Exception:
+                pass
+
+    def _toggle_mute(self) -> None:
+        self._audio_muted = not self._audio_muted
+        if self._audio_output is not None:
+            try:
+                self._audio_output.setMuted(self._audio_muted)
+            except Exception:
+                pass
+        self.btn_mute.setText("Muted" if self._audio_muted else "Audio On")
 
     def _draw_frame_at_ms(self, t_ms: int) -> None:
         if self._reader is None:
@@ -2177,6 +3078,8 @@ class ReplayVaultView(QWidget):
         self.scrub.blockSignals(False)
         self.time_lbl.setText(f"{_fmt_dur(self._playhead_ms)} / {_fmt_dur(dur)}")
         self._draw_frame_at_ms(self._playhead_ms)
+        if self._playing:
+            self._play_audio_from(self._playhead_ms)
 
     def _toggle_play(self) -> None:
         if self._reader is None:
@@ -2190,10 +3093,12 @@ class ReplayVaultView(QWidget):
             self._play_anchor_ms = self._playhead_ms
             self._play_anchor_mono = time.monotonic()
             self.btn_play.setText("Pause")
+            self._play_audio_from(self._playhead_ms)
             self._play_timer.start()
         else:
             self.btn_play.setText("Play")
             self._play_timer.stop()
+            self._pause_audio()
 
     def _on_play_tick(self) -> None:
         if not self._playing or self._reader is None or self._scrubbing:
@@ -2210,6 +3115,7 @@ class ReplayVaultView(QWidget):
             self._playing = False
             self.player.set_playing(False)
             self._play_timer.stop()
+            self._pause_audio()
             self.btn_play.setText("Play")
 
     def _cycle_speed(self) -> None:
@@ -2219,6 +3125,7 @@ class ReplayVaultView(QWidget):
         if self._playing:
             self._play_anchor_ms = self._playhead_ms
             self._play_anchor_mono = time.monotonic()
+            self._play_audio_from(self._playhead_ms)
         self.btn_speed.setText(f"{self._speed:.1f}x")
 
     def _on_scrub_start(self) -> None:
@@ -2236,6 +3143,8 @@ class ReplayVaultView(QWidget):
         self._scrubbing = False
         self._play_anchor_ms = self._playhead_ms
         self._play_anchor_mono = time.monotonic()
+        if self._playing:
+            self._play_audio_from(self._playhead_ms)
 
     def _show_indicator_overlay(self) -> None:
         if not self._rec_settings.get("show_indicator", True):
@@ -2272,6 +3181,7 @@ class ReplayVaultView(QWidget):
             self._playing = False
             self.player.set_playing(False)
             self._play_timer.stop()
+            self._pause_audio()
             self.btn_play.setText("Play")
         self._close_reader()
         self._selected_clip = None
@@ -2284,50 +3194,63 @@ class ReplayVaultView(QWidget):
             fps=int(s["fps"]),
             max_height=int(s["resolution"]),
             quality=int(s["quality"]),
+            video_format=str(s.get("video_format", "mp4")),
+            audio_enabled=bool(s.get("audio_enabled", True)),
+            audio_source=str(s.get("audio_source", "mic")),
+            audio_bitrate=int(s.get("audio_bitrate", 192)),
         )
-        self._rec_timer.setInterval(max(16, 1000 // max(10, int(s["fps"]))))
         self.btn_record.setObjectName("replayDangerBtn")
         self.btn_record.setText("Stop REC (00:00)")
         self.set_theme(self._theme)
         if s.get("show_indicator", True):
             self._show_indicator_overlay()
-        self._rec_timer.start()
+        QTimer.singleShot(0, self._on_rec_tick)
         self.toast_requested.emit("Zero-lag screen recording started! Live REC indicator is excluded from video.")
 
     def _on_rec_tick(self) -> None:
         if self._recorder is None:
             self._rec_timer.stop()
             return
+        t_tick = time.monotonic()
         screen = QApplication.primaryScreen()
-        if screen is None:
-            return
-        pm = screen.grabWindow(0)
-        if not pm.isNull():
-            img = pm.toImage()
-            self._recorder.push_qimage(img)
-            el_ms = self._recorder.elapsed_ms()
-            self.btn_record.setText(f"Stop REC ({_fmt_dur(el_ms)})")
-            if self._indicator is not None and self._rec_settings.get("show_indicator", True):
-                self._indicator.update_stats(
-                    el_ms,
-                    self._recorder.actual_fps,
-                    self._recorder.bytes_written,
-                    self._recorder.frame_count,
-                    self._recorder.dropped_frames,
-                )
-            if self.isVisible():
-                now = time.monotonic()
-                if self._rec_settings.get("live_preview", True) and (now - self._last_preview_push_ts) >= 0.22:
-                    self._last_preview_push_ts = now
-                    self.player.set_live_recording(True, el_ms, self._recorder.frame_count, img)
-                else:
-                    self.player.set_live_recording(True, el_ms, self._recorder.frame_count, None)
+        if screen is not None:
+            pm = screen.grabWindow(0)
+            if not pm.isNull():
+                img = pm.toImage()
+                if self._rec_settings.get("capture_cursor", True):
+                    img = _draw_cursor_on_qimage(img, screen.geometry(), QCursor.pos())
+                self._recorder.push_qimage(img)
+                el_ms = self._recorder.elapsed_ms()
+                self.btn_record.setText(f"Stop REC ({_fmt_dur(el_ms)})")
+                if self._indicator is not None and self._rec_settings.get("show_indicator", True):
+                    self._indicator.update_stats(
+                        el_ms,
+                        self._recorder.actual_fps,
+                        self._recorder.bytes_written,
+                        self._recorder.frame_count,
+                        self._recorder.dropped_frames,
+                    )
+                if self.isVisible():
+                    now = time.monotonic()
+                    if self._rec_settings.get("live_preview", True) and (now - self._last_preview_push_ts) >= 0.22:
+                        self._last_preview_push_ts = now
+                        self.player.set_live_recording(True, el_ms, self._recorder.frame_count, img)
+                    else:
+                        self.player.set_live_recording(True, el_ms, self._recorder.frame_count, None)
+        if self._recorder is not None:
+            target_ms = 1000.0 / max(10.0, float(self._rec_settings["fps"]))
+            spent_ms = (time.monotonic() - t_tick) * 1000.0
+            delay_ms = max(4, int(round(target_ms - spent_ms)))
+            self._rec_timer.start(delay_ms)
 
     def _stop_screen_recording(self, silent: bool = False) -> None:
         self._rec_timer.stop()
         self._hide_indicator_overlay()
         rec = self._recorder
         self._recorder = None
+        if rec is not None and not silent:
+            self.btn_record.setText("Saving...")
+            QApplication.processEvents()
         saved_path = rec.stop() if rec is not None else None
         self.player.set_live_recording(False)
         self.btn_record.setObjectName("replayPrimaryBtn")

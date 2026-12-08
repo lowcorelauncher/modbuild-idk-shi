@@ -1,5 +1,6 @@
 package dev.lowcore;
 
+import dev.lowcore.client.VersionCosmeticBridge;
 import dev.lowcore.client.VersionTextureBackend;
 import dev.lowcore.core.ClientState;
 import dev.lowcore.core.ConfigManager;
@@ -47,6 +48,7 @@ public final class LowCoreClient implements ClientModInitializer {
         VersionTextureBackend texBackend = new VersionTextureBackend();
         CapeManager.setBackend(texBackend);
         SkinManager.setBackend(texBackend);
+        ConfigManager.setCosmeticReloadHook(VersionCosmeticBridge::invalidateCaches);
         ModuleManager.init();
         CapeManager.init();
         SkinManager.init();

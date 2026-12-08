@@ -20,4 +20,21 @@ public final class VersionScreenBridge {
     public static boolean isHudHidden(Minecraft client) {
         return client != null && client.gui != null && client.gui.hud != null && client.gui.hud.isHidden();
     }
+
+    public static boolean hasOverlay(Minecraft client) {
+        if (client == null) return false;
+        try {
+            if (client.gui != null) {
+                var m = client.gui.getClass().getMethod("getOverlay");
+                return m.invoke(client.gui) != null;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            var m = client.getClass().getMethod("getOverlay");
+            return m.invoke(client) != null;
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
 }

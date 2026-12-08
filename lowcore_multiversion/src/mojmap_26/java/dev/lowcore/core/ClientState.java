@@ -283,6 +283,10 @@ public final class ClientState {
             particlesSkippedThisSec = 0;
         }
 
+        if ((++replaySyncTicks % 40) == 0) {
+            ConfigManager.syncLauncherCosmeticsIfUpdated();
+            ConfigManager.syncLauncherRecorderIfUpdated();
+        }
         VersionCosmeticBridge.tick(client);
 
         if (client.player == null || client.level == null) {
@@ -391,9 +395,6 @@ public final class ClientState {
     }
 
     private static void tickReplay(Minecraft mc) {
-        if ((++replaySyncTicks % 40) == 0) {
-            ConfigManager.syncLauncherRecorderIfUpdated();
-        }
         Module rep = ModuleManager.get("replay_recorder");
         if (rep != null && rep.enabled && rep.bool("autoRecord") && !ReplayEngine.isRecording()) {
             startReplaySession(mc, false);
@@ -411,12 +412,18 @@ public final class ClientState {
         int maxH = resStr.startsWith("Native") ? 0 : (resStr.startsWith("1080") ? 1080 : (resStr.startsWith("480") ? 480 : 720));
         String qualStr = (rep != null && rep.setting("quality") != null) ? rep.setting("quality").getMode() : "Balanced (78%)";
         int quality = qualStr.startsWith("Ultra") ? 95 : (qualStr.startsWith("High") ? 88 : (qualStr.startsWith("Light") ? 65 : 78));
+        String fmtStr = (rep != null && rep.setting("videoFormat") != null) ? rep.setting("videoFormat").getMode() : "MP4";
+        boolean recAudio = rep == null || rep.setting("recordAudio") == null || rep.bool("recordAudio");
+        String audioSrc = (rep != null && rep.setting("audioSource") != null) ? rep.setting("audioSource").getMode() : "Mic";
+        String audioBrStr = (rep != null && rep.setting("audioBitrate") != null) ? rep.setting("audioBitrate").getMode() : "192k";
+        int audioBitrate = audioBrStr.startsWith("320") ? 320 : (audioBrStr.startsWith("256") ? 256 : (audioBrStr.startsWith("128") ? 128 : 192));
         String worldName = mc.isLocalServer() ? "Singleplayer"
                 : (mc.getCurrentServer() != null && mc.getCurrentServer().ip != null
                 ? mc.getCurrentServer().ip : "Multiplayer");
         String playerName = mc.player.getName() != null ? mc.player.getName().getString() : "Player";
         Path dir = ReplayEngine.replayDirectory(FabricLoader.getInstance().getGameDir());
-        boolean ok = ReplayEngine.startRecording(dir, worldName, playerName, fps, maxH, quality, manual);
+        boolean ok = ReplayEngine.startRecording(dir, worldName, playerName, fps, maxH, quality,
+                fmtStr, recAudio, audioSrc, audioBitrate, manual);
         if (ok && rep != null && !rep.enabled) {
             rep.setEnabled(true);
         }

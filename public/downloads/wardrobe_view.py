@@ -4013,18 +4013,7 @@ class WardrobeView(QWidget):
                 }
             self._cfg.data["offline_skin_path"] = per_acct_fp if os.path.isfile(per_acct_fp) else dst
             self._save_cfg()
-        try:
-            inst = self._get_instance()
-            inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
-            if inst_path and os.path.isdir(inst_path):
-                from core.game_launcher import sync_cosmetics_to_instance
-                sync_cosmetics_to_instance(
-                    inst_path,
-                    account=acc,
-                    cfg_data=getattr(self._cfg, "data", None),
-                )
-        except Exception:
-            pass
+        self._sync_cosmetics_everywhere(account=acc)
         try:
             from core.avatar_service import AvatarService
             AvatarService.invalidate_avatar(acc or {})
@@ -4071,18 +4060,7 @@ class WardrobeView(QWidget):
                     "capes": self._official_capes,
                 },
             )
-            try:
-                inst = self._get_instance()
-                inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
-                if inst_path and os.path.isdir(inst_path):
-                    from core.game_launcher import sync_cosmetics_to_instance
-                    sync_cosmetics_to_instance(
-                        inst_path,
-                        account=acc,
-                        cfg_data=getattr(self._cfg, "data", None),
-                    )
-            except Exception:
-                pass
+            self._sync_cosmetics_everywhere(account=acc)
         try:
             from core.avatar_service import AvatarService
             if acc:
@@ -4356,18 +4334,7 @@ class WardrobeView(QWidget):
         self._cfg.data["custom_cape_enabled"] = True
         self._save_cfg()
 
-        inst = self._get_instance()
-        inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
-        if inst_path and os.path.isdir(inst_path):
-            try:
-                from core.game_launcher import sync_cosmetics_to_instance
-                sync_cosmetics_to_instance(
-                    inst_path,
-                    account=self._get_account(),
-                    cfg_data=getattr(self._cfg, "data", None),
-                )
-            except Exception:
-                pass
+        self._sync_cosmetics_everywhere()
 
         self._reload_cape_presets()
         self._emit_character_visuals()
@@ -4408,25 +4375,7 @@ class WardrobeView(QWidget):
         official_img = self._get_active_official_cape_image()
         self.stage.set_cape_image(official_img)
         self._emit_character_visuals()
-        inst = self._get_instance()
-        inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
-        if inst_path and os.path.isdir(inst_path):
-            for cname in ("lowcore_cape.png", "lowcore_cape.gif"):
-                cp = os.path.join(inst_path, "config", cname)
-                if os.path.isfile(cp):
-                    try:
-                        os.remove(cp)
-                    except Exception:
-                        pass
-            try:
-                from core.game_launcher import sync_cosmetics_to_instance
-                sync_cosmetics_to_instance(
-                    inst_path,
-                    account=self._get_account(),
-                    cfg_data=getattr(self._cfg, "data", None),
-                )
-            except Exception:
-                pass
+        self._sync_cosmetics_everywhere(clear_cape_files=True)
         self._reload_cape_presets()
         if official_img is not None:
             self.status_lbl.setText("Custom cape removed — restored your official Mojang cape.")
@@ -4540,11 +4489,52 @@ class WardrobeView(QWidget):
             b.set_loading(False)
         self.status_lbl.setText(err)
 
+    def _sync_cosmetics_everywhere(self, account: Optional[Dict[str, Any]] = None, clear_cape_files: bool = False) -> None:
+        acc = account if account is not None else self._get_account()
+        cfg_data = getattr(self._cfg, "data", None)
+        is_pro = self._is_pro()
+        synced_paths = set()
+        targets = []
+        inst = self._get_instance()
+        inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
+        if inst_path and os.path.isdir(inst_path):
+            np = os.path.abspath(inst_path)
+            synced_paths.add(np)
+            targets.append(inst_path)
+        try:
+            from core.instance_manager import InstanceManager
+            gdir = str((cfg_data or {}).get("game_dir") or os.path.join(os.path.expanduser("~"), ".lowcoreclient"))
+            for other in InstanceManager(gdir).list_instances():
+                op = other.get("path", "") if isinstance(other, dict) else ""
+                if op and os.path.isdir(op):
+                    nop = os.path.abspath(op)
+                    if nop not in synced_paths:
+                        synced_paths.add(nop)
+                        targets.append(op)
+        except Exception:
+            pass
+        try:
+            from core.game_launcher import sync_cosmetics_to_instance
+            for ip in targets:
+                if clear_cape_files:
+                    for cname in ("lowcore_cape.png", "lowcore_cape.gif"):
+                        cp = os.path.join(ip, "config", cname)
+                        if os.path.isfile(cp):
+                            try:
+                                os.remove(cp)
+                            except OSError:
+                                pass
+                sync_cosmetics_to_instance(ip, account=acc, cfg_data=cfg_data, is_premium=is_pro)
+        except Exception:
+            pass
+
     def _on_official_cape_done(self, msg: str, refreshed: Any) -> None:
         if isinstance(refreshed, dict):
             self.account_refreshed.emit(refreshed)
         self._cfg.data["custom_cape_path"] = ""
+        self._cfg.data["custom_cape_enabled"] = False
         self._save_cfg()
+        self._sync_cosmetics_everywhere(clear_cape_files=True)
         self.status_lbl.setText(msg)
         self.toast_requested.emit(msg)
         self.refresh_profile(force=True)

@@ -114,6 +114,12 @@ public final class ConfigManager {
     private static boolean dirty;
     private static long lastDirtyAt;
     private static long lastRecorderSyncMtime = -1L;
+    private static long lastCosmeticsSyncMtime = -1L;
+    private static volatile Runnable cosmeticReloadHook;
+
+    public static void setCosmeticReloadHook(Runnable hook) {
+        cosmeticReloadHook = hook;
+    }
 
     private ConfigManager() {
     }
@@ -326,6 +332,18 @@ public final class ConfigManager {
         syncLauncherCosmetics(false);
     }
 
+    public static void syncLauncherCosmeticsIfUpdated() {
+        try {
+            Path cosmeticsFile = FabricLoader.getInstance().getConfigDir().resolve("lowcore_cosmetics.json");
+            if (!Files.isRegularFile(cosmeticsFile)) return;
+            long mtime = Files.getLastModifiedTime(cosmeticsFile).toMillis();
+            if (mtime != lastCosmeticsSyncMtime) {
+                syncLauncherCosmetics(true);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void syncLauncherCosmetics(boolean force) {
         if (!force && launcherCosmeticsSynced) return;
         launcherCosmeticsSynced = true;
@@ -335,6 +353,7 @@ public final class ConfigManager {
             if (!Files.isRegularFile(cosmeticsFile)) {
                 return;
             }
+            lastCosmeticsSyncMtime = Files.getLastModifiedTime(cosmeticsFile).toMillis();
             String raw = Files.readString(cosmeticsFile, StandardCharsets.UTF_8);
             JsonObject root = JsonParser.parseString(raw).getAsJsonObject();
 
@@ -363,9 +382,18 @@ public final class ConfigManager {
                         + ntHash + ":" + proHash;
             }
             String versionedSyncId = "v2:" + syncId;
-            if (!force && versionedSyncId.equals(cosmeticsSyncId)) {
+            boolean expectedCapeExists = !capeEnabled
+                    || (capePath != null && !capePath.isBlank() && Files.isRegularFile(CONFIG_DIR.resolve("capes").resolve(capePath)));
+            boolean expectedSkinExists = !skinEnabled
+                    || (skinPath != null && !skinPath.isBlank() && Files.isRegularFile(CONFIG_DIR.resolve("skins").resolve(skinPath)));
+            if (!force && versionedSyncId.equals(cosmeticsSyncId) && expectedCapeExists && expectedSkinExists) {
                 return;
             }
+            String prevCapePath = capePath;
+            boolean prevCapeEnabled = capeEnabled;
+            String prevSkinPath = skinPath;
+            boolean prevSkinEnabled = skinEnabled;
+            boolean prevSkinSlim = skinSlim;
 
             if (root.has("custom_cape_enabled") && root.get("custom_cape_enabled").isJsonPrimitive()) {
                 boolean wantCape = root.get("custom_cape_enabled").getAsBoolean();
@@ -543,7 +571,21 @@ public final class ConfigManager {
 
             cosmeticsSyncId = versionedSyncId;
             save();
-        } catch (Throwable ignored) {
+
+            boolean capeChanged = prevCapeEnabled != capeEnabled || !java.util.Objects.equals(prevCapePath, capePath);
+            boolean skinChanged = prevSkinEnabled != skinEnabled || prevSkinSlim != skinSlim || !java.util.Objects.equals(prevSkinPath, skinPath);
+            if (force || capeChanged) {
+                dev.lowcore.cosmetic.CapeManager.loadConfigured();
+            }
+            if (force || skinChanged) {
+                dev.lowcore.cosmetic.SkinManager.loadConfigured();
+            }
+            Runnable hook = cosmeticReloadHook;
+            if (hook != null) {
+                hook.run();
+            }
+        } catch (Throwable t) {
+            System.err.println("[LowCore/ConfigManager] Cosmetic sync error: " + t.getMessage());
         }
     }
 
@@ -656,6 +698,54 @@ public final class ConfigManager {
                     if (root.has("showStats") && root.get("showStats").isJsonPrimitive()) {
                         Setting s = rep.setting("showStats");
                         if (s != null) s.setValue(root.get("showStats").getAsBoolean());
+                    }
+                    if (root.has("videoFormat") && root.get("videoFormat").isJsonPrimitive()) {
+                        String fmt = root.get("videoFormat").getAsString().trim().toLowerCase(java.util.Locale.ROOT);
+                        Setting s = rep.setting("videoFormat");
+                        if (s != null) {
+                            String mode = fmt.equals("avi") ? "AVI" : (fmt.equals("mkv") ? "MKV" : "MP4");
+                            s.setValue(mode);
+                        }
+                    } else if (root.has("exportMp4") && root.get("exportMp4").isJsonPrimitive()) {
+                        Setting s = rep.setting("videoFormat");
+                        if (s != null) s.setValue(root.get("exportMp4").getAsBoolean() ? "MP4" : "AVI");
+                    }
+                    if (root.has("recordAudio") && root.get("recordAudio").isJsonPrimitive()) {
+                        Setting s = rep.setting("recordAudio");
+                        if (s != null) s.setValue(root.get("recordAudio").getAsBoolean());
+                    }
+                    if (root.has("audioSource") && root.get("audioSource").isJsonPrimitive()) {
+                        String src = root.get("audioSource").getAsString().trim().toLowerCase(java.util.Locale.ROOT);
+                        Setting s = rep.setting("audioSource");
+                        if (s != null) {
+                            String mode = switch (src) {
+                                case "system" -> "System";
+                                case "both" -> "Both";
+                                case "muted", "none", "off" -> "Muted";
+                                default -> "Mic";
+                            };
+                            s.setValue(mode);
+                        }
+                    }
+                    if (root.has("audioBitrate") && root.get("audioBitrate").isJsonPrimitive()) {
+                        int kbps = 192;
+                        try {
+                            var prim = root.get("audioBitrate").getAsJsonPrimitive();
+                            if (prim.isNumber()) {
+                                kbps = prim.getAsInt();
+                            } else {
+                                String rawBr = prim.getAsString().replaceAll("[^0-9]", "");
+                                if (!rawBr.isEmpty()) kbps = Integer.parseInt(rawBr);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        Setting s = rep.setting("audioBitrate");
+                        if (s != null) {
+                            String mode = kbps >= 300 ? "320k"
+                                    : (kbps >= 240 ? "256k"
+                                    : (kbps <= 140 ? "128k" : "192k"));
+                            s.setValue(mode);
+                        }
                     }
                 } finally {
                     loading = prevLoading;
@@ -906,6 +996,7 @@ public final class ConfigManager {
             loading = false;
         }
         syncLauncherRecorder(true);
+        syncLauncherCosmetics(false);
     }
 
     private static final java.util.concurrent.ExecutorService IO_EXECUTOR =

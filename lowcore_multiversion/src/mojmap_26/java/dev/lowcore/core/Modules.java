@@ -755,7 +755,7 @@ public final class Modules {
         chatFilter.add(Setting.text("keywords", "Keywords (comma separated)", ""));
 
         Module replayMod = hud(make("replay_recorder", "Screen Recorder",
-                "FREE zero-lag async PBO screen video recorder (.avi) with unrecorded live REC indicator.",
+                "FREE zero-lag async PBO screen & audio recorder (.mp4/.avi/.mkv) with unrecorded live REC indicator.",
                 Category.UTILITY, false), 116, 20, Module.Anchor.TOP_RIGHT, 8, 8);
         replayMod.add(Setting.bool("autoRecord", "Auto-Record World", false));
         replayMod.add(Setting.mode("hz", "Frame Rate", 1,
@@ -764,6 +764,13 @@ public final class Modules {
                 "720p HD", "480p Fast", "1080p FHD", "Native"));
         replayMod.add(Setting.mode("quality", "Quality", 1,
                 "Light (65%)", "Balanced (78%)", "High (88%)", "Ultra (95%)"));
+        replayMod.add(Setting.mode("videoFormat", "Output Format", 0,
+                "MP4", "AVI", "MKV"));
+        replayMod.add(Setting.bool("recordAudio", "Record Audio", true));
+        replayMod.add(Setting.mode("audioSource", "Audio Source", 0,
+                "Mic", "System", "Both", "Muted"));
+        replayMod.add(Setting.mode("audioBitrate", "Audio Bitrate", 1,
+                "128k", "192k", "256k", "320k"));
         replayMod.add(Setting.bool("showIndicator", "Unrecorded REC Indicator", true)
                 .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
         replayMod.add(Setting.mode("indicatorPos", "Indicator Position", 0,

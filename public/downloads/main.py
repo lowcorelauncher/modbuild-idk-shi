@@ -253,8 +253,29 @@ def _configure_windows_qt_bootstrap() -> None:
     if qpa and qpa not in ("windows", "offscreen", "minimal"):
         os.environ.pop("QT_QPA_PLATFORM", None)
 
+    # Pin bundled Qt6 plugins when running as a compiled/portable folder so non-ASCII paths or shortcuts never miss qwindows.dll
+    for base in (
+        getattr(sys, "_MEIPASS", None),
+        os.path.dirname(os.path.realpath(sys.executable)),
+        os.path.dirname(os.path.abspath(__file__)),
+    ):
+        if not base:
+            continue
+        for rel in (
+            os.path.join("PyQt6", "Qt6", "plugins"),
+            os.path.join("qt6", "plugins"),
+            "plugins",
+        ):
+            pdir = os.path.join(base, rel)
+            if os.path.isdir(pdir) and os.path.isfile(os.path.join(pdir, "platforms", "qwindows.dll")):
+                os.environ["QT_PLUGIN_PATH"] = pdir
+                break
+        if "QT_PLUGIN_PATH" in os.environ:
+            break
+
     os.environ.setdefault("QT_OPENGL", "software")
     os.environ.setdefault("QT_QUICK_BACKEND", "software")
+    os.environ.setdefault("QSG_RHI_BACKEND", "software")
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
     # Prevent DirectWrite warnings from Windows legacy raster .FON fonts (e.g. 8514oem / Fixedsys)
@@ -356,12 +377,12 @@ def _trim_ram_windows(empty_working_set: bool = True):
 
 
 def instance_key() -> str:
-    """Per-user name of the local socket used to detect an already-running launcher."""
+    """Per-user ASCII-safe name of the local socket used to detect an already-running launcher."""
     try:
         user = getpass.getuser()
     except Exception:
         user = "user"
-    safe = "".join(c for c in user if c.isalnum() or c in "-_") or "user"
+    safe = "".join(c for c in user if c.isascii() and (c.isalnum() or c in "-_")) or "user"
     return f"lowcore-launcher-{safe}"
 
 
@@ -389,9 +410,9 @@ def notify_running_instance(key: str) -> bool:
         sock.flush()
         sock.waitForBytesWritten(500)
         got_reply = sock.waitForReadyRead(1200) and (b"ok" in bytes(sock.readAll()))
-        disconnected = sock.waitForDisconnected(1500)
+        sock.waitForDisconnected(400)
         sock.abort()
-        if got_reply or disconnected:
+        if got_reply:
             return True
         if _CRASH_LOG_FH is not None:
             try:
@@ -436,7 +457,7 @@ def main():
             _default_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
             app.setFont(_default_font)
         app.setQuitOnLastWindowClosed(False)
-        QPixmapCache.setCacheLimit(32)  # Keep Qt internal pixmap cache ultra-lean!
+        QPixmapCache.setCacheLimit(2048)  # 2 MB cap keeps low-CPU PCs smooth without excessive RAM use
     except Exception as exc:
         _log_startup_error("Qt Application Initialization Failure", exc)
         _show_fatal_startup_error(
@@ -545,8 +566,8 @@ def main():
         )
         sys.exit(1)
 
-    # Single clean post-boot working-set trim once initial frame & imports settle (zero repeated foreground thrashing)
-    QTimer.singleShot(2600, lambda: _trim_ram_windows(empty_working_set=True))
+    # Gentle GC trim after initial boot without forcing active pages to slow low-space pagefiles
+    QTimer.singleShot(2600, lambda: _trim_ram_windows(empty_working_set=False))
     exit_code = app.exec()
     if state.get("window") is not None and hasattr(state["window"], "_shutdown_all_threads"):
         try:

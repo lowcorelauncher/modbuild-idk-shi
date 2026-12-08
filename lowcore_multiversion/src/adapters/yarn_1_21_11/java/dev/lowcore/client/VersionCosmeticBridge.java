@@ -20,12 +20,20 @@ public final class VersionCosmeticBridge {
     private static boolean lastGlintAppliedState = false;
     private static long lastGlintUploadMs = 0L;
     private static int cosmeticTick = 0;
+    private static int refreshTick = 0;
 
     private VersionCosmeticBridge() {
     }
 
+    public static void invalidateCaches() {
+        lastHitAppliedArgb = Integer.MIN_VALUE;
+        lastGlintAppliedRgb = Integer.MIN_VALUE;
+        lastGlintAppliedState = false;
+        refreshTick = 0;
+    }
+
     public static void tick(MinecraftClient mc) {
-        if (mc == null) return;
+        if (mc == null || mc.getOverlay() != null) return;
         boolean isPro = LauncherGuard.isPremium();
 
         boolean wantHit = isPro && ConfigManager.isProHitColorEnabled();
@@ -56,6 +64,14 @@ public final class VersionCosmeticBridge {
         }
 
         if (!isPro || mc.player == null || mc.world == null) return;
+        refreshTick++;
+        if ((refreshTick % 100) == 0) {
+            if (wantHit) lastHitAppliedArgb = Integer.MIN_VALUE;
+            if (wantGlint && !ConfigManager.isProGlintChroma()) {
+                lastGlintAppliedRgb = Integer.MIN_VALUE;
+                lastGlintAppliedState = false;
+            }
+        }
         int style3d = ConfigManager.proCosmetic3d();
         if (style3d <= 0 || mc.options == null || mc.options.getPerspective().isFirstPerson()) return;
         cosmeticTick++;

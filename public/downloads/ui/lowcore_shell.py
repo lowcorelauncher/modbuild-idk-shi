@@ -4785,27 +4785,51 @@ class LowCoreShellWindow(QMainWindow):
         self._active_theme_name = name
         return THEMES.get(name) or THEMES.get("Dark Mode") or next(iter(THEMES.values()))
 
+    @staticmethod
+    def _supports_translucent_shell() -> bool:
+        if os.environ.get("LOWCORE_SAFE_WINDOW") == "1":
+            return False
+        if sys.platform == "win32":
+            try:
+                dwm = ctypes.WinDLL("dwmapi", use_last_error=False)
+                enabled = ctypes.c_int(1)
+                dwm.DwmIsCompositionEnabled.argtypes = [ctypes.POINTER(ctypes.c_int)]
+                dwm.DwmIsCompositionEnabled.restype = ctypes.c_long
+                if dwm.DwmIsCompositionEnabled(ctypes.byref(enabled)) == 0 and not enabled.value:
+                    return False
+            except Exception:
+                return False
+        return True
+
     def _setup_window(self) -> None:
         self.setWindowTitle(f"LowCore Launcher v{APP_VERSION}")
+        self._supports_translucent = self._supports_translucent_shell()
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        if self._supports_translucent:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
         # Old-PC & 720p/768p/150-200% DPI laptop-safe minimum & initial window dimensions
         min_w, min_h = 940, 560
         init_w, init_h = 1340, 780
+        avail = None
         try:
             screen = QApplication.primaryScreen()
             if screen is not None:
                 avail = screen.availableGeometry()
                 if avail.width() > 0 and avail.height() > 0:
-                    min_w = min(min_w, max(680, avail.width() - 24))
-                    min_h = min(min_h, max(440, avail.height() - 24))
+                    min_w = min(min_w, max(640, avail.width() - 24))
+                    min_h = min(min_h, max(420, avail.height() - 24))
                     init_w = max(min_w, min(init_w, avail.width() - 48))
                     init_h = max(min_h, min(init_h, avail.height() - 48))
         except Exception:
-            pass
+            avail = None
         self.setMinimumSize(min_w, min_h)
         self.resize(init_w, init_h)
+        if avail is not None and avail.width() > 0 and avail.height() > 0:
+            self.move(
+                avail.x() + max(0, (avail.width() - init_w) // 2),
+                avail.y() + max(0, (avail.height() - init_h) // 2),
+            )
         self.setFont(_make_font(10, 500))
         logo_pm = load_lowcore_logo(32)
         if not logo_pm.isNull():
@@ -5783,7 +5807,7 @@ class LowCoreShellWindow(QMainWindow):
             ov.instances_imported.connect(self._on_onboarding_imported)
             ov.onboarding_finished.connect(self._on_onboarding_finished)
             ov.toast_requested.connect(self._show_toast)
-            ov.set_radius(0 if self.isMaximized() else 16)
+            ov.set_radius(0 if (self.isMaximized() or not getattr(self, "_supports_translucent", True)) else 16)
             self.onboarding = ov
         return self.onboarding
 
@@ -7096,7 +7120,7 @@ class LowCoreShellWindow(QMainWindow):
         input_bg = t.get("input_bg", "#0D1117")
         accent_hover = t.get("accent_hover", _hex_to_qcolor(self._accent).lighter(112).name())
         ink = t.get("accent_text") or _contrast_ink(self._accent)
-        rad = 0 if self.isMaximized() else 16
+        rad = 0 if (self.isMaximized() or not getattr(self, "_supports_translucent", True)) else 16
 
         self.shell_frame.set_radius(rad)
         t_shell = dict(t)
@@ -10033,7 +10057,7 @@ class LowCoreShellWindow(QMainWindow):
         et = event.type()
         if et == QEvent.Type.WindowStateChange:
             # Lightweight corner-radius sync ONLY — NEVER re-run full QSS/theme rebuild on minimize/maximize!
-            rad = 0 if self.isMaximized() else 16
+            rad = 0 if (self.isMaximized() or not getattr(self, "_supports_translucent", True)) else 16
             if hasattr(self, "shell_frame"):
                 self.shell_frame.set_radius(rad)
             if hasattr(self, "hero_canvas"):

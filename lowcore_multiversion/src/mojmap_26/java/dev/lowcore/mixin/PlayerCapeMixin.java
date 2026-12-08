@@ -23,6 +23,7 @@ public class PlayerCapeMixin {
     private static Identifier lastCape;
     private static boolean lastSlim;
     private static boolean lastElytraSync;
+    private static boolean loggedError;
 
     @Inject(method = "getSkin", at = @At("RETURN"), cancellable = true, require = 0)
     private void lowcore$cape(CallbackInfoReturnable<PlayerSkin> info) {
@@ -33,7 +34,13 @@ public class PlayerCapeMixin {
             Object capeObj = CapeManager.activeIdentifier();
             Identifier customSkin = (skinObj instanceof Identifier s) ? s : null;
             Identifier customCape = (capeObj instanceof Identifier c) ? c : null;
-            if (customSkin == null && customCape == null) return;
+            if (customSkin == null && customCape == null) {
+                baseSkin = null;
+                capeSkin = null;
+                lastSkin = null;
+                lastCape = null;
+                return;
+            }
 
             PlayerSkin base = info.getReturnValue();
             if (base == null) return;
@@ -57,7 +64,11 @@ public class PlayerCapeMixin {
                 capeSkin = new PlayerSkin(body, cape, elytra, model, base.secure());
             }
             if (capeSkin != null) info.setReturnValue(capeSkin);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (!loggedError) {
+                loggedError = true;
+                System.err.println("[LowCore/PlayerCapeMixin] Failed applying skin/cape: " + t);
+            }
         }
     }
 

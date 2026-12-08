@@ -1383,7 +1383,7 @@ class PremiumTabView(QWidget):
             for inst in InstanceManager(gdir).list_instances():
                 ip = inst.get("path", "") if isinstance(inst, dict) else ""
                 if ip and os.path.isdir(ip):
-                    sync_cosmetics_to_instance(ip, account=act_acc, cfg_data=getattr(self.cfg, "data", None))
+                    sync_cosmetics_to_instance(ip, account=act_acc, cfg_data=getattr(self.cfg, "data", None), is_premium=True)
         except Exception:
             pass
 

@@ -420,8 +420,10 @@ def sync_cosmetics_to_instance(instance_dir: str, account: dict = None, cfg_data
 
         data["sync_id"] = sync_id
 
-        with open(cosmetics_file, "w", encoding="utf-8") as f:
+        tmp_cos = cosmetics_file + ".tmp"
+        with open(tmp_cos, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
+        os.replace(tmp_cos, cosmetics_file)
 
         if log:
             if not is_ms and skin_enabled:
@@ -472,6 +474,19 @@ def sync_recorder_to_instance(instance_dir: str, cfg_data: dict = None, log=None
             qual = 78
         qual = min((65, 78, 88, 95), key=lambda x: abs(x - qual))
 
+        fmt = str(rec.get("video_format") or ("mp4" if bool(rec.get("export_mp4", True)) else "avi")).strip().lower()
+        if fmt not in ("mp4", "avi", "mkv"):
+            fmt = "mp4"
+        audio_src = str(rec.get("audio_source") or "mic").strip().lower()
+        if audio_src not in ("mic", "system", "both", "none"):
+            audio_src = "mic"
+        audio_on = bool(rec.get("audio_enabled", True)) and (audio_src != "none")
+        try:
+            abit = int(rec.get("audio_bitrate", 192))
+        except Exception:
+            abit = 192
+        abit = min((128, 192, 256, 320), key=lambda x: abs(x - abit))
+
         pos = str(rec.get("indicator_pos") or "top_right").lower()
         if pos not in ("top_right", "top_left", "bottom_right", "bottom_left"):
             pos = "top_right"
@@ -483,6 +498,11 @@ def sync_recorder_to_instance(instance_dir: str, cfg_data: dict = None, log=None
             "fps": fps,
             "maxHeight": res,
             "quality": qual,
+            "videoFormat": fmt.upper(),
+            "recordAudio": audio_on,
+            "audioSource": audio_src if audio_on else "none",
+            "audioBitrate": abit,
+            "captureCursor": bool(rec.get("capture_cursor", True)),
             "autoRecord": bool(rec.get("auto_record", False)),
             "showIndicator": bool(rec.get("show_indicator", True)),
             "indicatorPos": pos,

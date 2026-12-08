@@ -216,7 +216,7 @@ public final class CapeManager {
     }
 
     private static BufferedImage toCapeTexture(BufferedImage src) {
-        int scaleUnit = animated() ? (frameCount() > 12 ? 16 : 24) : 32;
+        int scaleUnit = animated() ? (frameCount() > 12 ? 12 : 16) : 16;
         int maxSheetW = CAPE_W * scaleUnit;
 
         // Preserve native resolution on standard 2:1 cape sheets (64x32, 512x256, 1024x512, 2048x1024, etc.)
