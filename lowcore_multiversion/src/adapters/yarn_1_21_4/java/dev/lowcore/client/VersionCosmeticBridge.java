@@ -8,18 +8,38 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.texture.NativeImage;
 import net.minecraft.client.texture.NativeImageBackedTexture;
 import net.minecraft.particle.DustParticleEffect;
+import net.minecraft.particle.ParticleEffect;
 import net.minecraft.particle.ParticleTypes;
 
 import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
 
 public final class VersionCosmeticBridge {
+    private static final class ActiveFx {
+        final double x, y, z;
+        final int mode;
+        final boolean isPop;
+        int step = 1;
+        final int maxSteps = 14;
+
+        ActiveFx(double x, double y, double z, int mode, boolean isPop) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.mode = mode;
+            this.isPop = isPop;
+        }
+    }
+
+    private static final List<ActiveFx> ACTIVE_FX = new ArrayList<>();
     private static int lastHitAppliedArgb = Integer.MIN_VALUE;
     private static int lastGlintAppliedRgb = Integer.MIN_VALUE;
     private static boolean lastGlintAppliedState = false;
     private static long lastGlintUploadMs = 0L;
-    private static int cosmeticTick = 0;
     private static int refreshTick = 0;
 
     private VersionCosmeticBridge() {
@@ -63,7 +83,12 @@ public final class VersionCosmeticBridge {
             lastGlintUploadMs = now;
         }
 
-        if (!isPro || mc.player == null || mc.world == null) return;
+        if (!isPro || mc.player == null || mc.world == null) {
+            synchronized (ACTIVE_FX) {
+                ACTIVE_FX.clear();
+            }
+            return;
+        }
         refreshTick++;
         if ((refreshTick % 100) == 0) {
             if (wantHit) lastHitAppliedArgb = Integer.MIN_VALUE;
@@ -72,72 +97,126 @@ public final class VersionCosmeticBridge {
                 lastGlintAppliedState = false;
             }
         }
+
+        tickActiveFx(mc);
+
         int style3d = ConfigManager.proCosmetic3d();
-        if (style3d <= 0 || mc.options == null || mc.options.getPerspective().isFirstPerson()) return;
-        cosmeticTick++;
-        if ((cosmeticTick & 1) != 0) return;
-        render3dCosmetic(mc, style3d, ConfigManager.proCosmeticColor());
+        if (style3d <= 0 || mc.options == null) return;
+        boolean firstPerson = mc.options.getPerspective().isFirstPerson();
+        if (firstPerson && !ConfigManager.isProCosmeticFirstPerson()) return;
+        render3dCosmetic(mc, style3d, ConfigManager.proCosmeticColor(), firstPerson);
     }
 
     public static void spawnKillOrPopFx(MinecraftClient mc, double x, double y, double z, int mode, boolean isPop) {
         if (mc == null || mc.world == null || mode <= 0 || !LauncherGuard.isPremium()) return;
+        emitFxStep(mc, x, y, z, mode, isPop, 0, 14);
+        synchronized (ACTIVE_FX) {
+            if (ACTIVE_FX.size() >= 16) ACTIVE_FX.remove(0);
+            ACTIVE_FX.add(new ActiveFx(x, y, z, mode, isPop));
+        }
+    }
+
+    private static void tickActiveFx(MinecraftClient mc) {
+        synchronized (ACTIVE_FX) {
+            if (ACTIVE_FX.isEmpty()) return;
+            Iterator<ActiveFx> it = ACTIVE_FX.iterator();
+            while (it.hasNext()) {
+                ActiveFx fx = it.next();
+                emitFxStep(mc, fx.x, fx.y, fx.z, fx.mode, fx.isPop, fx.step, fx.maxSteps);
+                fx.step++;
+                if (fx.step >= fx.maxSteps) {
+                    it.remove();
+                }
+            }
+        }
+    }
+
+    private static void emitFxStep(MinecraftClient mc, double x, double y, double z, int mode, boolean isPop,
+                                   int step, int maxSteps) {
         OptimizationEngine.bypassParticleCull = true;
         try {
+            double progress = step / (double) Math.max(1, maxSteps - 1);
             switch (mode) {
                 case 1 -> {
                     int tint = isPop ? 0xFFFBBF24 : 0xFF38BDF8;
-                    for (int i = 0; i < 14; i++) {
-                        double yy = y + 0.15 + i * 0.36;
-                        double jx = Math.sin(i * 1.9) * 0.16;
-                        double jz = Math.cos(i * 2.1) * 0.16;
-                        addDust(mc, x + jx, yy, z + jz, 0, 0.02, 0, (i % 3 == 0) ? 0xFFFFFFFF : tint, 1.15f);
-                        if ((i & 1) == 0) {
-                            mc.world.addParticle(ParticleTypes.ELECTRIC_SPARK, x + jx, yy, z + jz, 0.0, 0.04, 0.0);
+                    if (step < 8) {
+                        for (int k = 0; k < 4; k++) {
+                            double height = (step * 0.72) + k * 0.24;
+                            double jx = Math.sin((step * 4 + k) * 1.9) * 0.22;
+                            double jz = Math.cos((step * 4 + k) * 2.3) * 0.22;
+                            addDust(mc, x + jx, y + 0.2 + height, z + jz, 0, 0.01, 0,
+                                    (k % 2 == 0) ? 0xFFFFFFFF : tint, 1.35f);
+                            spawnDirect(mc, ParticleTypes.ELECTRIC_SPARK, x + jx, y + 0.2 + height, z + jz, 0.0, 0.03, 0.0);
                         }
                     }
-                    for (int a = 0; a < 10; a++) {
-                        double ang = (a / 10.0) * Math.PI * 2.0;
-                        mc.world.addParticle(ParticleTypes.ELECTRIC_SPARK,
-                                x + Math.cos(ang) * 0.45, y + 0.1, z + Math.sin(ang) * 0.45,
-                                Math.cos(ang) * 0.25, 0.06, Math.sin(ang) * 0.25);
+                    double ringR = 0.4 + progress * 2.2;
+                    for (int a = 0; a < 8; a++) {
+                        double ang = (a / 8.0) * Math.PI * 2.0 + step * 0.25;
+                        double rx = x + Math.cos(ang) * ringR;
+                        double rz = z + Math.sin(ang) * ringR;
+                        addDust(mc, rx, y + 0.18, rz, Math.cos(ang) * 0.04, 0.02, Math.sin(ang) * 0.04, tint, 1.05f);
+                        if ((a & 1) == 0) {
+                            spawnDirect(mc, ParticleTypes.ELECTRIC_SPARK, rx, y + 0.22, rz, 0, 0.05, 0);
+                        }
+                    }
+                    if (step == 0) {
+                        spawnDirect(mc, ParticleTypes.END_ROD, x, y + 1.1, z, 0, 0.08, 0);
                     }
                 }
                 case 2 -> {
                     int tint = isPop ? 0xFFF59E0B : ConfigManager.proCosmeticColor();
-                    for (int i = 0; i < 18; i++) {
-                        double phi = (i / 18.0) * Math.PI * 2.0;
-                        double elev = ((i % 5) - 2) * 0.35;
-                        double vx = Math.cos(phi) * 0.22;
-                        double vy = 0.12 + elev * 0.18;
-                        double vz = Math.sin(phi) * 0.22;
-                        mc.world.addParticle(ParticleTypes.FIREWORK, x, y + 1.0, z, vx, vy, vz);
-                        if ((i & 1) == 0) {
-                            addDust(mc, x, y + 1.0, z, vx * 0.5, vy * 0.5, vz * 0.5, tint, 1.1f);
+                    int core = mixRgb(tint, 0xFFFFFFFF, 0.45f);
+                    if (step < 5) {
+                        double rad = 0.25 + step * 0.36;
+                        for (int i = 0; i < 12; i++) {
+                            double phi = (i / 12.0) * Math.PI * 2.0 + step * 0.4;
+                            double elev = ((i % 4) - 1.5) * 0.42;
+                            double vx = Math.cos(phi) * 0.18;
+                            double vy = 0.08 + elev * 0.14;
+                            double vz = Math.sin(phi) * 0.18;
+                            double px = x + Math.cos(phi) * rad;
+                            double py = y + 1.05 + elev * rad * 0.65;
+                            double pz = z + Math.sin(phi) * rad;
+                            spawnDirect(mc, ParticleTypes.FIREWORK, px, py, pz, vx, vy, vz);
+                            addDust(mc, px, py, pz, vx * 0.3, vy * 0.3, vz * 0.3, (i & 1) == 0 ? tint : core, 1.25f);
+                        }
+                    } else if ((step & 1) == 0) {
+                        double rad = 1.4 + progress * 0.8;
+                        for (int i = 0; i < 6; i++) {
+                            double phi = (i / 6.0) * Math.PI * 2.0 + step * 0.6;
+                            spawnDirect(mc, ParticleTypes.END_ROD,
+                                    x + Math.cos(phi) * rad, y + 1.2 + (i % 3) * 0.25, z + Math.sin(phi) * rad,
+                                    0, -0.02, 0);
                         }
                     }
                 }
                 case 3 -> {
-                    for (int i = 0; i < 16; i++) {
-                        double ang = i * 0.72;
-                        double rad = 0.25 + (i / 16.0) * 0.75;
+                    double baseAng = step * 0.78;
+                    for (int arm = 0; arm < 2; arm++) {
+                        double ang = baseAng + arm * Math.PI;
+                        double rad = 0.35 + Math.sin(progress * Math.PI) * 0.65;
+                        double py = y + 0.15 + progress * 2.4;
                         double px = x + Math.cos(ang) * rad;
-                        double py = y + 0.15 + i * 0.11;
                         double pz = z + Math.sin(ang) * rad;
-                        mc.world.addParticle(ParticleTypes.FLAME, px, py, pz, 0.0, 0.04, 0.0);
-                        addDust(mc, px, py, pz, 0, 0.03, 0, 0xFFFF6B35, 0.95f);
+                        spawnDirect(mc, ParticleTypes.FLAME, px, py, pz, 0.0, 0.05, 0.0);
+                        addDust(mc, px, py, pz, 0, 0.04, 0, arm == 0 ? 0xFFFF6B35 : 0xFFFBBF24, 1.15f);
                     }
                 }
                 case 4 -> {
                     long base = System.currentTimeMillis();
-                    for (int i = 0; i < 18; i++) {
-                        double ang = (i / 18.0) * Math.PI * 2.0;
-                        int col = Color.HSBtoRGB(((base % 3000L) / 3000.0f + i / 18.0f) % 1.0f, 0.92f, 1.0f);
+                    for (int i = 0; i < 6; i++) {
+                        double ang = (i / 6.0) * Math.PI * 2.0 + step * 0.55;
+                        double rad = 0.28 + progress * 1.15;
+                        int col = Color.HSBtoRGB(((base % 2500L) / 2500.0f + i / 6.0f + (float) progress * 0.4f) % 1.0f, 0.94f, 1.0f);
                         addDust(mc,
-                                x + Math.cos(ang) * 0.35,
-                                y + 1.15 + (i % 4) * 0.18,
-                                z + Math.sin(ang) * 0.35,
-                                Math.cos(ang) * 0.14, 0.12 + (i % 3) * 0.05, Math.sin(ang) * 0.14,
-                                col, 1.05f);
+                                x + Math.cos(ang) * rad,
+                                y + 0.85 + Math.sin(progress * Math.PI) * 1.5 + (i % 2) * 0.18,
+                                z + Math.sin(ang) * rad,
+                                Math.cos(ang) * 0.06, 0.08, Math.sin(ang) * 0.06,
+                                col, 1.25f);
+                        if (step < 5 && i == 0) {
+                            spawnDirect(mc, ParticleTypes.END_ROD, x, y + 1.4, z, 0, 0.09, 0);
+                        }
                     }
                 }
             }
@@ -156,7 +235,7 @@ public final class VersionCosmeticBridge {
         return 0xFF000000 | (r << 16) | (g << 8) | bl;
     }
 
-    private static void render3dCosmetic(MinecraftClient mc, int style, int argb) {
+    private static void render3dCosmetic(MinecraftClient mc, int style, int argb, boolean firstPerson) {
         double px = mc.player.getX();
         double py = mc.player.getY();
         double pz = mc.player.getZ();
@@ -167,115 +246,125 @@ public final class VersionCosmeticBridge {
         double rightX = Math.cos(yawRad);
         double rightZ = Math.sin(yawRad);
         double t = (System.currentTimeMillis() % 6000L) / 1000.0;
-        double bob = Math.sin(t * 2.6) * 0.04;
+        double bob = Math.sin(t * 2.8) * 0.04;
 
         int tint = argb | 0xFF000000;
         OptimizationEngine.bypassParticleCull = true;
         try {
             switch (style) {
                 case 1 -> {
+                    double yOff = firstPerson ? (py + h + 0.28 + bob) : (py + h + 0.34 + bob);
+                    double rad = firstPerson ? 0.35 : 0.32;
+                    double ox = firstPerson ? px + fwdX * 0.05 : px;
+                    double oz = firstPerson ? pz + fwdZ * 0.05 : pz;
                     int innerCore = mixRgb(tint, 0xFFFFF8DC, 0.45f);
-                    for (int i = 0; i < 10; i++) {
-                        double a = (i / 10.0) * Math.PI * 2.0 + t * 0.7;
-                        addDust(mc, px + Math.cos(a) * 0.31, py + h + 0.34 + bob, pz + Math.sin(a) * 0.31,
-                                0, 0, 0, tint, 0.64f);
+                    for (int i = 0; i < 12; i++) {
+                        double a = (i / 12.0) * Math.PI * 2.0 + t * 0.7;
+                        addDust(mc, ox + Math.cos(a) * rad, yOff, oz + Math.sin(a) * rad, 0, 0, 0, tint, 0.74f);
                         if ((i & 1) == 0) {
-                            addDust(mc, px + Math.cos(a) * 0.25, py + h + 0.35 + bob, pz + Math.sin(a) * 0.25,
-                                    0, 0, 0, innerCore, 0.50f);
+                            addDust(mc, ox + Math.cos(a) * (rad * 0.80), yOff + 0.01, oz + Math.sin(a) * (rad * 0.80),
+                                    0, 0, 0, innerCore, 0.56f);
                         }
                     }
-                    double spAng = -t * 1.4;
-                    addDust(mc, px + Math.cos(spAng) * 0.40, py + h + 0.38 + bob, pz + Math.sin(spAng) * 0.40,
-                            0, 0, 0, 0xFFFFFFFF, 0.48f);
+                    double spAng = -t * 1.5;
+                    addDust(mc, ox + Math.cos(spAng) * (rad + 0.08), yOff + 0.04, oz + Math.sin(spAng) * (rad + 0.08),
+                            0, 0, 0, 0xFFFFFFFF, 0.55f);
                 }
                 case 2 -> {
+                    double yOff = py + h + 0.08;
                     int bandPrimary = mixRgb(0xFFF59E0B, tint, 0.38f);
                     int bandSecondary = mixRgb(0xFFD97706, tint, 0.38f);
                     int spireCol = mixRgb(0xFFFDE68A, tint, 0.32f);
                     int[] gems = {tint, 0xFF10B981, tint, 0xFF38BDF8};
                     for (int i = 0; i < 8; i++) {
                         double a = (i / 8.0) * Math.PI * 2.0;
-                        double cx = px + Math.cos(a) * 0.28;
-                        double cz = pz + Math.sin(a) * 0.28;
-                        addDust(mc, cx, py + h + 0.06, cz, 0, 0, 0, (i & 1) == 0 ? bandPrimary : bandSecondary, 0.58f);
+                        double cx = px + Math.cos(a) * 0.29;
+                        double cz = pz + Math.sin(a) * 0.29;
+                        addDust(mc, cx, yOff, cz, 0, 0, 0, (i & 1) == 0 ? bandPrimary : bandSecondary, 0.68f);
                         if ((i & 1) == 0) {
-                            addDust(mc, cx, py + h + 0.14, cz, 0, 0, 0, gems[(i / 2) % 4], 0.54f);
-                            addDust(mc, cx, py + h + 0.23, cz, 0, 0, 0, spireCol, 0.54f);
+                            addDust(mc, cx, yOff + 0.09, cz, 0, 0, 0, gems[(i / 2) % 4], 0.62f);
+                            addDust(mc, cx, yOff + 0.18, cz, 0, 0, 0, spireCol, 0.60f);
                         }
                     }
-                    addDust(mc, px, py + h + 0.09, pz, 0, 0, 0, mixRgb(0xFF7F1D1D, tint, 0.52f), 0.76f);
+                    addDust(mc, px, yOff + 0.03, pz, 0, 0, 0, mixRgb(0xFF7F1D1D, tint, 0.52f), 0.82f);
                 }
                 case 3 -> {
-                    double bx = px - fwdX * 0.24;
-                    double bz = pz - fwdZ * 0.24;
+                    double backAnchor = firstPerson ? 0.44 : 0.22;
+                    double bx = px - fwdX * backAnchor;
+                    double bz = pz - fwdZ * backAnchor;
                     double by = py + h * 0.68;
+                    double flap = Math.sin(t * 3.8) * 0.04;
                     int darkLeather = mixRgb(0xFF141722, tint, 0.48f);
                     for (int s = -1; s <= 1; s += 2) {
                         for (int k = 1; k <= 4; k++) {
-                            double span = k * 0.23;
-                            double arch = Math.sin(k * 0.65) * 0.26 - (k * 0.04);
+                            double span = k * (firstPerson ? 0.26 : 0.24);
+                            double arch = Math.sin(k * 0.65) * 0.28 - (k * 0.04) + flap * k * 0.35;
                             double back = k * 0.09;
                             addDust(mc,
                                     bx + rightX * (s * span) - fwdX * back,
-                                    by + arch + 0.06 + bob * 0.6,
+                                    by + arch + 0.07 + bob * 0.6,
                                     bz + rightZ * (s * span) - fwdZ * back,
-                                    0, 0, 0, 0xFF1E2433, 0.66f);
+                                    0, 0, 0, 0xFF1E2433, 0.76f);
                             addDust(mc,
                                     bx + rightX * (s * span * 0.94) - fwdX * (back + 0.03),
                                     by + arch - 0.12 + bob * 0.6,
                                     bz + rightZ * (s * span * 0.94) - fwdZ * (back + 0.03),
-                                    0, 0, 0, tint, 0.66f);
+                                    0, 0, 0, tint, 0.78f);
                             if (k >= 2) {
                                 addDust(mc,
                                         bx + rightX * (s * span * 0.88) - fwdX * (back + 0.06),
                                         by + arch - 0.29 + bob * 0.6,
                                         bz + rightZ * (s * span * 0.88) - fwdZ * (back + 0.06),
-                                        0, 0, 0, darkLeather, 0.64f);
+                                        0, 0, 0, darkLeather, 0.72f);
                             }
                         }
                     }
                 }
                 case 4 -> {
-                    double bx = px - fwdX * 0.24;
-                    double bz = pz - fwdZ * 0.24;
+                    double backAnchor = firstPerson ? 0.44 : 0.22;
+                    double bx = px - fwdX * backAnchor;
+                    double bz = pz - fwdZ * backAnchor;
                     double by = py + h * 0.70;
+                    double flap = Math.sin(t * 3.4) * 0.045;
                     int ridgeCol = mixRgb(0xFFFFFFFF, tint, 0.35f);
                     int midCol = mixRgb(0xFFF1F5F9, tint, 0.72f);
                     for (int s = -1; s <= 1; s += 2) {
                         for (int k = 1; k <= 4; k++) {
-                            double span = k * 0.22;
-                            double lift = k * 0.10;
+                            double span = k * (firstPerson ? 0.25 : 0.23);
+                            double lift = k * 0.11 + flap * k * 0.35;
                             double back = k * 0.08;
                             addDust(mc,
                                     bx + rightX * (s * span) - fwdX * back,
-                                    by + lift + 0.05 + bob,
+                                    by + lift + 0.06 + bob,
                                     bz + rightZ * (s * span) - fwdZ * back,
-                                    0, 0, 0, ridgeCol, 0.72f);
+                                    0, 0, 0, ridgeCol, 0.82f);
                             addDust(mc,
                                     bx + rightX * (s * span * 0.90) - fwdX * (back + 0.03),
                                     by + lift - 0.12 + bob,
                                     bz + rightZ * (s * span * 0.90) - fwdZ * (back + 0.03),
-                                    0, 0, 0, midCol, 0.64f);
+                                    0, 0, 0, midCol, 0.74f);
                             if (k >= 2) {
                                 addDust(mc,
                                         bx + rightX * (s * span * 0.82) - fwdX * (back + 0.05),
                                         by + lift - 0.28 + bob,
                                         bz + rightZ * (s * span * 0.82) - fwdZ * (back + 0.05),
-                                        0, 0, 0, tint, 0.62f);
+                                        0, 0, 0, tint, 0.70f);
                             }
                         }
                     }
                 }
                 case 5 -> {
-                    double sx = px + rightX * 0.44 - fwdX * 0.06;
-                    double sy = py + h * 0.78 + bob * 1.6;
-                    double sz = pz + rightZ * 0.44 - fwdZ * 0.06;
-                    addDust(mc, sx, sy, sz, 0, 0, 0, tint, 0.88f);
-                    addDust(mc, sx, sy - 0.12, sz, 0, 0, 0, mixRgb(tint, 0xFF0F172A, 0.45f), 0.64f);
-                    addDust(mc, sx + fwdX * 0.09 + rightX * 0.05, sy + 0.03, sz + fwdZ * 0.09 + rightZ * 0.05, 0, 0, 0, 0xFFE0F2FE, 0.36f);
-                    addDust(mc, sx + fwdX * 0.09 - rightX * 0.05, sy + 0.03, sz + fwdZ * 0.09 - rightZ * 0.05, 0, 0, 0, 0xFFE0F2FE, 0.36f);
-                    addDust(mc, sx + rightX * 0.13 - fwdX * 0.06, sy + 0.07, sz + rightZ * 0.13 - fwdZ * 0.06, 0, 0, 0, mixRgb(0xFFFFFFFF, tint, 0.35f), 0.48f);
-                    addDust(mc, sx - rightX * 0.13 - fwdX * 0.06, sy + 0.07, sz - rightZ * 0.13 - fwdZ * 0.06, 0, 0, 0, mixRgb(0xFFFFFFFF, tint, 0.35f), 0.48f);
+                    double fwdAmt = firstPerson ? 0.22 : -0.06;
+                    double rightAmt = firstPerson ? 0.56 : 0.45;
+                    double sx = px + rightX * rightAmt + fwdX * fwdAmt;
+                    double sy = py + h * (firstPerson ? 0.74 : 0.79) + bob * 1.6;
+                    double sz = pz + rightZ * rightAmt + fwdZ * fwdAmt;
+                    addDust(mc, sx, sy, sz, 0, 0, 0, tint, 0.95f);
+                    addDust(mc, sx, sy - 0.12, sz, 0, 0, 0, mixRgb(tint, 0xFF0F172A, 0.45f), 0.70f);
+                    addDust(mc, sx + fwdX * 0.09 + rightX * 0.05, sy + 0.03, sz + fwdZ * 0.09 + rightZ * 0.05, 0, 0, 0, 0xFFE0F2FE, 0.42f);
+                    addDust(mc, sx + fwdX * 0.09 - rightX * 0.05, sy + 0.03, sz + fwdZ * 0.09 - rightZ * 0.05, 0, 0, 0, 0xFFE0F2FE, 0.42f);
+                    addDust(mc, sx + rightX * 0.13 - fwdX * 0.06, sy + 0.07, sz + rightZ * 0.13 - fwdZ * 0.06, 0, 0, 0, mixRgb(0xFFFFFFFF, tint, 0.35f), 0.54f);
+                    addDust(mc, sx - rightX * 0.13 - fwdX * 0.06, sy + 0.07, sz - rightZ * 0.13 - fwdZ * 0.06, 0, 0, 0, mixRgb(0xFFFFFFFF, tint, 0.35f), 0.54f);
                 }
             }
         } catch (Throwable ignored) {
@@ -284,9 +373,18 @@ public final class VersionCosmeticBridge {
         }
     }
 
+    private static void spawnDirect(MinecraftClient mc, ParticleEffect effect,
+                                    double x, double y, double z, double vx, double vy, double vz) {
+        if (mc.particleManager != null) {
+            mc.particleManager.addParticle(effect, x, y, z, vx, vy, vz);
+        } else if (mc.world != null) {
+            mc.world.addParticle(effect, x, y, z, vx, vy, vz);
+        }
+    }
+
     private static void addDust(MinecraftClient mc, double x, double y, double z,
                                 double vx, double vy, double vz, int argb, float scale) {
-        mc.world.addParticle(new DustParticleEffect(argb & 0x00FFFFFF, scale), x, y, z, vx, vy, vz);
+        spawnDirect(mc, new DustParticleEffect(argb & 0x00FFFFFF, scale), x, y, z, vx, vy, vz);
     }
 
     private static void applyHitOverlay(MinecraftClient mc, int argb) {

@@ -16,7 +16,7 @@ public class MinecraftClientMixin {
         ClientState.recordClick(true);
         MinecraftClient self = (MinecraftClient) (Object) this;
         if (self.player == null) return;
-        if (self.crosshairTarget instanceof EntityHitResult hit && self.player.getAttackCooldownProgress(0.5f) > 0.2f) {
+        if (self.crosshairTarget instanceof EntityHitResult hit) {
             ClientState.onAttack(hit.getEntity(), self.player);
         }
     }

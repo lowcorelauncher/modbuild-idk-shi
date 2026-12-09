@@ -502,7 +502,6 @@ def sync_recorder_to_instance(instance_dir: str, cfg_data: dict = None, log=None
             "recordAudio": audio_on,
             "audioSource": audio_src if audio_on else "none",
             "audioBitrate": abit,
-            "captureCursor": bool(rec.get("capture_cursor", True)),
             "autoRecord": bool(rec.get("auto_record", False)),
             "showIndicator": bool(rec.get("show_indicator", True)),
             "indicatorPos": pos,

@@ -16,7 +16,7 @@ public class MinecraftMixin {
         ClientState.recordClick(true);
         Minecraft self = (Minecraft) (Object) this;
         if (self.player == null) return;
-        if (self.hitResult instanceof EntityHitResult hit && self.player.getAttackStrengthScale(0.5f) > 0.2f) {
+        if (self.hitResult instanceof EntityHitResult hit) {
             ClientState.onAttack(hit.getEntity(), self.player);
         }
     }

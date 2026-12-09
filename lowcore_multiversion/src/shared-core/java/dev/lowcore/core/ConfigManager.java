@@ -103,12 +103,20 @@ public final class ConfigManager {
     private static boolean proElytraSync = false;
     private static int proCosmetic3d = 0; // 0=None, 1=Halo, 2=Royal Crown, 3=Dragon Wings, 4=Angel Wings, 5=Shoulder Companion
     private static int proCosmeticColor = 0xFFFFD447;
+    private static boolean proCosmeticFirstPerson = true;
     private static int proPopEffect = 0; // 0=None, 1=Lightning Strike, 2=Firework Burst, 3=Ember Vortex, 4=Chroma Confetti
     private static boolean proHitColorEnabled = false;
     private static int proHitColor = 0x9EFF3B5C;
     private static boolean proGlintEnabled = false;
     private static int proGlintColor = 0xFFA855F7;
     private static boolean proGlintChroma = false;
+
+    private static boolean mainMenuVanillaLook = false;
+    private static int mainMenuStyle = 0; // 0=Frosted, 1=Glass, 2=Minimal
+    private static boolean mainMenuDark = true;
+    private static boolean mainMenuShowPlayer = true;
+    private static boolean mainMenuShowWidget = true;
+    private static boolean mainMenuShowPrompt = true;
 
     private static boolean loading;
     private static boolean dirty;
@@ -267,6 +275,137 @@ public final class ConfigManager {
         return proGlintChroma && LauncherGuard.isPremium();
     }
 
+    public static boolean isProCosmeticFirstPerson() {
+        return proCosmeticFirstPerson;
+    }
+
+    public static void setProCosmeticFirstPerson(boolean enabled) {
+        proCosmeticFirstPerson = enabled;
+        Module m = ModuleManager.get("pro_cosmetics");
+        if (m != null) {
+            Setting sFp = m.setting("firstPerson");
+            if (sFp != null && sFp.getBool() != enabled) {
+                boolean prev = loading;
+                loading = true;
+                try {
+                    sFp.setValue(enabled);
+                } finally {
+                    loading = prev;
+                }
+            }
+        }
+        if (!loading) save();
+    }
+
+    public static boolean isMainMenuVanillaLook() {
+        return mainMenuVanillaLook;
+    }
+
+    public static void setMainMenuVanillaLook(boolean vanilla) {
+        mainMenuVanillaLook = vanilla;
+        syncMainMenuModule();
+        if (!loading) save();
+    }
+
+    public static int mainMenuStyle() {
+        return mainMenuStyle;
+    }
+
+    public static void setMainMenuStyle(int style) {
+        mainMenuStyle = Math.max(0, Math.min(2, style));
+        syncMainMenuModule();
+        if (!loading) save();
+    }
+
+    public static boolean isMainMenuDark() {
+        return mainMenuDark;
+    }
+
+    public static void setMainMenuDark(boolean dark) {
+        mainMenuDark = dark;
+        syncMainMenuModule();
+        if (!loading) save();
+    }
+
+    public static boolean isMainMenuShowPlayer() {
+        return mainMenuShowPlayer;
+    }
+
+    public static void setMainMenuShowPlayer(boolean show) {
+        mainMenuShowPlayer = show;
+        syncMainMenuModule();
+        if (!loading) save();
+    }
+
+    public static boolean isMainMenuShowWidget() {
+        return mainMenuShowWidget;
+    }
+
+    public static void setMainMenuShowWidget(boolean show) {
+        mainMenuShowWidget = show;
+        syncMainMenuModule();
+        if (!loading) save();
+    }
+
+    public static boolean isMainMenuShowPrompt() {
+        return mainMenuShowPrompt;
+    }
+
+    public static void setMainMenuShowPrompt(boolean show) {
+        mainMenuShowPrompt = show;
+        syncMainMenuModule();
+        if (!loading) save();
+    }
+
+    public static void resetMainMenuDefaults() {
+        mainMenuVanillaLook = false;
+        mainMenuStyle = 0;
+        mainMenuDark = true;
+        mainMenuShowPlayer = true;
+        mainMenuShowWidget = true;
+        mainMenuShowPrompt = true;
+        syncMainMenuModule();
+        if (!loading) save();
+    }
+
+    public static void applyCustomMainMenuFromModule(Module m) {
+        if (m == null) return;
+        mainMenuVanillaLook = !m.enabled;
+        Setting st = m.setting("menuStyle");
+        if (st != null) mainMenuStyle = Math.max(0, Math.min(2, st.getInt()));
+        Setting dk = m.setting("darkMode");
+        if (dk != null) mainMenuDark = dk.getBool();
+        Setting pl = m.setting("showPlayer");
+        if (pl != null) mainMenuShowPlayer = pl.getBool();
+        Setting wg = m.setting("showWidget");
+        if (wg != null) mainMenuShowWidget = wg.getBool();
+        Setting pr = m.setting("showVanillaPrompt");
+        if (pr != null) mainMenuShowPrompt = pr.getBool();
+        if (!loading) save();
+    }
+
+    private static void syncMainMenuModule() {
+        Module m = ModuleManager.get("custom_main_menu");
+        if (m == null) return;
+        boolean prev = loading;
+        loading = true;
+        try {
+            m.setEnabled(!mainMenuVanillaLook);
+            Setting st = m.setting("menuStyle");
+            if (st != null) st.setValue(mainMenuStyle);
+            Setting dk = m.setting("darkMode");
+            if (dk != null) dk.setValue(mainMenuDark);
+            Setting pl = m.setting("showPlayer");
+            if (pl != null) pl.setValue(mainMenuShowPlayer);
+            Setting wg = m.setting("showWidget");
+            if (wg != null) wg.setValue(mainMenuShowWidget);
+            Setting pr = m.setting("showVanillaPrompt");
+            if (pr != null) pr.setValue(mainMenuShowPrompt);
+        } finally {
+            loading = prev;
+        }
+    }
+
     public static void setProCosmetics(boolean elytraSync, int cosmetic3d, int cosmeticColor,
                                        int popEffect, boolean hitColorEnabled, int hitColor,
                                        boolean glintEnabled, int glintColor, boolean glintChroma) {
@@ -301,6 +440,7 @@ public final class ConfigManager {
         Setting sEly = m.setting("elytraSync");
         Setting s3d = m.setting("cosmetic3d");
         Setting sCol = m.setting("cosmeticColor");
+        Setting sFp = m.setting("firstPerson");
         Setting sPop = m.setting("popEffect");
         Setting sHit = m.setting("hitColorEnabled");
         Setting sHitCol = m.setting("hitColor");
@@ -310,6 +450,7 @@ public final class ConfigManager {
         proElytraSync = sEly != null && sEly.getBool();
         proCosmetic3d = s3d != null ? Math.max(0, Math.min(5, s3d.getInt())) : 0;
         if (sCol != null) proCosmeticColor = sCol.getInt();
+        if (sFp != null) proCosmeticFirstPerson = sFp.getBool();
         proPopEffect = sPop != null ? Math.max(0, Math.min(4, sPop.getInt())) : 0;
         proHitColorEnabled = sHit != null && sHit.getBool();
         if (sHitCol != null) proHitColor = sHitCol.getInt();
@@ -892,6 +1033,7 @@ public final class ConfigManager {
                     if (pc.has("elytraSync")) proElytraSync = pc.get("elytraSync").getAsBoolean();
                     if (pc.has("cosmetic3d")) proCosmetic3d = Math.max(0, Math.min(5, pc.get("cosmetic3d").getAsInt()));
                     if (pc.has("cosmeticColor")) proCosmeticColor = pc.get("cosmeticColor").getAsInt();
+                    if (pc.has("firstPerson")) proCosmeticFirstPerson = pc.get("firstPerson").getAsBoolean();
                     if (pc.has("popEffect")) proPopEffect = Math.max(0, Math.min(4, pc.get("popEffect").getAsInt()));
                     if (pc.has("hitColorEnabled")) proHitColorEnabled = pc.get("hitColorEnabled").getAsBoolean();
                     if (pc.has("hitColor")) proHitColor = pc.get("hitColor").getAsInt();
@@ -901,6 +1043,15 @@ public final class ConfigManager {
                 } else {
                     resetProCosmetics();
                 }
+            }
+            if (root.has("mainMenu") && root.get("mainMenu").isJsonObject()) {
+                JsonObject mm = root.getAsJsonObject("mainMenu");
+                if (mm.has("vanillaLook")) mainMenuVanillaLook = mm.get("vanillaLook").getAsBoolean();
+                if (mm.has("style")) mainMenuStyle = Math.max(0, Math.min(2, mm.get("style").getAsInt()));
+                if (mm.has("dark")) mainMenuDark = mm.get("dark").getAsBoolean();
+                if (mm.has("showPlayer")) mainMenuShowPlayer = mm.get("showPlayer").getAsBoolean();
+                if (mm.has("showWidget")) mainMenuShowWidget = mm.get("showWidget").getAsBoolean();
+                if (mm.has("showPrompt")) mainMenuShowPrompt = mm.get("showPrompt").getAsBoolean();
             }
             if (root.has("cosmeticsSyncId") && root.get("cosmeticsSyncId").isJsonPrimitive()) {
                 cosmeticsSyncId = root.get("cosmeticsSyncId").getAsString();
@@ -945,6 +1096,14 @@ public final class ConfigManager {
                         pcMod.setEnabled(true);
                     } else {
                         resetProCosmetics();
+                    }
+                }
+                Module mmMod = ModuleManager.get("custom_main_menu");
+                if (mmMod != null) {
+                    if (mods.has("custom_main_menu")) {
+                        applyCustomMainMenuFromModule(mmMod);
+                    } else {
+                        syncMainMenuModule();
                     }
                 }
             }
@@ -1056,6 +1215,7 @@ public final class ConfigManager {
             pc.addProperty("elytraSync", LauncherGuard.isPremium() && proElytraSync);
             pc.addProperty("cosmetic3d", LauncherGuard.isPremium() ? proCosmetic3d : 0);
             pc.addProperty("cosmeticColor", proCosmeticColor);
+            pc.addProperty("firstPerson", proCosmeticFirstPerson);
             pc.addProperty("popEffect", LauncherGuard.isPremium() ? proPopEffect : 0);
             pc.addProperty("hitColorEnabled", LauncherGuard.isPremium() && proHitColorEnabled);
             pc.addProperty("hitColor", proHitColor);
@@ -1063,6 +1223,16 @@ public final class ConfigManager {
             pc.addProperty("glintColor", proGlintColor);
             pc.addProperty("glintChroma", LauncherGuard.isPremium() && proGlintChroma);
             root.add("proCosmetics", pc);
+
+            JsonObject mm = new JsonObject();
+            mm.addProperty("vanillaLook", mainMenuVanillaLook);
+            mm.addProperty("style", mainMenuStyle);
+            mm.addProperty("dark", mainMenuDark);
+            mm.addProperty("showPlayer", mainMenuShowPlayer);
+            mm.addProperty("showWidget", mainMenuShowWidget);
+            mm.addProperty("showPrompt", mainMenuShowPrompt);
+            root.add("mainMenu", mm);
+
             root.addProperty("cosmeticsSyncId", cosmeticsSyncId);
             root.addProperty("welcomeHintShown", welcomeHintShown);
 
@@ -1151,6 +1321,14 @@ public final class ConfigManager {
             root.addProperty("chroma", chroma);
             root.addProperty("customFont", customFont);
             root.addProperty("menuScale", menuScale);
+            JsonObject mm = new JsonObject();
+            mm.addProperty("vanillaLook", mainMenuVanillaLook);
+            mm.addProperty("style", mainMenuStyle);
+            mm.addProperty("dark", mainMenuDark);
+            mm.addProperty("showPlayer", mainMenuShowPlayer);
+            mm.addProperty("showWidget", mainMenuShowWidget);
+            mm.addProperty("showPrompt", mainMenuShowPrompt);
+            root.add("mainMenu", mm);
             JsonObject mods = new JsonObject();
             for (Module m : ModuleManager.modules()) {
                 JsonObject mo = new JsonObject();
@@ -1197,6 +1375,16 @@ public final class ConfigManager {
                 }
                 if (root.has("menuScale") && root.get("menuScale").isJsonPrimitive()) {
                     setMenuScale(root.get("menuScale").getAsFloat());
+                }
+                if (root.has("mainMenu") && root.get("mainMenu").isJsonObject()) {
+                    JsonObject mm = root.getAsJsonObject("mainMenu");
+                    if (mm.has("vanillaLook")) mainMenuVanillaLook = mm.get("vanillaLook").getAsBoolean();
+                    if (mm.has("style")) mainMenuStyle = Math.max(0, Math.min(2, mm.get("style").getAsInt()));
+                    if (mm.has("dark")) mainMenuDark = mm.get("dark").getAsBoolean();
+                    if (mm.has("showPlayer")) mainMenuShowPlayer = mm.get("showPlayer").getAsBoolean();
+                    if (mm.has("showWidget")) mainMenuShowWidget = mm.get("showWidget").getAsBoolean();
+                    if (mm.has("showPrompt")) mainMenuShowPrompt = mm.get("showPrompt").getAsBoolean();
+                    syncMainMenuModule();
                 }
                 if (root.has("modules") && root.get("modules").isJsonObject()) {
                     JsonObject mods = root.getAsJsonObject("modules");

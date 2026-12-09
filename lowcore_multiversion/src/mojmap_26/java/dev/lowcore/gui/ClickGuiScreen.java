@@ -18,6 +18,7 @@ import dev.lowcore.replay.ReplayEngine;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
@@ -42,7 +43,8 @@ public class ClickGuiScreen extends LowCoreScreen {
         UTILITY("Utility"),
         REPLAYS("Replays"),
         COSMETICS("Cosmetics"),
-        THEMES("Themes");
+        THEMES("Themes"),
+        SETTINGS("Settings");
 
         final String label;
 
@@ -68,14 +70,17 @@ public class ClickGuiScreen extends LowCoreScreen {
     private boolean snapToGrid = true;
     private boolean showDisabledHud = false;
 
+    private final Screen returnParent;
     private int gridScroll;
     private int inspectorScroll;
     private int themeScroll;
     private int replayScroll;
+    private int settingsScroll;
     private int maxGridScroll;
     private int maxInspectorScroll;
     private int maxThemeScroll;
     private int maxReplayScroll;
+    private int maxSettingsScroll;
     private List<ReplayEngine.ReplaySummary> cachedReplayClips = List.of();
     private long lastReplayScanMs = 0L;
 
@@ -133,9 +138,14 @@ public class ClickGuiScreen extends LowCoreScreen {
     };
 
     public ClickGuiScreen(boolean hudEditor) {
+        this(hudEditor, null);
+    }
+
+    public ClickGuiScreen(boolean hudEditor, Screen parent) {
         super(Component.literal("LowCore"));
         LauncherGuard.verifyOrThrow();
         this.hudEditor = hudEditor;
+        this.returnParent = parent;
         if (selectedModule == null && !ModuleManager.modules().isEmpty()) {
             selectedModule = ModuleManager.modules().get(0);
         }
@@ -147,6 +157,31 @@ public class ClickGuiScreen extends LowCoreScreen {
                 }
             }
         }
+    }
+
+    public static ClickGuiScreen openSettings(Screen parent) {
+        activeTab = Tab.SETTINGS;
+        inspectorOpen = false;
+        searchQuery = "";
+        return new ClickGuiScreen(false, parent);
+    }
+
+    public static ClickGuiScreen openCosmetics(Screen parent) {
+        activeTab = Tab.COSMETICS;
+        inspectorOpen = false;
+        return new ClickGuiScreen(false, parent);
+    }
+
+    public static ClickGuiScreen openReplays(Screen parent) {
+        activeTab = Tab.REPLAYS;
+        inspectorOpen = false;
+        return new ClickGuiScreen(false, parent);
+    }
+
+    public static ClickGuiScreen openMods(Screen parent) {
+        activeTab = Tab.ALL;
+        inspectorOpen = false;
+        return new ClickGuiScreen(false, parent);
     }
 
     private void showToast(String msg) {
@@ -162,6 +197,14 @@ public class ClickGuiScreen extends LowCoreScreen {
     @Override
     public void onClose() {
         ConfigManager.flushImmediate();
+        if (returnParent != null) {
+            if (returnParent instanceof LowCoreTitleScreen && ConfigManager.isMainMenuVanillaLook()) {
+                VersionMenuBridge.openVanillaTitleScreen();
+            } else {
+                VersionMenuBridge.setScreen(returnParent);
+            }
+            return;
+        }
         super.onClose();
     }
 
@@ -207,6 +250,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         final int gridW;
 
         final int closeX;
+        final int settingsX;
         final int searchX, searchW;
         final int maxFpsX, maxFpsW;
 
@@ -232,8 +276,9 @@ public class ClickGuiScreen extends LowCoreScreen {
             this.gridW = showDrawer ? Math.max(180, contentW - drawerW - 8) : contentW;
 
             this.closeX = contentX + contentW - 24;
-            this.searchW = Mth.clamp(contentW / 4, 108, 152);
-            this.searchX = closeX - searchW - 7;
+            this.settingsX = closeX - 28;
+            this.searchW = Mth.clamp(contentW / 4 - 10, 96, 144);
+            this.searchX = settingsX - searchW - 6;
             this.maxFpsW = 60;
             this.maxFpsX = searchX - maxFpsW - 7;
         }
@@ -264,7 +309,8 @@ public class ClickGuiScreen extends LowCoreScreen {
         int vh = virtualH(uiScale);
         int vmx = Math.round(mouseX / uiScale);
         int vmy = Math.round(mouseY / uiScale);
-        boolean drawerVisible = inspectorOpen && activeTab != Tab.THEMES && activeTab != Tab.COSMETICS && activeTab != Tab.REPLAYS && selectedModule != null;
+        boolean drawerVisible = inspectorOpen && activeTab != Tab.THEMES && activeTab != Tab.COSMETICS
+                && activeTab != Tab.REPLAYS && activeTab != Tab.SETTINGS && selectedModule != null;
         Layout l = new Layout(vw, vh, drawerVisible);
 
         Minecraft mc = Minecraft.getInstance();
@@ -285,6 +331,8 @@ public class ClickGuiScreen extends LowCoreScreen {
             renderTopHeader(ctx, t, l, vmx, vmy, physicalScale);
             if (activeTab == Tab.THEMES) {
                 renderThemesView(ctx, t, l, vmx, vmy);
+            } else if (activeTab == Tab.SETTINGS) {
+                renderSettingsView(ctx, t, l, vmx, vmy);
             } else {
                 renderSectionTitle(ctx, t, l);
                 renderModulesGrid(ctx, t, l, vmx, vmy, dt);
@@ -392,6 +440,19 @@ public class ClickGuiScreen extends LowCoreScreen {
         GuiUtil.small(ctx, GuiUtil.trim(displaySearch, l.searchW - 34), l.searchX + 22, hy + 10, searchCol);
         if (!searchQuery.isEmpty()) {
             GuiUtil.small(ctx, "x", l.searchX + l.searchW - 13, hy + 10, t.muted);
+        }
+
+        boolean setActive = activeTab == Tab.SETTINGS;
+        boolean setHover = GuiUtil.hover(mx, my, l.settingsX, hy + 2, 24, 24);
+        int setFill = setActive ? GuiUtil.alpha(accent, t.light ? 235 : 85)
+                : (setHover ? (t.light ? 0x26000000 : 0x32FFFFFF) : (t.light ? 0x16000000 : 0x20FFFFFF));
+        int setRim = setActive ? accent : (setHover ? 0x70FFFFFF : glassRim(t));
+        GuiUtil.fillRounded(ctx, l.settingsX, hy + 2, 24, 24, 12, setFill);
+        GuiUtil.drawRoundedBorder(ctx, l.settingsX, hy + 2, 24, 24, 12, setRim);
+        int setFg = setActive ? (t.light ? t.accentText : 0xFFFFFFFF) : (setHover ? t.text : t.muted);
+        GuiUtil.drawModuleIcon(ctx, "settings", l.settingsX + 5, hy + 7, 14, setFg);
+        if (setHover) {
+            pendingTooltip = List.of("LowCore & Main Menu Settings");
         }
 
         boolean cHover = GuiUtil.hover(mx, my, l.closeX, hy + 2, 24, 24);
@@ -658,21 +719,24 @@ public class ClickGuiScreen extends LowCoreScreen {
         items.add(new DockItem("Replays", Tab.REPLAYS, false));
         items.add(new DockItem("Cosmetics", Tab.COSMETICS, false));
         items.add(new DockItem("Themes", Tab.THEMES, false));
+        items.add(new DockItem("Settings", Tab.SETTINGS, false));
         return items;
     }
 
     private int[] computeDockWidths(List<DockItem> items, int maxDockW) {
         int[] widths = new int[items.size()];
-        int pad = 16;
+        int pad = 15;
         int total = 22;
         for (int i = 0; i < items.size(); i++) {
-            widths[i] = GuiUtil.smallWidth(items.get(i).label) + pad;
+            int extra = items.get(i).tab == Tab.SETTINGS ? 11 : 0;
+            widths[i] = GuiUtil.smallWidth(items.get(i).label) + pad + extra;
             total += widths[i] + 3;
         }
         if (total > maxDockW) {
-            int shrink = Math.max(6, pad - ((total - maxDockW) / Math.max(1, items.size()) + 2));
+            int shrink = Math.max(5, pad - ((total - maxDockW) / Math.max(1, items.size()) + 2));
             for (int i = 0; i < items.size(); i++) {
-                widths[i] = Math.max(24, GuiUtil.smallWidth(items.get(i).label) + shrink);
+                int extra = items.get(i).tab == Tab.SETTINGS ? 10 : 0;
+                widths[i] = Math.max(24, GuiUtil.smallWidth(items.get(i).label) + shrink + extra);
             }
         }
         return widths;
@@ -713,7 +777,15 @@ public class ClickGuiScreen extends LowCoreScreen {
                 GuiUtil.fillRounded(ctx, ix, dy + 4, iw, dh - 8, 12, t.light ? 0x22000000 : 0x22FFFFFF);
             }
             int fg = active ? (t.light ? t.accentText : 0xFFFFFFFF) : (hov ? t.text : t.muted);
-            GuiUtil.centeredSmall(ctx, item.label, ix + iw / 2, dy + (dh - 7) / 2, fg);
+            if (item.tab == Tab.SETTINGS) {
+                int textW = GuiUtil.smallWidth(item.label);
+                int iconSz = 9;
+                int startX = ix + Math.max(4, (iw - (iconSz + 3 + textW)) / 2);
+                GuiUtil.drawModuleIcon(ctx, "settings", startX, dy + (dh - 9) / 2, iconSz, fg);
+                GuiUtil.small(ctx, item.label, startX + iconSz + 3, dy + (dh - 7) / 2, fg);
+            } else {
+                GuiUtil.centeredSmall(ctx, item.label, ix + iw / 2, dy + (dh - 7) / 2, fg);
+            }
             ix += iw + 3;
         }
     }
@@ -822,11 +894,20 @@ public class ClickGuiScreen extends LowCoreScreen {
                 pillX += pw + 4;
             }
         } else if (isFx) {
-            String syncLbl = rightW >= 230 ? "Sync Launcher" : "Sync";
-            int pw = Math.min(rightW - 149, GuiUtil.smallWidth(syncLbl) + 14);
-            if (pw >= 34) {
-                boolean hov = GuiUtil.hover(mx, my, rightX + 149, innerY, pw, 18);
-                drawQuickPill(ctx, t, rightX + 149, innerY, pw, 18, syncLbl, false, hov);
+            boolean fpOn = ConfigManager.isProCosmeticFirstPerson();
+            String fpLbl = "1st Person";
+            int fpW = Math.min(Math.max(48, rightW - 149), GuiUtil.smallWidth(fpLbl) + 12);
+            int pillX = rightX + 149;
+            if (fpW >= 46) {
+                boolean fpHov = GuiUtil.hover(mx, my, pillX, innerY, fpW, 18);
+                drawQuickPill(ctx, t, pillX, innerY, fpW, 18, fpLbl, fpOn, fpHov);
+                pillX += fpW + 4;
+            }
+            String syncLbl = rightW - (pillX - rightX) >= 78 ? "Sync Launcher" : "Sync";
+            int syncW = Math.min(rightX + rightW - pillX, GuiUtil.smallWidth(syncLbl) + 12);
+            if (syncW >= 30) {
+                boolean hov = GuiUtil.hover(mx, my, pillX, innerY, syncW, 18);
+                drawQuickPill(ctx, t, pillX, innerY, syncW, 18, syncLbl, false, hov);
             }
         } else {
             String[] fits = {"Fit", "Fill", "Stretch"};
@@ -1239,6 +1320,121 @@ public class ClickGuiScreen extends LowCoreScreen {
         GuiUtil.drawScrollbar(ctx, t, gx + gw + 2, gy, gh, themeScroll, totalH, gh);
     }
 
+    private void renderSettingsView(GuiGraphicsExtractor ctx, Theme t, Layout l, int mx, int my) {
+        int gx = l.contentX;
+        int gy = l.titleY;
+        int gw = l.contentW - 6;
+        int gh = l.dockY - gy - 10;
+        int accent = Theme.effectiveAccent(t, 0L);
+
+        GuiUtil.enableScissor(ctx, gx - 2, gy, gx + gw + 2, gy + gh);
+
+        int y = gy - settingsScroll;
+        int card1H = 148;
+        drawFrostedBox(ctx, t, gx, y, gw, card1H, 10, t.light ? 215 : 148, glassRim(t));
+
+        boolean dark = ConfigManager.isMainMenuDark();
+        boolean vanilla = ConfigManager.isMainMenuVanillaLook();
+        int style = ConfigManager.mainMenuStyle();
+        boolean showPlayer = ConfigManager.isMainMenuShowPlayer();
+        boolean showWidget = ConfigManager.isMainMenuShowWidget();
+        boolean showPrompt = ConfigManager.isMainMenuShowPrompt();
+
+        GuiUtil.drawModuleIcon(ctx, "settings", gx + 10, y + 8, 12, accent);
+        GuiUtil.heading(ctx, "Main Menu & Look & Feel", gx + 26, y + 9, t.text);
+        String statusStr = vanilla ? "Vanilla Startup Active" : "Custom Startup Menu Active";
+        GuiUtil.small(ctx, statusStr, gx + gw - 10 - GuiUtil.smallWidth(statusStr), y + 10,
+                vanilla ? t.warning : t.success);
+
+        int halfW = (gw - 26) / 2;
+        drawQuickPill(ctx, t, gx + 10, y + 28, halfW, 20,
+                "Color Mode: " + (dark ? "Dark Glass" : "Light Frost"),
+                !dark, GuiUtil.hover(mx, my, gx + 10, y + 28, halfW, 20));
+        drawQuickPill(ctx, t, gx + 16 + halfW, y + 28, halfW, 20,
+                vanilla ? "Switch to LowCore Main Menu" : "Switch to Vanilla Look",
+                vanilla, GuiUtil.hover(mx, my, gx + 16 + halfW, y + 28, halfW, 20));
+
+        String[] styleNames = {"Frosted", "Glass", "Minimal"};
+        String[] styleSubs = {"OneClient blur", "See-through glass", "Crisp minimal"};
+        int thirdW = (gw - 32) / 3;
+        int sy = y + 54;
+        for (int i = 0; i < 3; i++) {
+            int sx = gx + 10 + i * (thirdW + 6);
+            boolean active = style == i;
+            boolean hov = GuiUtil.hover(mx, my, sx, sy, thirdW, 46);
+            int rim = active ? accent : (hov ? 0x78FFFFFF : glassRim(t));
+            int fillA = i == 0 ? 180 : (i == 1 ? 115 : 210);
+            GuiUtil.drawSmoothGlass(ctx, t, sx, sy, thirdW, 46, 7, fillA, rim);
+
+            int pw = Math.min(44, thirdW - 14);
+            int px = sx + thirdW - pw - 6;
+            int py = sy + 6;
+            GuiUtil.fillRounded(ctx, px, py, pw, 22, 4, i == 1 ? 0x45121826 : 0xCC111827);
+            GuiUtil.fillRounded(ctx, px + 4, py + 4, pw - 14, 3, 1, 0xD0FFFFFF);
+            GuiUtil.fillRounded(ctx, px + pw - 10, py + 13, 7, 5, 2, accent);
+
+            GuiUtil.heading(ctx, styleNames[i], sx + 8, sy + 8, active ? accent : t.text);
+            GuiUtil.small(ctx, styleSubs[i], sx + 8, sy + 32, t.muted);
+        }
+
+        int py = y + 106;
+        drawQuickPill(ctx, t, gx + 10, py, thirdW, 18,
+                "3D Player: " + (showPlayer ? "ON" : "OFF"),
+                showPlayer, GuiUtil.hover(mx, my, gx + 10, py, thirdW, 18));
+        drawQuickPill(ctx, t, gx + 16 + thirdW, py, thirdW, 18,
+                "Status Card: " + (showWidget ? "ON" : "OFF"),
+                showWidget, GuiUtil.hover(mx, my, gx + 16 + thirdW, py, thirdW, 18));
+        drawQuickPill(ctx, t, gx + 22 + thirdW * 2, py, thirdW, 18,
+                "Vanilla Prompt: " + (showPrompt ? "ON" : "OFF"),
+                showPrompt, GuiUtil.hover(mx, my, gx + 22 + thirdW * 2, py, thirdW, 18));
+
+        int ay = y + 128;
+        cardButton(ctx, gx + 10, ay, halfW, 16, "Preview Custom Main Menu",
+                GuiUtil.alpha(accent, 215), t.accentText, GuiUtil.hover(mx, my, gx + 10, ay, halfW, 16));
+        cardButton(ctx, gx + 16 + halfW, ay, halfW, 16, "Reset Menu Defaults",
+                glassPillBg(t), t.text, GuiUtil.hover(mx, my, gx + 16 + halfW, ay, halfW, 16));
+
+        int y2 = y + card1H + 8;
+        int card2H = 102;
+        drawFrostedBox(ctx, t, gx, y2, gw, card2H, 10, t.light ? 215 : 148, glassRim(t));
+
+        GuiUtil.heading(ctx, "Interface, Cosmetics & Shortcuts", gx + 10, y2 + 9, t.text);
+        boolean isPro = LauncherGuard.isPremium();
+        boolean chromaOn = ConfigManager.isChroma();
+        boolean fpOn = ConfigManager.isProCosmeticFirstPerson();
+
+        drawQuickPill(ctx, t, gx + 10, y2 + 27, thirdW, 19,
+                "Font: " + (ConfigManager.useCustomFont() ? "Inter Sans" : "Minecraft"),
+                ConfigManager.useCustomFont(), GuiUtil.hover(mx, my, gx + 10, y2 + 27, thirdW, 19));
+        drawQuickPill(ctx, t, gx + 16 + thirdW, y2 + 27, thirdW, 19,
+                "Scale: " + menuScaleLabel(),
+                false, GuiUtil.hover(mx, my, gx + 16 + thirdW, y2 + 27, thirdW, 19));
+        drawQuickPill(ctx, t, gx + 22 + thirdW * 2, y2 + 27, thirdW, 19,
+                isPro ? ("Chroma: " + (chromaOn ? "ON" : "OFF")) : "Chroma [PRO]",
+                chromaOn, GuiUtil.hover(mx, my, gx + 22 + thirdW * 2, y2 + 27, thirdW, 19));
+
+        drawQuickPill(ctx, t, gx + 10, y2 + 50, halfW, 19,
+                "1st Person 3D Cosmetics: " + (fpOn ? "ON" : "OFF"),
+                fpOn, GuiUtil.hover(mx, my, gx + 10, y2 + 50, halfW, 19));
+        drawQuickPill(ctx, t, gx + 16 + halfW, y2 + 50, halfW, 19,
+                "Edit HUD Layout",
+                false, GuiUtil.hover(mx, my, gx + 16 + halfW, y2 + 50, halfW, 19));
+
+        cardButton(ctx, gx + 10, y2 + 73, thirdW, 19, "Open Cosmetics",
+                glassPillBg(t), t.text, GuiUtil.hover(mx, my, gx + 10, y2 + 73, thirdW, 19));
+        cardButton(ctx, gx + 16 + thirdW, y2 + 73, thirdW, 19, "Open Themes",
+                glassPillBg(t), t.text, GuiUtil.hover(mx, my, gx + 16 + thirdW, y2 + 73, thirdW, 19));
+        cardButton(ctx, gx + 22 + thirdW * 2, y2 + 73, thirdW, 19, "Main Menu Module",
+                glassPillBg(t), t.text, GuiUtil.hover(mx, my, gx + 22 + thirdW * 2, y2 + 73, thirdW, 19));
+
+        int totalH = card1H + 8 + card2H + 8;
+        maxSettingsScroll = Math.max(0, totalH - gh);
+        settingsScroll = Mth.clamp(settingsScroll, 0, maxSettingsScroll);
+
+        GuiUtil.disableScissor(ctx);
+        GuiUtil.drawScrollbar(ctx, t, gx + gw + 2, gy, gh, settingsScroll, totalH, gh);
+    }
+
     private static String menuScaleLabel() {
         float s = ConfigManager.menuScale();
         if (s <= 0.05f) return "Auto";
@@ -1506,7 +1702,8 @@ public class ClickGuiScreen extends LowCoreScreen {
             return true;
         }
 
-        boolean drawerVisible = inspectorOpen && activeTab != Tab.THEMES && activeTab != Tab.COSMETICS && activeTab != Tab.REPLAYS && selectedModule != null;
+        boolean drawerVisible = inspectorOpen && activeTab != Tab.THEMES && activeTab != Tab.COSMETICS
+                && activeTab != Tab.REPLAYS && activeTab != Tab.SETTINGS && selectedModule != null;
         Layout l = new Layout(vw, vh, drawerVisible);
 
         if (clickBottomDock(l, mx, my)) {
@@ -1525,6 +1722,12 @@ public class ClickGuiScreen extends LowCoreScreen {
         int hy = l.headerY;
         if (GuiUtil.hover(mx, my, l.closeX, hy + 2, 24, 24)) {
             onClose();
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, l.settingsX, hy + 2, 24, 24)) {
+            activeTab = (activeTab == Tab.SETTINGS) ? Tab.ALL : Tab.SETTINGS;
+            inspectorOpen = false;
+            settingsScroll = 0;
             return true;
         }
         if (GuiUtil.hover(mx, my, l.maxFpsX, hy + 3, l.maxFpsW, 22)) {
@@ -1546,6 +1749,9 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         if (activeTab == Tab.THEMES) {
             return clickThemesView(l, mx, my);
+        }
+        if (activeTab == Tab.SETTINGS) {
+            return clickSettingsView(l, mx, my);
         }
 
         if (l.showDrawer && GuiUtil.hover(mx, my, l.drawerX, l.contentY, l.drawerW, l.contentH)) {
@@ -1638,7 +1844,8 @@ public class ClickGuiScreen extends LowCoreScreen {
                     activeTab = item.tab;
                     gridScroll = 0;
                     replayScroll = 0;
-                    if (activeTab == Tab.THEMES || activeTab == Tab.COSMETICS || activeTab == Tab.REPLAYS) {
+                    settingsScroll = 0;
+                    if (activeTab == Tab.THEMES || activeTab == Tab.COSMETICS || activeTab == Tab.REPLAYS || activeTab == Tab.SETTINGS) {
                         inspectorOpen = false;
                     }
                 }
@@ -1724,6 +1931,115 @@ public class ClickGuiScreen extends LowCoreScreen {
         return false;
     }
 
+    private boolean clickSettingsView(Layout l, double mx, double my) {
+        int gx = l.contentX;
+        int gy = l.titleY;
+        int gw = l.contentW - 6;
+        int gh = l.dockY - gy - 10;
+        if (!GuiUtil.hover(mx, my, gx, gy, gw, gh)) return false;
+
+        int y = gy - settingsScroll;
+        int card1H = 148;
+        int halfW = (gw - 26) / 2;
+        int thirdW = (gw - 32) / 3;
+
+        if (GuiUtil.hover(mx, my, gx + 10, y + 28, halfW, 20)) {
+            ConfigManager.setMainMenuDark(!ConfigManager.isMainMenuDark());
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, gx + 16 + halfW, y + 28, halfW, 20)) {
+            boolean nextVanilla = !ConfigManager.isMainMenuVanillaLook();
+            ConfigManager.setMainMenuVanillaLook(nextVanilla);
+            showToast(nextVanilla ? "Switched Main Menu to Vanilla look" : "Enabled LowCore Custom Main Menu");
+            return true;
+        }
+        int sy = y + 54;
+        for (int i = 0; i < 3; i++) {
+            int sx = gx + 10 + i * (thirdW + 6);
+            if (GuiUtil.hover(mx, my, sx, sy, thirdW, 46)) {
+                ConfigManager.setMainMenuStyle(i);
+                return true;
+            }
+        }
+        int py = y + 106;
+        if (GuiUtil.hover(mx, my, gx + 10, py, thirdW, 18)) {
+            ConfigManager.setMainMenuShowPlayer(!ConfigManager.isMainMenuShowPlayer());
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, gx + 16 + thirdW, py, thirdW, 18)) {
+            ConfigManager.setMainMenuShowWidget(!ConfigManager.isMainMenuShowWidget());
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, gx + 22 + thirdW * 2, py, thirdW, 18)) {
+            ConfigManager.setMainMenuShowPrompt(!ConfigManager.isMainMenuShowPrompt());
+            return true;
+        }
+        int ay = y + 128;
+        if (GuiUtil.hover(mx, my, gx + 10, ay, halfW, 16)) {
+            if (ConfigManager.isMainMenuVanillaLook()) {
+                ConfigManager.setMainMenuVanillaLook(false);
+            }
+            VersionMenuBridge.setScreen(new LowCoreTitleScreen());
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, gx + 16 + halfW, ay, halfW, 16)) {
+            ConfigManager.resetMainMenuDefaults();
+            showToast("Reset Main Menu defaults");
+            return true;
+        }
+
+        int y2 = y + card1H + 8;
+        if (GuiUtil.hover(mx, my, gx + 10, y2 + 27, thirdW, 19)) {
+            ConfigManager.setCustomFont(!ConfigManager.useCustomFont());
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, gx + 16 + thirdW, y2 + 27, thirdW, 19)) {
+            float cur = ConfigManager.menuScale();
+            float next = cur <= 0.05f ? 0.85f : (cur < 0.95f ? 1.0f : (cur < 1.08f ? 1.15f : 0.0f));
+            ConfigManager.setMenuScale(next);
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, gx + 22 + thirdW * 2, y2 + 27, thirdW, 19)) {
+            if (!LauncherGuard.isPremium()) {
+                showToast("Chroma RGB requires LowCore PRO");
+                return true;
+            }
+            ConfigManager.setChroma(!ConfigManager.isChroma());
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, gx + 10, y2 + 50, halfW, 19)) {
+            boolean next = !ConfigManager.isProCosmeticFirstPerson();
+            ConfigManager.setProCosmeticFirstPerson(next);
+            showToast("1st Person 3D Cosmetics: " + (next ? "ON" : "OFF"));
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, gx + 16 + halfW, y2 + 50, halfW, 19)) {
+            hudEditor = true;
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, gx + 10, y2 + 73, thirdW, 19)) {
+            activeTab = Tab.COSMETICS;
+            inspectorOpen = false;
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, gx + 16 + thirdW, y2 + 73, thirdW, 19)) {
+            activeTab = Tab.THEMES;
+            inspectorOpen = false;
+            return true;
+        }
+        if (GuiUtil.hover(mx, my, gx + 22 + thirdW * 2, y2 + 73, thirdW, 19)) {
+            Module mm = ModuleManager.get("custom_main_menu");
+            if (mm != null) {
+                selectedModule = mm;
+                activeTab = Tab.ALL;
+                inspectorOpen = true;
+                inspectorScroll = 0;
+            }
+            return true;
+        }
+        return false;
+    }
+
     private boolean clickCosmeticsFrame(Layout l, double mx, double my, int btn) {
         int fw = Math.min(l.contentW, 640);
         int fh = Math.min(l.dockY - 26, 350);
@@ -1773,9 +2089,21 @@ public class ClickGuiScreen extends LowCoreScreen {
                 pillX += pw + 4;
             }
         } else if (isFx) {
-            String syncLbl = rightW >= 230 ? "Sync Launcher" : "Sync";
-            int pw = Math.min(rightW - 149, GuiUtil.smallWidth(syncLbl) + 14);
-            if (pw >= 34 && GuiUtil.hover(mx, my, rightX + 149, innerY, pw, 18)) {
+            String fpLbl = "1st Person";
+            int fpW = Math.min(Math.max(48, rightW - 149), GuiUtil.smallWidth(fpLbl) + 12);
+            int pillX = rightX + 149;
+            if (fpW >= 46) {
+                if (GuiUtil.hover(mx, my, pillX, innerY, fpW, 18)) {
+                    boolean next = !ConfigManager.isProCosmeticFirstPerson();
+                    ConfigManager.setProCosmeticFirstPerson(next);
+                    showToast("1st Person 3D Cosmetics: " + (next ? "ON" : "OFF"));
+                    return true;
+                }
+                pillX += fpW + 4;
+            }
+            String syncLbl = rightW - (pillX - rightX) >= 78 ? "Sync Launcher" : "Sync";
+            int syncW = Math.min(rightX + rightW - pillX, GuiUtil.smallWidth(syncLbl) + 12);
+            if (syncW >= 30 && GuiUtil.hover(mx, my, pillX, innerY, syncW, 18)) {
                 SkinManager.syncFromLauncher();
                 showToast("Synced cosmetics from LowCore Launcher");
                 return true;
@@ -2329,7 +2657,8 @@ public class ClickGuiScreen extends LowCoreScreen {
         float uiScale = computeUiScale();
         double mx = rawMx / uiScale;
         double my = rawMy / uiScale;
-        boolean drawerVisible = inspectorOpen && activeTab != Tab.THEMES && activeTab != Tab.COSMETICS && activeTab != Tab.REPLAYS && selectedModule != null;
+        boolean drawerVisible = inspectorOpen && activeTab != Tab.THEMES && activeTab != Tab.COSMETICS
+                && activeTab != Tab.REPLAYS && activeTab != Tab.SETTINGS && selectedModule != null;
         Layout l = new Layout(virtualW(uiScale), virtualH(uiScale), drawerVisible);
         int delta = (int) Math.round(-vertical * 22);
         if (l.showDrawer && GuiUtil.hover(mx, my, l.drawerX, l.contentY, l.drawerW, l.contentH)) {
@@ -2342,6 +2671,10 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
         if (activeTab == Tab.REPLAYS) {
             replayScroll = Mth.clamp(replayScroll + delta, 0, maxReplayScroll);
+            return true;
+        }
+        if (activeTab == Tab.SETTINGS) {
+            settingsScroll = Mth.clamp(settingsScroll + delta, 0, maxSettingsScroll);
             return true;
         }
         gridScroll = Mth.clamp(gridScroll + delta, 0, maxGridScroll);

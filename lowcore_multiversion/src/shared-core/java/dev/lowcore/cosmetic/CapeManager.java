@@ -50,6 +50,9 @@ public final class CapeManager {
 
     public static void setEnabled(boolean enabled) {
         ConfigManager.setCapeConfig(ConfigManager.capePath(), enabled, ConfigManager.capeFit());
+        if (enabled && !hasCape() && !ConfigManager.capePath().isBlank()) {
+            loadConfigured();
+        }
     }
 
     public static boolean hasCape() {

@@ -12,7 +12,7 @@ public final class ModuleIcons {
     private static final String[] ALL_KEYS = {
             "bolt", "boot", "box", "camera", "chat", "clock", "compass", "crosshair",
             "default", "eye", "filter", "flag", "gauge", "hit", "keys", "list",
-            "mouse", "pin", "potion", "ram", "shield", "signal", "skull", "spark",
+            "mouse", "pin", "potion", "ram", "settings", "shield", "signal", "skull", "spark",
             "sun", "sword", "tag", "target"
     };
 
@@ -58,6 +58,7 @@ public final class ModuleIcons {
             case "fps_booster", "multi_core", "chunk_optimizer", "frame_pacer" -> "bolt";
             case "render_optimizer", "crystal_supply", "world_tint", "pro_cosmetics" -> "spark";
             case "memory_optimizer", "memory" -> "ram";
+            case "custom_main_menu", "settings" -> "settings";
             case "fps", "fps_graph", "speedometer" -> "gauge";
             case "coordinates", "biome_hud" -> "pin";
             case "waypoints" -> "flag";

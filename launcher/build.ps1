@@ -5,7 +5,7 @@ if ($PSScriptRoot) {
     Set-Location $PSScriptRoot
 }
 
-Write-Host "=== Building LowCore Client v1.3.4 with Nuitka (Old-PC Compatible) ===" -ForegroundColor Cyan
+Write-Host "=== Building LowCore Client v1.3.5 with Nuitka (Old-PC Compatible) ===" -ForegroundColor Cyan
 
 # Enforce strict x86-64-v1 baseline (no AVX / AVX2 / FMA3 / SSE4.1 / SSE4.2 / BMI)
 # so Intel Celeron N4000, Pentium, Core 2, and older CPUs do not crash with 0xC000001D!
@@ -27,8 +27,8 @@ $nuitkaArgs = @(
     "--product-name=LowCore Client",
     "--file-description=LowCore Client",
     "--company-name=LowCore Studios",
-    "--file-version=1.3.4.0",
-    "--product-version=1.3.4.0"
+    "--file-version=1.3.5.0",
+    "--product-version=1.3.5.0"
 )
 
 if (Test-Path "assets/logo.ico") { $nuitkaArgs += "--windows-icon-from-ico=assets/logo.ico" }

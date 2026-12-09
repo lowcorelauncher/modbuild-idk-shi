@@ -21,6 +21,7 @@ Features:
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from functools import lru_cache
 import math
 import os
@@ -2174,7 +2175,7 @@ class HomeStandingCharacterRenderer:
         self._skin_faces: Dict[str, QImage] = {}
         self._cape_faces: Dict[str, QImage] = {}
         self._cape_elytra_faces: Dict[str, QImage] = {}
-        self._shaded_cache: Dict[Tuple[int, int, int], QImage] = {}
+        self._shaded_cache: OrderedDict[Tuple[int, int, int], QImage] = OrderedDict()
         self._cam_cache_key: Optional[Tuple[int, int]] = None
         self._cam_cache_obj: Optional[_VillageCamera] = None
         self._nametag_pm: Optional[QPixmap] = None
@@ -2583,8 +2584,6 @@ class HomeStandingCharacterRenderer:
                     tint_col = QColor(10, 14, 24, q_a)
                     tint_key = 0x0A0E18
             if tint_col is not None:
-                if len(self._shaded_cache) > 250:
-                    self._shaded_cache.clear()
                 s_key = (id(img), tint_col.alpha(), tint_key)
                 cached_t = self._shaded_cache.get(s_key)
                 if cached_t is None:
@@ -2594,6 +2593,10 @@ class HomeStandingCharacterRenderer:
                     sp.fillRect(0, 0, cached_t.width(), cached_t.height(), tint_col)
                     sp.end()
                     self._shaded_cache[s_key] = cached_t
+                    while len(self._shaded_cache) > 320:
+                        self._shaded_cache.popitem(last=False)
+                else:
+                    self._shaded_cache.move_to_end(s_key)
                 tex_draw = cached_t
 
         p.save()
@@ -2858,10 +2861,12 @@ class HomeStandingCharacterRenderer:
         yaw_r = math.radians(eff_yaw)
         cyaw, syaw = math.cos(yaw_r), math.sin(yaw_r)
 
-        # Dynamic live shader values synced to character world position & lantern flicker
+        # Dynamic live shader values synced to character world position & quantized lantern flicker for high cache hit rate
         lan_x, lan_y, lan_z = (2.5, 2.5, -1.5)
-        lan_flick = 0.85 + 0.15 * math.sin(t_now * 5.2 + 4.2) + 0.06 * math.cos(t_now * 8.7 + 2.0)
-        beam_boost = 0.04 * math.sin(t_now * 0.85 + cur_wx * 0.7 - cur_wz * 0.4)
+        t_flick = round(t_now * 6.0) / 6.0
+        t_beam = round(t_now * 2.0) / 2.0
+        lan_flick = 0.85 + 0.15 * math.sin(t_flick * 5.2 + 4.2) + 0.06 * math.cos(t_flick * 8.7 + 2.0)
+        beam_boost = 0.04 * math.sin(t_beam * 0.85 + cur_wx * 0.7 - cur_wz * 0.4)
         warm_col = _hex(theme["lantern_glow"])
 
         def _local_to_world(lx: float, ly: float, lz: float) -> Tuple[float, float, float]:

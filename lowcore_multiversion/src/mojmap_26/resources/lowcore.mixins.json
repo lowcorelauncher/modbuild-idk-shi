@@ -28,6 +28,7 @@
     "ScreenshotMixin",
     "SelfNameTagMixin",
     "TextureAtlasMixin",
+    "TitleScreenMixin",
     "WindowMixin"
   ],
   "injectors": {

@@ -18,6 +18,7 @@ Features:
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 from functools import lru_cache
 import json
 import math
@@ -1344,15 +1345,17 @@ class SkinStageWidget(QWidget):
         self._is_resizing = False
         self._window_active = True
 
-        # Pre-cropped UV texture cache & quantized shaded face cache (eliminates runtime SourceAtop passes!)
-        self._crop_cache: Dict[Tuple[int, int, int, int, int], QImage] = {}
-        self._shaded_cache: Dict[Tuple[int, int], QImage] = {}
+        # Pre-cropped UV texture cache & quantized shaded face cache (LRU OrderedDict, zero GC bursts!)
+        self._crop_cache: OrderedDict[Tuple[int, int, int, int, int], QImage] = OrderedDict()
+        self._shaded_cache: OrderedDict[Tuple[int, int], QImage] = OrderedDict()
         self._stage_bg_pm: Optional[QPixmap] = None
         self._stage_bg_key: Optional[Tuple[int, int, str, str, str]] = None
+        self._last_interaction_ts: float = time.monotonic()
+        self._idle_paused: bool = False
 
-        # Lightweight walking timer (only runs while Wardrobe is visible, focused, not resizing & 3D Walk mode is active)
+        # Lightweight adaptive walking timer (18 FPS active, slows to 8 FPS idle, auto-pauses after 25s untouched)
         self._walk_timer = QTimer(self)
-        self._walk_timer.setInterval(48)  # ~21 FPS smooth walk with 33% less CPU
+        self._walk_timer.setInterval(55)
         self._walk_timer.timeout.connect(self._on_walk_tick)
 
         # Animated GIF cape frames + timer
@@ -1383,13 +1386,24 @@ class SkinStageWidget(QWidget):
 
         self.setMinimumSize(240, 310)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def _bump_interaction(self) -> None:
+        self._last_interaction_ts = time.monotonic()
+        was_paused = self._idle_paused
+        self._idle_paused = False
+        if self._walk_timer.interval() != 55:
+            self._walk_timer.setInterval(55)
+        if was_paused:
+            self._sync_walk_timer()
 
     def _sync_walk_timer(self) -> None:
         should_run = (
             self.isVisible()
             and self._window_active
             and not self._is_resizing
+            and not self._idle_paused
             and self._view_mode == "3d"
             and self._pose_mode == "walk"
             and self._skin is not None
@@ -1403,6 +1417,7 @@ class SkinStageWidget(QWidget):
             self.isVisible()
             and self._window_active
             and not self._is_resizing
+            and not self._idle_paused
             and len(self._cape_frames) > 1
         )
         if should_cape and not self._cape_timer.isActive():
@@ -1421,17 +1436,31 @@ class SkinStageWidget(QWidget):
 
     def set_window_active(self, active: bool) -> None:
         self._window_active = bool(active)
+        if self._window_active:
+            self._bump_interaction()
         self._sync_walk_timer()
 
     def _on_walk_tick(self) -> None:
         if not self.isVisible() or not self._window_active or self._is_resizing or self._view_mode != "3d" or self._pose_mode != "walk":
             self._walk_timer.stop()
             return
-        self._walk_phase = (self._walk_phase + 0.145) % (math.tau)
+        idle_for = time.monotonic() - self._last_interaction_ts
+        if idle_for >= 25.0:
+            self._idle_paused = True
+            self._walk_timer.stop()
+            return
+        if idle_for >= 8.0:
+            if self._walk_timer.interval() != 120:
+                self._walk_timer.setInterval(120)
+            self._walk_phase = (self._walk_phase + 0.16) % (math.tau)
+        else:
+            if self._walk_timer.interval() != 55:
+                self._walk_timer.setInterval(55)
+            self._walk_phase = (self._walk_phase + 0.145) % (math.tau)
         self.update()
 
     def _on_cape_tick(self) -> None:
-        if not self.isVisible() or not self._window_active or self._is_resizing or len(self._cape_frames) <= 1:
+        if not self.isVisible() or not self._window_active or self._is_resizing or self._idle_paused or len(self._cape_frames) <= 1:
             return
         self._cape_frame_idx = (self._cape_frame_idx + 1) % len(self._cape_frames)
         frame_img, delay_ms = self._cape_frames[self._cape_frame_idx]
@@ -1444,6 +1473,7 @@ class SkinStageWidget(QWidget):
         win = self.window()
         if win is not None:
             self._window_active = bool(win.isActiveWindow())
+        self._bump_interaction()
         self._sync_walk_timer()
 
     def hideEvent(self, event) -> None:
@@ -1488,6 +1518,7 @@ class SkinStageWidget(QWidget):
         self.pose_pill.set_mode(self._pose_mode, emit=False)
         if self._pose_mode == "pose":
             self._walk_phase = 0.78  # Classic heroic mid-stride freeze pose
+        self._bump_interaction()
         self._sync_walk_timer()
         self.update()
 
@@ -1496,6 +1527,7 @@ class SkinStageWidget(QWidget):
         self.mode_pill.set_mode(self._view_mode, emit=False)
         self.pose_pill.setVisible(self._view_mode == "3d")
         self.setCursor(Qt.CursorShape.OpenHandCursor if self._view_mode == "3d" else Qt.CursorShape.ArrowCursor)
+        self._bump_interaction()
         self._sync_walk_timer()
         self.update()
 
@@ -1511,6 +1543,7 @@ class SkinStageWidget(QWidget):
             self._crop_cache.clear()
             self._shaded_cache.clear()
         self._variant = "slim" if variant.lower() == "slim" else "classic"
+        self._bump_interaction()
         self._sync_walk_timer()
         self.update()
 
@@ -1520,6 +1553,7 @@ class SkinStageWidget(QWidget):
             self._variant = new_var
             self._crop_cache.clear()
             self._shaded_cache.clear()
+            self._bump_interaction()
             self.update()
 
     def set_cape_image(self, img: Optional[QImage]) -> None:
@@ -1529,12 +1563,14 @@ class SkinStageWidget(QWidget):
         self._cape = img.convertToFormat(QImage.Format.Format_ARGB32) if (img and not img.isNull()) else None
         self._crop_cache.clear()
         self._shaded_cache.clear()
+        self._bump_interaction()
         self.update()
 
     def set_pro_cosmetics_preview(self, cosmetic_3d: str, color_int: int, elytra_sync: bool) -> None:
         self._pro_cosmetic_3d = str(cosmetic_3d or "None")
         self._pro_cosmetic_color = int(color_int or 0xFFF59E0B) & 0xFFFFFFFF
         self._pro_elytra_sync = bool(elytra_sync)
+        self._bump_interaction()
         self.update()
 
     def set_cape_file(self, cape_path: str) -> bool:
@@ -1564,6 +1600,7 @@ class SkinStageWidget(QWidget):
                         self._cape = frames[0][0]
                         self._crop_cache.clear()
                         self._shaded_cache.clear()
+                        self._bump_interaction()
                         self._sync_walk_timer()
                         self.update()
                         return True
@@ -1579,15 +1616,15 @@ class SkinStageWidget(QWidget):
         key = (id(tex_src), su * uv_scale, sv * uv_scale, sw * uv_scale, sh * uv_scale)
         crop = self._crop_cache.get(key)
         if crop is not None:
+            self._crop_cache.move_to_end(key)
             return crop
         srect = QRect(key[1], key[2], key[3], key[4])
         if srect.right() >= tex_src.width() or srect.bottom() >= tex_src.height() or sw <= 0 or sh <= 0:
             return None
         crop = tex_src.copy(srect)
-        if len(self._crop_cache) > 280:
-            self._crop_cache.clear()
-            self._shaded_cache.clear()
         self._crop_cache[key] = crop
+        while len(self._crop_cache) > 280:
+            self._crop_cache.popitem(last=False)
         return crop
 
     def _get_cosmetic_textures(self, c_argb: int) -> Dict[str, QImage]:
@@ -1905,6 +1942,7 @@ class SkinStageWidget(QWidget):
 
     def set_show_back(self, back: bool) -> None:
         self._show_back = back
+        self._bump_interaction()
         # Update 2D flip
         self._flip_anim.stop()
         self._flip_anim.setStartValue(self._flip_t)
@@ -1930,7 +1968,12 @@ class SkinStageWidget(QWidget):
         self.update()
 
     # ---- Interactive 360° Drag Orbit in 3D Mode ----
+    def enterEvent(self, event) -> None:
+        self._bump_interaction()
+        super().enterEvent(event)
+
     def mousePressEvent(self, event) -> None:
+        self._bump_interaction()
         if self._view_mode == "3d" and event.button() == Qt.MouseButton.LeftButton:
             self._dragging = True
             self._yaw_anim.stop()
@@ -1941,6 +1984,8 @@ class SkinStageWidget(QWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
+        if self._idle_paused or (time.monotonic() - self._last_interaction_ts) > 2.0:
+            self._bump_interaction()
         if self._dragging and self._view_mode == "3d":
             dx = event.position().x() - self._last_pos.x()
             dy = event.position().y() - self._last_pos.y()
@@ -2462,8 +2507,6 @@ class SkinStageWidget(QWidget):
         faces_to_draw.sort(key=lambda item: (item[0], item[1]))
 
         shaded_cache = self._shaded_cache
-        if len(shaded_cache) > 220:
-            shaded_cache.clear()
 
         p.save()
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
@@ -2491,6 +2534,10 @@ class SkinStageWidget(QWidget):
                         sp.fillRect(0, 0, cached_s.width(), cached_s.height(), QColor(0, 0, 0, dark_a))
                         sp.end()
                         shaded_cache[s_key] = cached_s
+                        while len(shaded_cache) > 220:
+                            shaded_cache.popitem(last=False)
+                    else:
+                        shaded_cache.move_to_end(s_key)
                     tex_draw = cached_s
             p.save()
             p.setClipRect(dst_poly.boundingRect().adjusted(-1.0, -1.0, 1.0, 1.0), Qt.ClipOperation.IntersectClip)
@@ -3230,6 +3277,9 @@ class WardrobeView(QWidget):
         self.stage.set_resizing(active)
 
     def set_window_active(self, active: bool) -> None:
+        self.stage.set_window_active(active)
+
+    def set_tab_active(self, active: bool) -> None:
         self.stage.set_window_active(active)
 
     def set_theme(self, theme: Dict[str, Any]) -> None:

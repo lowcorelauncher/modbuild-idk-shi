@@ -89,7 +89,26 @@ public final class ClientState {
         }
     }
 
+    private static final class TrackedTarget {
+        final Entity entity;
+        long lastHitMs;
+        double lastX, lastY, lastZ;
+        String name;
+
+        TrackedTarget(Entity entity, long lastHitMs) {
+            this.entity = entity;
+            this.lastHitMs = lastHitMs;
+            this.lastX = entity.getX();
+            this.lastY = entity.getY();
+            this.lastZ = entity.getZ();
+            this.name = entity.getName() != null ? entity.getName().getString() : "Eliminated";
+        }
+    }
+
     private static final ConcurrentHashMap<UUID, TotemEntry> TOTEM_POPS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, TrackedTarget> RECENT_TARGETS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, Long> TRIGGERED_KILLS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<UUID, Long> RECENT_POP_FX = new ConcurrentHashMap<>();
 
     private static float lastHealth = -1f;
     private static boolean deathRecorded;
@@ -195,12 +214,21 @@ public final class ClientState {
         lastReach = dist;
         if (dist > maxReach) maxReach = dist;
 
-        if (target instanceof LivingEntity living && living.isAlive()) {
-            if (lastTarget != target) {
-                animatedTargetHp = living.getHealth();
+        if (target instanceof LivingEntity living) {
+            if (RECENT_TARGETS.size() > 64) {
+                RECENT_TARGETS.clear();
             }
-            lastTarget = target;
-            lastTargetTime = now;
+            RECENT_TARGETS.put(target.getId(), new TrackedTarget(target, now));
+            if (living.isAlive()) {
+                if (lastTarget != target) {
+                    animatedTargetHp = living.getHealth();
+                }
+                lastTarget = target;
+                lastTargetTime = now;
+            } else if (lastTarget == null) {
+                lastTarget = target;
+                lastTargetTime = now;
+            }
         }
         if (target instanceof PlayerEntity) {
             triggerCombatTag();
@@ -242,33 +270,41 @@ public final class ClientState {
 
         if (client.player != null && client.player.getName() != null) {
             String myName = client.player.getName().getString().toLowerCase(Locale.ROOT);
-            if (!myName.isEmpty() && lower.contains(myName)) {
-                boolean isKill = lower.contains("was slain by " + myName)
-                        || lower.contains("was killed by " + myName)
-                        || lower.contains("killed by " + myName)
-                        || lower.contains("eliminated by " + myName)
-                        || lower.contains("was blown up by " + myName)
-                        || lower.contains("was shot by " + myName)
-                        || lower.contains(myName + " killed ");
-                if (isKill) {
-                    sessionKills++;
-                    killStreak++;
-                    if (killStreak > bestKillStreak) bestKillStreak = killStreak;
-                    double fxX = lastTarget != null ? lastTarget.getX() : client.player.getX();
-                    double fxY = lastTarget != null ? lastTarget.getY() : client.player.getY();
-                    double fxZ = lastTarget != null ? lastTarget.getZ() : client.player.getZ();
-                    String tname = (lastTarget != null && lastTarget.getName() != null)
-                            ? lastTarget.getName().getString() : "Kill";
-                    if (ReplayEngine.isRecording()) {
-                        ReplayEngine.recordEvent(ReplayEngine.EV_KILL,
-                                lastTarget != null ? lastTarget.getId() : -1, fxX, fxY, fxZ, tname);
-                    }
-                    if (now - lastKillFxMs > 500L) {
-                        lastKillFxMs = now;
-                        int fxMode = ConfigManager.proPopEffect();
-                        if (fxMode > 0) {
-                            VersionCosmeticBridge.spawnKillOrPopFx(client, fxX, fxY, fxZ, fxMode, false);
-                        }
+            boolean mentionsSelf = !myName.isEmpty() && lower.contains(myName);
+            boolean isKill = (mentionsSelf && (
+                    lower.contains("was slain by " + myName)
+                            || lower.contains("was killed by " + myName)
+                            || lower.contains("killed by " + myName)
+                            || lower.contains("eliminated by " + myName)
+                            || lower.contains("was blown up by " + myName)
+                            || lower.contains("was shot by " + myName)
+                            || lower.contains("was doomed to fall by " + myName)
+                            || lower.contains("tried to swim in lava to escape " + myName)
+                            || lower.contains("was knocked into the void by " + myName)
+                            || (lower.contains("fell off a cliff") && lower.contains(myName))
+                            || lower.contains(myName + " killed ")
+                            || lower.contains(myName + " eliminated ")
+                            || lower.contains(myName + " slain ")))
+                    || lower.contains("you killed ")
+                    || lower.contains("you eliminated ");
+            if (isKill) {
+                sessionKills++;
+                killStreak++;
+                if (killStreak > bestKillStreak) bestKillStreak = killStreak;
+                double fxX = lastTarget != null ? lastTarget.getX() : client.player.getX();
+                double fxY = lastTarget != null ? lastTarget.getY() : client.player.getY();
+                double fxZ = lastTarget != null ? lastTarget.getZ() : client.player.getZ();
+                String tname = (lastTarget != null && lastTarget.getName() != null)
+                        ? lastTarget.getName().getString() : "Kill";
+                if (ReplayEngine.isRecording()) {
+                    ReplayEngine.recordEvent(ReplayEngine.EV_KILL,
+                            lastTarget != null ? lastTarget.getId() : -1, fxX, fxY, fxZ, tname);
+                }
+                if (now - lastKillFxMs > 500L) {
+                    lastKillFxMs = now;
+                    int fxMode = ConfigManager.proPopEffect();
+                    if (fxMode > 0) {
+                        VersionCosmeticBridge.spawnKillOrPopFx(client, fxX, fxY, fxZ, fxMode, false);
                     }
                 }
             }
@@ -298,6 +334,9 @@ public final class ClientState {
             speedBps = 0.0;
             speedBps3d = 0.0;
             TOTEM_POPS.clear();
+            RECENT_TARGETS.clear();
+            TRIGGERED_KILLS.clear();
+            RECENT_POP_FX.clear();
             return;
         }
 
@@ -370,23 +409,46 @@ public final class ClientState {
             deathRecorded = false;
         }
 
-        if (lastTarget != null) {
-            boolean targetDead = !lastTarget.isAlive()
-                    || (lastTarget instanceof LivingEntity le && le.getHealth() <= 0f);
-            if (targetDead && (now - lastKillFxMs > 500L)) {
-                lastKillFxMs = now;
-                if (ReplayEngine.isRecording()) {
-                    String tname = lastTarget.getName() != null ? lastTarget.getName().getString() : "Eliminated";
-                    ReplayEngine.recordEvent(ReplayEngine.EV_KILL, lastTarget.getId(),
-                            lastTarget.getX(), lastTarget.getY(), lastTarget.getZ(), tname);
-                }
-                int fxMode = ConfigManager.proPopEffect();
-                if (fxMode > 0) {
-                    VersionCosmeticBridge.spawnKillOrPopFx(client,
-                            lastTarget.getX(), lastTarget.getY(), lastTarget.getZ(), fxMode, false);
+        if (!RECENT_TARGETS.isEmpty()) {
+            var it = RECENT_TARGETS.entrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                int eid = e.getKey();
+                TrackedTarget tt = e.getValue();
+                Entity ent = tt.entity;
+                boolean targetDead = ent == null || !ent.isAlive() || ent.isRemoved()
+                        || (ent instanceof LivingEntity le && le.getHealth() <= 0f);
+                if (targetDead) {
+                    Long prevTrig = TRIGGERED_KILLS.get(eid);
+                    if (prevTrig == null || (now - prevTrig) > 3000L) {
+                        TRIGGERED_KILLS.put(eid, now);
+                        lastKillFxMs = now;
+                        if (ReplayEngine.isRecording()) {
+                            ReplayEngine.recordEvent(ReplayEngine.EV_KILL, eid,
+                                    tt.lastX, tt.lastY, tt.lastZ, tt.name);
+                        }
+                        int fxMode = ConfigManager.proPopEffect();
+                        if (fxMode > 0) {
+                            VersionCosmeticBridge.spawnKillOrPopFx(client,
+                                    tt.lastX, tt.lastY, tt.lastZ, fxMode, false);
+                        }
+                    }
+                    it.remove();
+                } else {
+                    tt.lastX = ent.getX();
+                    tt.lastY = ent.getY();
+                    tt.lastZ = ent.getZ();
+                    if (now - tt.lastHitMs > 10_000L) {
+                        it.remove();
+                    }
                 }
             }
-            if (now - lastTargetTime > 6500L || !lastTarget.isAlive()) {
+        }
+        if (!TRIGGERED_KILLS.isEmpty()) {
+            TRIGGERED_KILLS.entrySet().removeIf(k -> now - k.getValue() > 4000L);
+        }
+        if (lastTarget != null) {
+            if (now - lastTargetTime > 6500L || !lastTarget.isAlive() || lastTarget.isRemoved()) {
                 lastTarget = null;
                 animatedTargetHp = -1f;
             }
@@ -430,33 +492,39 @@ public final class ClientState {
     }
 
     public static void recordTotemPop(LivingEntity entity) {
-        if (!(entity instanceof PlayerEntity player)) return;
+        if (entity == null) return;
         MinecraftClient mc = MinecraftClient.getInstance();
+        long now = System.currentTimeMillis();
+        UUID eid = entity.getUuid();
+        Long prevFx = RECENT_POP_FX.get(eid);
+        if (prevFx == null || (now - prevFx) >= 150L) {
+            if (RECENT_POP_FX.size() > 64) RECENT_POP_FX.clear();
+            RECENT_POP_FX.put(eid, now);
+            int fxMode = ConfigManager.proPopEffect();
+            if (fxMode > 0 && mc != null) {
+                VersionCosmeticBridge.spawnKillOrPopFx(mc, entity.getX(), entity.getY(), entity.getZ(), fxMode, true);
+            }
+        }
+
+        if (!(entity instanceof PlayerEntity player)) return;
         Module totemMod = ModuleManager.get("totem_counter");
         boolean isSelf = mc != null && mc.player != null && player.getUuid().equals(mc.player.getUuid());
         if (isSelf && totemMod != null && !totemMod.bool("countSelf")) return;
 
-        long now = System.currentTimeMillis();
-        UUID id = player.getUuid();
         String pname = player.getName() != null ? player.getName().getString() : "Player";
-        TotemEntry entry = TOTEM_POPS.computeIfAbsent(id, k -> new TotemEntry(k, pname));
+        TotemEntry entry = TOTEM_POPS.computeIfAbsent(eid, k -> new TotemEntry(k, pname));
         if (now - entry.lastPopMs < 120L) return;
         entry.name = pname;
         entry.pops++;
         entry.lastPopMs = now;
         if (TOTEM_POPS.size() > 64) {
             TOTEM_POPS.clear();
-            TOTEM_POPS.put(id, entry);
+            TOTEM_POPS.put(eid, entry);
         }
 
         if (ReplayEngine.isRecording()) {
             ReplayEngine.recordEvent(ReplayEngine.EV_TOTEM_POP, player.getId(),
                     player.getX(), player.getY(), player.getZ(), pname + " (#" + entry.pops + ")");
-        }
-
-        int fxMode = ConfigManager.proPopEffect();
-        if (fxMode > 0 && mc != null) {
-            VersionCosmeticBridge.spawnKillOrPopFx(mc, player.getX(), player.getY(), player.getZ(), fxMode, true);
         }
 
         if (totemMod != null && totemMod.enabled && totemMod.bool("chatAlert")

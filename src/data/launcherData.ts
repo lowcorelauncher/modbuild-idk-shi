@@ -142,6 +142,7 @@ export const LOWCORE_STORE_PACKS: StorePackEntry[] = [
 ];
 
 export const LOWCORE_CHANGELOG: string[] = [
+  'v1.3.5 Performance, Startup & In-Game Replay Vault: Sped up cold launcher boot by deferring secondary startup tasks, eliminated progressive idle tab lag on Home 3D Village & Wardrobe 3D stage with adaptive throttling and LRU caches, capped console buffer size, and dedicated Replay Vault strictly to in-game Minecraft capture.',
   'Zero-Lag Replay Mod [FREE] & PRO In-Game Cosmetics Studio: Added lock-free binary .lcr replay capture + launcher Replay Vault free for every user, plus PRO-only Elytra Cape Sync, 3D Halo/Crown/Wings, Kill & Totem Pop FX, Hit Tint & Chroma Glint.',
   'Ultra-Low RAM & Lag-Free Engine: Cut idle memory under ~40 MB, lazy-mounted secondary tabs, eliminated 1-minute lag spikes, and sped up boot time.',
   'Smooth Resizing & Wardrobe: Throttled window resize and Wardrobe repaints so dragging or resizing the client stays smooth.',

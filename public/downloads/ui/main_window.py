@@ -44,17 +44,17 @@ from core.i18n import I18n, LANGUAGE_META
 
 
 TOS_VERSION = "1.2"
-WHATS_NEW_KEY = "update_changelog_shown_v1_3_4"
-RISKY_MOD_CLEANUP_KEY = "risky_mod_cleanup_shown_v1_3_4"
+WHATS_NEW_KEY = "update_changelog_shown_v1_3_5"
+RISKY_MOD_CLEANUP_KEY = "risky_mod_cleanup_shown_v1_3_5"
 SUPPORTED_MC_VERSIONS = ("1.21.1", "1.21.4", "1.21.5", "1.21.8", "1.21.11", "26.1.2", "26.2", "26.3")
 
 IN_APP_CHANGELOG_SECTIONS = (
     (
-        "NEW IN v1.3.4",
+        "NEW IN v1.3.5",
         (
+            "In-Game Replay Vault Only & Faster Startup: Removed desktop screen capture controls so Replay Vault focuses purely on in-game Minecraft capture & settings, deferred boot I/O, and eliminated idle tab lag on Home 3D Village & Wardrobe.",
             "Zero-Lag Replay Mod (Free) & PRO In-Game Cosmetics Studio: Added lock-free binary .lcr replay capture + launcher Replay Vault free for everyone, plus PRO Animated Elytra Cape Sync, 3D Halo/Crown/Wings/Shoulder Pet, Kill & Totem Pop FX, Hit Tint & Chroma Glint.",
-            "Windows Stability & Risky Mod Cleanup: Fixed 'QThread: Destroyed while thread is still running' shutdown crashes and DirectWrite legacy font warnings, and automatically scans instances for server-sensitive mods.",
-            "LowCore Android v1.3.4 Updates: Native Android APK now ships with the official LowCore app icon, full Mojang Minecraft version selector, true background downloads with live notification progress, account-gated Play, collapsible instance mod lists, and the same server-risk warnings & 1-click cleanup tool.",
+            "Windows Stability & LowCore Android Updates: Fixed shutdown thread cleanup, DirectWrite font warnings, and automatically scans instances for server-sensitive mods.",
         ),
     ),
 )

@@ -248,6 +248,9 @@ public final class Modules {
                 .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
         proCosmetics.add(Setting.color("cosmeticColor", "Accessory Tint", 0xFFFFD447)
                 .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
+        proCosmetics.add(Setting.bool("firstPerson", "Show in 1st Person", true)
+                .describe("Renders your 3D accessory subtly around you in 1st-person view as well as F5.")
+                .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
         proCosmetics.add(Setting.mode("popEffect", "Kill & Totem FX", 0,
                 "None", "Lightning Strike", "Firework Burst", "Ember Vortex", "Chroma Confetti")
                 .describe("Plays crisp client-side bursts on PvP kills and Totem pops.")
@@ -262,6 +265,22 @@ public final class Modules {
                 .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
         proCosmetics.add(Setting.bool("glintChroma", "Chroma Glint", false)
                 .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
+
+        Module customMenu = make("custom_main_menu", "Custom Main Menu",
+                "Replaces the Minecraft title screen with LowCore's sleek customizable launcher UI and vanilla toggle.",
+                Category.VISUALS, true);
+        customMenu.onEnable(() -> ConfigManager.applyCustomMainMenuFromModule(customMenu));
+        customMenu.onDisable(() -> ConfigManager.applyCustomMainMenuFromModule(customMenu));
+        customMenu.add(Setting.mode("menuStyle", "UI Style", 0, "Frosted", "Glass", "Minimal")
+                .onChange(s -> ConfigManager.applyCustomMainMenuFromModule(customMenu)));
+        customMenu.add(Setting.bool("darkMode", "Dark Mode", true)
+                .onChange(s -> ConfigManager.applyCustomMainMenuFromModule(customMenu)));
+        customMenu.add(Setting.bool("showPlayer", "Show Player Card", true)
+                .onChange(s -> ConfigManager.applyCustomMainMenuFromModule(customMenu)));
+        customMenu.add(Setting.bool("showWidget", "Show Status Widget", true)
+                .onChange(s -> ConfigManager.applyCustomMainMenuFromModule(customMenu)));
+        customMenu.add(Setting.bool("showVanillaPrompt", "Show Vanilla Prompt", true)
+                .onChange(s -> ConfigManager.applyCustomMainMenuFromModule(customMenu)));
     }
 
     // -------------------------------------------------------------------------

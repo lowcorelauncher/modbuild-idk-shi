@@ -253,7 +253,7 @@ export const SettingsModal: React.FC<{
           {/* Full Changelog */}
           <div className="pt-4 border-t border-[#1F2937] space-y-2">
             <div className="text-xs font-semibold text-[#CBD5E1]">
-              What&apos;s New in LowCore v1.3.4
+              What&apos;s New in LowCore v1.3.5
             </div>
             <ul className="rounded-lg bg-[#0D1117] border border-[#1F2937] p-3.5 space-y-1.5 text-[11px] text-[#94A3B8] leading-relaxed list-disc pl-6">
               {LOWCORE_CHANGELOG.map((item, idx) => (
@@ -265,16 +265,16 @@ export const SettingsModal: React.FC<{
           {/* Download Real PyQt6 / Android Source Bundles */}
           <div className="pt-4 border-t border-[#1F2937] space-y-2.5">
             <div className="text-xs font-semibold text-[#CBD5E1]">
-              Download LowCore Launcher Packages (v1.3.4)
+              Download LowCore Launcher Packages (v1.3.5)
             </div>
             <div className="flex flex-wrap gap-2.5">
               <a
-                href="/downloads/lowcore_fixed.zip?v=1340"
-                download="lowcore_fixed_v1340.zip"
+                href="/downloads/lowcore_fixed.zip?v=1350"
+                download="lowcore_fixed_v1350.zip"
                 className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#161D29] hover:bg-[#1E293B] border border-[#1F2937] text-xs font-semibold text-white transition-colors"
               >
                 <Download className="w-3.5 h-3.5 text-[var(--lc-accent)]" />
-                <span>PyQt6 Desktop Source (v1.3.4 .zip)</span>
+                <span>PyQt6 Desktop Source (v1.3.5 .zip)</span>
               </a>
               <a
                 href="/downloads/lowcore-android-kit.zip"
@@ -598,7 +598,7 @@ export const NotificationsPopover: React.FC<{
       </div>
       <div className="border-t border-[#1F2937] bg-[#0D1117] px-4 py-3">
         <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--lc-accent)] mb-1.5">
-          What&apos;s New in LowCore v1.3.4
+          What&apos;s New in LowCore v1.3.5
         </div>
         <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
           {LOWCORE_CHANGELOG.map((line, i) => (

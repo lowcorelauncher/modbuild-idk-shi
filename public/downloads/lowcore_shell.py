@@ -8,7 +8,7 @@ Complete feature parity with LowCore Client + modern Obsidian UI:
 - Strictly bounded LeanPixmapCache + OS working-set trim (targets < 60–80 MB idle RAM).
 - Full feature set: Microsoft Device-Code & Offline accounts + live 2D Minecraft skin avatar,
   all Mojang Minecraft versions fetched live, Import Instances (Prism/MultiMC/Modrinth/CurseForge/Lunar/Vanilla),
-  1-Click Full FPS Optimizer with Safe Multiplayer Mode, v1.3.4 Risky Mod Scanner & Cleanup,
+  1-Click Full FPS Optimizer with Safe Multiplayer Mode, v1.3.5 Risky Mod Scanner & Cleanup,
   Mod Hub (Mods / Shaders / Resource Packs) with Ban-Risk Warning, Kill Running Process,
   Multicore/GC/Hardware Auto-Tune, Quick-Play Server + Live Ping, Discord Rich Presence + Privacy,
   Horizon (Rust) bridge, LowCore Pro / Experimental license redemption, Proxy settings, and In-Place Auto-Updater.
@@ -216,17 +216,16 @@ def _get_spotify_mod() -> Any:
 
 _DETACHED_THREADS: List[QThread] = []
 
-V134_CHANGELOG = (
+V135_CHANGELOG = (
     f"LowCore Client v{APP_VERSION} — Full Changelog\n"
-    "• Zero-Lag Replay Mod (Free) & PRO In-Game Cosmetics Studio: Lock-free binary .lcr replay capture + launcher Replay Vault is free for everyone, plus PRO Animated Elytra Cape Sync, 3D Halo/Crown/Wings/Shoulder Pet, Kill & Totem Pop FX, Hit Tint & Chroma Glint.\n"
-    "• Windows Startup & Shutdown Stability: Fixed 'QThread: Destroyed while thread is still running' crashes when closing the launcher during background tasks or active sessions, and resolved Windows DirectWrite legacy .FON font warnings.\n"
-    "• Ultra-Low RAM & Lag-Free Engine: Reduced idle memory under ~40 MB, lazy-mounted secondary tabs, eliminated 1-minute lag spikes, and sped up boot time.\n"
-    "• Smooth Resizing & Wardrobe: Throttled window resize and Wardrobe repaints so dragging or resizing the client stays buttery smooth.\n"
-    "• Old PC & Linux Compatibility: Built Linux on Ubuntu 22.04 (GLIBC 2.35) with strict x86-64-v1 baseline + PyQt6 6.7.1, Intel HD 2000 Qt GUI safeguards, and full Qt6 XCB installer + crash dialog.\n"
-    "• Reliable Auto-Updater: Always checks for updates on launch & in the background, always prompts when a newer release is available, and automatically applies Windows/Linux updates with clean relaunch.\n"
-    "• Mod Hub, Home Scene & Launcher Polish: Added Read More project details, Installed badges, 3D Villages + Instance Cover Art, Free Discord RPC & PRO Spotify vinyl bar, custom instance images, Language selector, Safe Multiplayer Mode, and 1-Click Risky Mod Scanner."
+    "• In-Game Replay Vault & Recorder Settings Only: Removed desktop screen recording controls so Replay Vault is dedicated cleanly to in-game Minecraft captures, audio/video presets, and combat timeline markers.\n"
+    "• Faster Startup & Zero Idle Tab Lag: Deferred non-critical boot work (Stats JSON, Tray, duplicate home refreshes, off-tab Spotify polling), added adaptive idle throttling on Home 3D Village & Wardrobe 3D stage, bounded console log blocks, and converted shader/crop caches to LRU eviction.\n"
+    "• Zero-Lag Replay Mod (Free) & PRO In-Game Cosmetics Studio: Lock-free binary .lcr replay capture + launcher Replay Vault free for everyone, plus PRO Animated Elytra Cape Sync, 3D Halo/Crown/Wings/Shoulder Pet, Kill & Totem Pop FX, Hit Tint & Chroma Glint.\n"
+    "• Windows Startup & Shutdown Stability: Fixed shutdown thread cleanup, DirectWrite font warnings, and 1-Click Risky Mod Cleanup.\n"
+    "• Old PC & Linux Compatibility: Strict x86-64-v1 baseline + PyQt6 6.7.1 compatibility, Intel HD 2000 Qt GUI safeguards, and reliable Windows/Linux auto-updater."
 )
-V133_CHANGELOG = V134_CHANGELOG
+V134_CHANGELOG = V135_CHANGELOG
+V133_CHANGELOG = V135_CHANGELOG
 
 
 # ---------------------------------------------------------------------------
@@ -2995,17 +2994,17 @@ class SpotifyNowPlayingBar(QFrame):
         self.setToolTip("Spotify Now Playing (click to refresh)")
 
         self._poll_timer = QTimer(self)
-        self._poll_timer.setInterval(6000)
+        self._poll_timer.setInterval(10000)
         self._poll_timer.timeout.connect(self.refresh_now)
 
-        # ~18 FPS ultra-lightweight disc rotation + EQ animation (pauses when hidden/inactive/resizing/idle!)
+        # ~13 FPS lightweight disc rotation + EQ animation (pauses when hidden/inactive/resizing/idle!)
         self._spin_timer = QTimer(self)
-        self._spin_timer.setInterval(55)
+        self._spin_timer.setInterval(75)
         self._spin_timer.timeout.connect(self._on_anim_tick)
         self._eq_div = 0
+        self._initial_poll_done = False
 
         self.set_theme(theme)
-        QTimer.singleShot(950, self._start_polling)
 
     def _start_polling(self) -> None:
         if self.isVisible() and self._window_active:
@@ -3261,6 +3260,9 @@ class SpotifyNowPlayingBar(QFrame):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._sync_timers()
+        if not self._initial_poll_done and self._window_active and self.isVisible():
+            self._initial_poll_done = True
+            QTimer.singleShot(450, self._start_polling)
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -3371,6 +3373,9 @@ class HeroBackdropCanvas(QWidget):
         self._dragging_char = False
         self._last_drag_x = 0.0
         self._village_cache: OrderedDict[Tuple[str, int, int, str], QPixmap] = OrderedDict()
+        self._last_cursor_gpos: Optional[QPoint] = None
+        self._last_cursor_move_ts: float = time.monotonic()
+        self.setMouseTracking(True)
 
         # Async village bake state (zero GUI blocking on startup!)
         self._bake_seq = 0
@@ -3383,7 +3388,7 @@ class HeroBackdropCanvas(QWidget):
         self._resize_timer.timeout.connect(self._on_resize_debounced)
 
         self._idle_timer = QTimer(self)
-        self._idle_timer.setInterval(55)  # ~18 FPS silky tiny dirty-rect character idle + mouse look!
+        self._idle_timer.setInterval(55)  # Adaptive: 55ms during motion/wave, slows to 340ms when stationary
         self._idle_timer.timeout.connect(self._on_idle_tick)
 
         self._anim = QVariantAnimation(self)
@@ -3474,30 +3479,36 @@ class HeroBackdropCanvas(QWidget):
         if cr is None:
             self._idle_timer.stop()
             return
-        # Track cursor smoothly across the launcher window for natural head follow
+        # Track cursor smoothly across the launcher window only when pointer actually moves
         w = float(self.width() or 1260)
         h = float(self.height() or 704)
         win = self.window()
+        now_m = time.monotonic()
         if win is not None and win.isActiveWindow():
-            local_pt = self.mapFromGlobal(QCursor.pos())
-            if -60 <= local_pt.x() <= w + 60 and -80 <= local_pt.y() <= h + 60:
-                head_pt = cr.get_head_screen_pos(w, h)
-                nx = (float(local_pt.x()) - head_pt.x()) / max(175.0, w * 0.30)
-                ny = (float(local_pt.y()) - head_pt.y()) / max(150.0, h * 0.34)
-                cr.set_look_target(nx, ny)
-            else:
-                cr.set_look_target(None, None)
+            gpos = QCursor.pos()
+            if self._last_cursor_gpos is None or gpos != self._last_cursor_gpos:
+                self._last_cursor_gpos = gpos
+                self._last_cursor_move_ts = now_m
+                local_pt = self.mapFromGlobal(gpos)
+                if -60 <= local_pt.x() <= w + 60 and -80 <= local_pt.y() <= h + 60:
+                    head_pt = cr.get_head_screen_pos(w, h)
+                    nx = (float(local_pt.x()) - head_pt.x()) / max(175.0, w * 0.30)
+                    ny = (float(local_pt.y()) - head_pt.y()) / max(150.0, h * 0.34)
+                    cr.set_look_target(nx, ny)
+                else:
+                    cr.set_look_target(None, None)
         else:
             cr.set_look_target(None, None)
 
         self._idle_tick_n += 1
         active_anim = cr.is_actively_animating() if hasattr(cr, "is_actively_animating") else True
-        # Throttle gentle settled breathing to ~6 FPS (near 0% CPU!) while keeping walk-in, wave & mouse-look at ~18 FPS
-        if not active_anim and (self._idle_tick_n % 3 != 0):
-            return
+        mouse_recent = (now_m - self._last_cursor_move_ts) < 1.5
+        desired_iv = 55 if (active_anim or mouse_recent) else 340
+        if self._idle_timer.interval() != desired_iv:
+            self._idle_timer.setInterval(desired_iv)
 
         prev_r = self._prev_char_dirty
-        cr.step_idle(0.045 if active_anim else 0.135)
+        cr.step_idle(0.045 if active_anim else (0.14 if desired_iv >= 300 else 0.045))
         cur_r = self._char_dirty_rect()
         self._prev_char_dirty = cur_r
 
@@ -3906,6 +3917,9 @@ class HeroBackdropCanvas(QWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
+        self._last_cursor_move_ts = time.monotonic()
+        if self._idle_timer.isActive() and self._idle_timer.interval() != 55:
+            self._idle_timer.setInterval(55)
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
@@ -4641,7 +4655,9 @@ class LowCoreShellWindow(QMainWindow):
         self.base_dir = self.cfg.get("game_dir") or os.path.join(os.path.expanduser("~"), ".lowcoreclient")
         os.makedirs(self.base_dir, exist_ok=True)
         self.instance_mgr = InstanceManager(self.base_dir)
-        self.stats = StatsTracker(self.base_dir)
+        self._stats_mgr: Optional[StatsTracker] = None
+        self._premium_cache: Optional[Tuple[Tuple[Any, Any], bool]] = None
+        self.tray: Optional[QSystemTrayIcon] = None
         self.pix_cache = LeanPixmapCache(max_entries=32)
         self._dir_count_cache: Dict[Tuple[str, str, bool], Tuple[float, int]] = {}
         self._inst_grid_cards: List[ArtworkInstanceCard] = []
@@ -4737,13 +4753,13 @@ class LowCoreShellWindow(QMainWindow):
         self._setup_window()
         self._load_instances()
         self._build_ui()
-        self._setup_tray()
         self._apply_theme_styles()
-        self._apply_language_texts()
+        self._apply_language_texts(refresh_views=False)
         self._refresh_home(animate_hero=False)
 
         # Defer non-critical startup work so the window renders instantly!
         QTimer.singleShot(60, self._refresh_profile_chip)
+        QTimer.singleShot(90, self._setup_tray)
         QTimer.singleShot(260, self._maybe_start_first_run_onboarding)
         QTimer.singleShot(650, self._sync_discord_menu_rpc)
         QTimer.singleShot(1800, self._post_startup_checks)
@@ -5070,9 +5086,31 @@ class LowCoreShellWindow(QMainWindow):
     def _count_mods(self, inst: Dict[str, Any]) -> int:
         return self._count_entries_cached(str(inst.get("path", "") or ""), "mods", suffix=".jar")
 
+    @property
+    def stats(self) -> StatsTracker:
+        if self._stats_mgr is None:
+            self._stats_mgr = StatsTracker(self.base_dir)
+        return self._stats_mgr
+
     def _is_premium_user(self) -> bool:
         if LicenseManager is None:
             return False
+        data = getattr(self.cfg, "data", None)
+        if isinstance(data, dict):
+            lic_obj = data.get("experimental_license")
+            lic_sig = lic_obj.get("hash", "") if isinstance(lic_obj, dict) else ""
+            rev_obj = data.get("revoked_licenses")
+            rev_sig = tuple(rev_obj) if isinstance(rev_obj, (list, tuple)) else ()
+            sig = (lic_sig, rev_sig)
+            cached = self._premium_cache
+            if cached is not None and cached[0] == sig:
+                return cached[1]
+            try:
+                res = bool(LicenseManager(self.cfg).is_unlocked())
+            except Exception:
+                res = False
+            self._premium_cache = (sig, res)
+            return res
         try:
             return bool(LicenseManager(self.cfg).is_unlocked())
         except Exception:
@@ -5193,7 +5231,7 @@ class LowCoreShellWindow(QMainWindow):
             self.hero_canvas.set_pro_cosmetics("None", 0xFFF59E0B, False)
 
     def _post_startup_checks(self) -> None:
-        # 1. One-time v1.3.4 risky-mod migration prompt if user hasn't dismissed it yet (after ToS & onboarding)
+        # 1. One-time v1.3.5 risky-mod migration prompt if user hasn't dismissed it yet (after ToS & onboarding)
         if self._is_tos_accepted() and not (self.onboarding is not None and self.onboarding.isVisible()):
             self._maybe_run_risky_mod_startup_check()
 
@@ -5753,7 +5791,7 @@ class LowCoreShellWindow(QMainWindow):
                 cfg_mgr=self.cfg,
                 base_dir=self.base_dir,
                 theme=self._theme,
-                changelog_text=V134_CHANGELOG,
+                changelog_text=V135_CHANGELOG,
                 icon_fn=make_vector_pixmap,
                 helpers={
                     "get_accounts": _cfg_get_accounts_dict,
@@ -7521,7 +7559,12 @@ class LowCoreShellWindow(QMainWindow):
             tab.set_active(tab_stack_idx == index)
 
         self.stack.setCurrentIndex(index, animate=animate)
-        self.hero_canvas.set_ambient_active(index == 0 and self.isActiveWindow() and not self.isMinimized())
+        win_live = self.isActiveWindow() and not self.isMinimized()
+        self.hero_canvas.set_ambient_active(index == 0 and win_live)
+        if self.wardrobe_page is not None:
+            self.wardrobe_page.set_window_active(index == 3 and win_live)
+        if self.replay_page is not None and hasattr(self.replay_page, "set_tab_active"):
+            self.replay_page.set_tab_active(index == 8)
 
         if index == 0:
             if self._home_dirty:
@@ -9004,7 +9047,7 @@ class LowCoreShellWindow(QMainWindow):
             self._show_toast(f"Safely removed {removed} risky mod file(s)!")
 
         self.modal.show_message(
-            title="Multiplayer Ban-Risk Mod Cleanup (v1.3.4)",
+            title="Multiplayer Ban-Risk Mod Cleanup (v1.3.5)",
             body=(
                 "Some older LowCore updates installed optimization mods that may trigger "
                 "anticheats on certain multiplayer servers:\n\n"
@@ -9685,7 +9728,7 @@ class LowCoreShellWindow(QMainWindow):
         if hasattr(self, "det_btn_reset_art"):
             self.det_btn_reset_art.setText(self._tr("ui_reset_mojang_art", "Reset to Mojang Default"))
 
-    def _apply_language_texts(self) -> None:
+    def _apply_language_texts(self, refresh_views: bool = True) -> None:
         i18n_mod = _get_i18n_mod()
         if i18n_mod is None:
             return
@@ -9743,8 +9786,9 @@ class LowCoreShellWindow(QMainWindow):
                 self.update_banner_btn.setText(self._tr("ui_update_now", "Update Now"))
 
             self._mod_last_render_sig = None
-            self._refresh_profile_chip()
-            self._refresh_home(animate_hero=False)
+            if refresh_views:
+                self._refresh_profile_chip()
+                self._refresh_home(animate_hero=False)
             self._apply_language_to_instances_page()
             self._apply_language_to_modhub_page()
             self._apply_language_to_detail_page()
@@ -9772,8 +9816,11 @@ class LowCoreShellWindow(QMainWindow):
 
     def _on_settings_saved(self) -> None:
         self._preview_lang_override = None
+        self._premium_cache = None
         self.base_dir = self.cfg.get("game_dir") or self.base_dir
         self.instance_mgr = InstanceManager(self.base_dir)
+        if self._stats_mgr is not None and self._stats_mgr.base_dir != self.base_dir:
+            self._stats_mgr = StatsTracker(self.base_dir)
         self._load_instances()
         self._apply_theme_styles()
         self._apply_language_texts()
@@ -9797,7 +9844,7 @@ class LowCoreShellWindow(QMainWindow):
     def _show_notifications(self) -> None:
         self.btn_alerts.set_dot(False)
         anchor_x = self.btn_alerts.mapTo(self.shell_frame, QPoint(self.btn_alerts.width(), 0)).x()
-        self.notif_drawer.toggle(self._notifications, V134_CHANGELOG, anchor_x)
+        self.notif_drawer.toggle(self._notifications, V135_CHANGELOG, anchor_x)
 
     # ------------------------------------------------------------------ Frameless Rounded Resizable Window & Lifecycle
 
@@ -9846,33 +9893,42 @@ class LowCoreShellWindow(QMainWindow):
         try:
             if not self.isVisible() or self.isMaximized():
                 return False
-            if isinstance(watched, QWidget) and watched.window() is self:
-                if et == QEvent.Type.MouseMove:
-                    if self._resize_edges == Qt.Edge(0) and not (event.buttons() & Qt.MouseButton.LeftButton):
-                        gpos = event.globalPosition().toPoint()
-                        lpos = self.mapFromGlobal(gpos)
-                        edges = self._detect_resize_edges(lpos)
-                        if edges != self._last_cursor_edges:
-                            self._last_cursor_edges = edges
-                            if edges != Qt.Edge(0):
-                                self.setCursor(self._cursor_for_edges(edges))
-                            else:
-                                self.unsetCursor()
-                else:
-                    if event.button() == Qt.MouseButton.LeftButton:
-                        gpos = event.globalPosition().toPoint()
-                        lpos = self.mapFromGlobal(gpos)
-                        edges = self._detect_resize_edges(lpos)
+            if et == QEvent.Type.MouseMove:
+                if self._resize_edges != Qt.Edge(0) or (event.buttons() & Qt.MouseButton.LeftButton):
+                    return False
+                gpos = event.globalPosition().toPoint()
+                geom = self.geometry()
+                m = self._resize_margin
+                if (
+                    self._last_cursor_edges == Qt.Edge(0)
+                    and (geom.left() + m) < gpos.x() < (geom.right() - m)
+                    and (geom.top() + m) < gpos.y() < (geom.bottom() - m)
+                ):
+                    return False
+                if isinstance(watched, QWidget) and watched.window() is self:
+                    lpos = self.mapFromGlobal(gpos)
+                    edges = self._detect_resize_edges(lpos)
+                    if edges != self._last_cursor_edges:
+                        self._last_cursor_edges = edges
                         if edges != Qt.Edge(0):
-                            self._drag_pos = None
-                            self._begin_resize_guard()
-                            wh = self.windowHandle()
-                            if wh is not None and wh.startSystemResize(edges):
-                                return True
-                            self._resize_edges = edges
-                            self._resize_start_pos = gpos
-                            self._resize_start_geom = self.geometry()
+                            self.setCursor(self._cursor_for_edges(edges))
+                        else:
+                            self.unsetCursor()
+            elif isinstance(watched, QWidget) and watched.window() is self:
+                if event.button() == Qt.MouseButton.LeftButton:
+                    gpos = event.globalPosition().toPoint()
+                    lpos = self.mapFromGlobal(gpos)
+                    edges = self._detect_resize_edges(lpos)
+                    if edges != Qt.Edge(0):
+                        self._drag_pos = None
+                        self._begin_resize_guard()
+                        wh = self.windowHandle()
+                        if wh is not None and wh.startSystemResize(edges):
                             return True
+                        self._resize_edges = edges
+                        self._resize_start_pos = gpos
+                        self._resize_start_geom = self.geometry()
+                        return True
         except Exception:
             pass
         return False
@@ -10070,7 +10126,7 @@ class LowCoreShellWindow(QMainWindow):
             if hasattr(self, "spotify_bar"):
                 self.spotify_bar.set_window_active(win_live)
             if self.wardrobe_page is not None:
-                self.wardrobe_page.set_window_active(win_live)
+                self.wardrobe_page.set_window_active(win_live and self.stack.currentIndex() == 3)
             if not win_live:
                 if self._rgb_timer.isActive():
                     self._rgb_timer.stop()
@@ -10088,7 +10144,7 @@ class LowCoreShellWindow(QMainWindow):
             if hasattr(self, "spotify_bar"):
                 self.spotify_bar.set_window_active(win_live)
             if self.wardrobe_page is not None:
-                self.wardrobe_page.set_window_active(win_live)
+                self.wardrobe_page.set_window_active(win_live and self.stack.currentIndex() == 3)
             if not win_live:
                 if self._rgb_timer.isActive():
                     self._rgb_timer.stop()

@@ -1,6 +1,7 @@
 package dev.lowcore.mixin;
 
 import dev.lowcore.gui.ClickGuiScreen;
+import dev.lowcore.gui.LowCoreTitleScreen;
 import dev.lowcore.gui.ScreenWatermark;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.PauseScreen;
@@ -21,7 +22,7 @@ public abstract class ScreenWatermarkMixin {
     @Inject(method = "extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V", at = @At("TAIL"), require = 0)
     private void lowcore$renderWatermark(GuiGraphicsExtractor ctx, int mouseX, int mouseY, float delta, CallbackInfo ci) {
         Object self = this;
-        if (!(self instanceof ClickGuiScreen)) {
+        if (!(self instanceof ClickGuiScreen) && !(self instanceof LowCoreTitleScreen)) {
             ScreenWatermark.renderFirstLaunchHint(ctx, this.width, this.height, false);
         }
         boolean isPause = self instanceof PauseScreen;

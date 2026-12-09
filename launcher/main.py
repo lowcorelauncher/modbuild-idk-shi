@@ -408,9 +408,9 @@ def notify_running_instance(key: str) -> bool:
 
         sock.write(b"show")
         sock.flush()
-        sock.waitForBytesWritten(500)
-        got_reply = sock.waitForReadyRead(1200) and (b"ok" in bytes(sock.readAll()))
-        sock.waitForDisconnected(400)
+        sock.waitForBytesWritten(250)
+        got_reply = sock.waitForReadyRead(350) and (b"ok" in bytes(sock.readAll()))
+        sock.waitForDisconnected(200)
         sock.abort()
         if got_reply:
             return True

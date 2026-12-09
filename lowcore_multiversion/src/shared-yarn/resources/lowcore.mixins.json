@@ -27,6 +27,7 @@
     "ScreenshotRecorderMixin",
     "SelfNameTagMixin",
     "SpriteAtlasTextureMixin",
+    "TitleScreenMixin",
     "WindowMixin",
     "WorldMixin"
   ],

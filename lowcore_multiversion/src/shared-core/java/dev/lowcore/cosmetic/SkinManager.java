@@ -71,6 +71,9 @@ public final class SkinManager {
                 ConfigManager.isSkinSlim(),
                 ConfigManager.isSkinElyFallback()
         );
+        if (enabled && !hasSkin() && !ConfigManager.skinPath().isBlank()) {
+            loadConfigured();
+        }
     }
 
     public static boolean isSlim() {

@@ -299,6 +299,7 @@ class ConsoleTabView(QWidget):
 
         self._edit = QPlainTextEdit()
         self._edit.setReadOnly(True)
+        self._edit.setMaximumBlockCount(1500)
         self._edit.setObjectName("consoleLogBox")
         self._edit.setPlaceholderText("Launch any Minecraft instance to stream live logs here...")
         root.addWidget(self._edit, 1)
