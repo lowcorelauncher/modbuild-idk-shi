@@ -11,6 +11,7 @@ import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 
 public final class VersionMenuBridge {
     private static String cachedMcVersion;
+    private static String cachedModVersion;
 
     private VersionMenuBridge() {
     }
@@ -100,5 +101,18 @@ public final class VersionMenuBridge {
             cachedMcVersion = "26.1";
         }
         return cachedMcVersion;
+    }
+
+    public static String modVersion() {
+        if (cachedModVersion != null) return cachedModVersion;
+        try {
+            cachedModVersion = FabricLoader.getInstance()
+                    .getModContainer("lowcore")
+                    .map(c -> c.getMetadata().getVersion().getFriendlyString())
+                    .orElse("2.0.0");
+        } catch (Throwable ignored) {
+            cachedModVersion = "2.0.0";
+        }
+        return cachedModVersion;
     }
 }

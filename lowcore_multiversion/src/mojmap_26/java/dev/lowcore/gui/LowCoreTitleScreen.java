@@ -84,13 +84,13 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         int botCol = dark ? 0xFF070A12 : 0xFFADC7E8;
 
         int split1 = (height * 45) / 100;
-        ctx.fillGradient(0, 0, width, split1, topCol, midCol);
-        ctx.fillGradient(0, split1, width, height, midCol, botCol);
+        fillVerticalGradient(ctx, 0, 0, width, split1, topCol, midCol);
+        fillVerticalGradient(ctx, 0, split1, width, height, midCol, botCol);
 
         int glow = GuiUtil.alpha(accent, dark ? 42 : 48);
         int horizonY = (height * 62) / 100;
-        ctx.fillGradient(0, horizonY - 70, width, horizonY, 0x00000000, glow);
-        ctx.fillGradient(0, horizonY, width, horizonY + 80, glow, 0x00000000);
+        fillVerticalGradient(ctx, 0, horizonY - 70, width, horizonY, 0x00000000, glow);
+        fillVerticalGradient(ctx, 0, horizonY, width, horizonY + 80, glow, 0x00000000);
 
         int hillBack = dark ? 0x99121B2E : 0x889AB5D8;
         int hillFront = dark ? 0xC80C1220 : 0xAA86A5CE;
@@ -120,6 +120,22 @@ public class LowCoreTitleScreen extends LowCoreScreen {
 
         if (style == 1) {
             ctx.fill(0, 0, width, height, dark ? 0x160B1220 : 0x14FFFFFF);
+        }
+    }
+
+    private static void fillVerticalGradient(GuiGraphicsExtractor ctx, int x0, int y0, int x1, int y1, int topCol, int botCol) {
+        int h = y1 - y0;
+        if (h <= 0 || x1 <= x0) return;
+        int steps = Math.max(1, Math.min(28, h / 4));
+        for (int i = 0; i < steps; i++) {
+            int sy0 = y0 + (i * h) / steps;
+            int sy1 = y0 + ((i + 1) * h) / steps;
+            if (sy1 <= sy0) continue;
+            float t = (i + 0.5f) / steps;
+            int col = GuiUtil.lerpColor(topCol, botCol, t);
+            if (((col >>> 24) & 0xFF) != 0) {
+                ctx.fill(x0, sy0, x1, sy1, col);
+            }
         }
     }
 
@@ -458,7 +474,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         if (isPro) GuiUtil.drawProLogo(ctx, wx + 10, wy + 11, 22);
         else GuiUtil.drawLogo(ctx, wx + 10, wy + 11, 22, 1.0f, accent);
         GuiUtil.heading(ctx, GuiUtil.trimHeading(pName, ww - 76), wx + 38, wy + 11, textPrimary(dark));
-        GuiUtil.small(ctx, "LowCore " + LauncherGuard.VERSION + " · MC " + VersionMenuBridge.mcVersion(),
+        GuiUtil.small(ctx, "LowCore " + VersionMenuBridge.modVersion() + " · MC " + VersionMenuBridge.mcVersion(),
                 wx + 38, wy + 25, textMuted(dark));
 
         boolean modeHov = GuiUtil.hover(mx, my, wx + ww - 28, wy + 12, 20, 20);
@@ -629,7 +645,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
     }
 
     private void renderFooterBar(GuiGraphicsExtractor ctx, boolean dark) {
-        String left = "LOWCORE  ·  Minecraft " + VersionMenuBridge.mcVersion() + "  ·  v" + LauncherGuard.VERSION;
+        String left = "LOWCORE  ·  Minecraft " + VersionMenuBridge.mcVersion() + "  ·  v" + VersionMenuBridge.modVersion();
         String right = "Copyright Mojang AB. Not affiliated with Mojang.";
         GuiUtil.small(ctx, left, 14, height - 13, textMuted(dark));
         GuiUtil.small(ctx, right, width - 14 - GuiUtil.smallWidth(right), height - 13, GuiUtil.alpha(textMuted(dark), 175));

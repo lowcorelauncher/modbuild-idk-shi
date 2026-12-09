@@ -496,7 +496,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         if (isPro) GuiUtil.drawProLogo(ctx, wx + 10, wy + 11, 22);
         else GuiUtil.drawLogo(ctx, wx + 10, wy + 11, 22, 1.0f, accent);
         GuiUtil.heading(ctx, GuiUtil.trimHeading(pName, ww - 76), wx + 38, wy + 11, textPrimary(dark));
-        GuiUtil.small(ctx, "LowCore " + LauncherGuard.VERSION + " · MC " + VersionMenuBridge.mcVersion(),
+        GuiUtil.small(ctx, "LowCore " + VersionMenuBridge.modVersion() + " · MC " + VersionMenuBridge.mcVersion(),
                 wx + 38, wy + 25, textMuted(dark));
 
         boolean modeHov = GuiUtil.hover(mx, my, wx + ww - 28, wy + 12, 20, 20);
@@ -677,7 +677,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
     }
 
     private void renderFooterBar(DrawContext ctx, boolean dark, int accent) {
-        String left = "LOWCORE  ·  Minecraft " + VersionMenuBridge.mcVersion() + "  ·  v" + LauncherGuard.VERSION;
+        String left = "LOWCORE  ·  Minecraft " + VersionMenuBridge.mcVersion() + "  ·  v" + VersionMenuBridge.modVersion();
         String right = "Copyright Mojang AB. Not affiliated with Mojang.";
         GuiUtil.small(ctx, left, 14, height - 13, textMuted(dark));
         GuiUtil.small(ctx, right, width - 14 - GuiUtil.smallWidth(right), height - 13, GuiUtil.alpha(textMuted(dark), 175));
