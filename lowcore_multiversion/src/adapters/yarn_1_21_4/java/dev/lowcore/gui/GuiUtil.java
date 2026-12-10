@@ -133,6 +133,18 @@ public final class GuiUtil {
         ctx.drawTexture(net.minecraft.client.render.RenderLayer::getGuiTextured, texture, x, y, 0.0f, 0.0f, w, h, w, h);
     }
 
+    public static void drawTextureScaled(DrawContext ctx, Identifier texture, int x, int y, int w, int h, int texW, int texH) {
+        ctx.drawTexture(net.minecraft.client.render.RenderLayer::getGuiTextured, texture, x, y, 0.0f, 0.0f, w, h, texW, texH, texW, texH, 0xFFFFFFFF);
+    }
+
+    public static int contrastTextOnAccent(int argb) {
+        int r = (argb >>> 16) & 0xFF;
+        int g = (argb >>> 8) & 0xFF;
+        int b = argb & 0xFF;
+        double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        return lum > 140.0 ? 0xFF0B101B : 0xFFFFFFFF;
+    }
+
     public static void drawTextureTinted(DrawContext ctx, Identifier texture, int x, int y, int w, int h, int color) {
         ctx.drawTexture(net.minecraft.client.render.RenderLayer::getGuiTextured, texture, x, y, 0.0f, 0.0f, w, h, w, h, w, h, color);
     }

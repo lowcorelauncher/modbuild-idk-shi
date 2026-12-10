@@ -106,10 +106,12 @@ public final class VersionMenuBridge {
     public static String modVersion() {
         if (cachedModVersion != null) return cachedModVersion;
         try {
-            cachedModVersion = FabricLoader.getInstance()
+            String raw = FabricLoader.getInstance()
                     .getModContainer("lowcore")
                     .map(c -> c.getMetadata().getVersion().getFriendlyString())
                     .orElse("2.0.0");
+            int plus = raw.indexOf('+');
+            cachedModVersion = plus > 0 ? raw.substring(0, plus) : raw;
         } catch (Throwable ignored) {
             cachedModVersion = "2.0.0";
         }

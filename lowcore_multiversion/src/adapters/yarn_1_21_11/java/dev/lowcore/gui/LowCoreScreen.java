@@ -1,6 +1,7 @@
 package dev.lowcore.gui;
 
 import net.minecraft.client.gui.Click;
+import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.input.CharInput;
 import net.minecraft.client.input.KeyInput;
@@ -13,6 +14,10 @@ import java.util.List;
 public abstract class LowCoreScreen extends Screen {
     protected LowCoreScreen(Text title) {
         super(title);
+    }
+
+    protected void renderWorldPanorama(DrawContext ctx, float delta) {
+        this.renderPanoramaBackground(ctx, delta);
     }
 
     protected boolean onMouseClicked(double mouseX, double mouseY, int button) {

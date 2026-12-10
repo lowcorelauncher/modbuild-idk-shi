@@ -19,10 +19,14 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class SkinManager {
     private static final int MAX_SKIN_DIM = 1024;
     private static final LocalTexture TEXTURE = createTexture();
+    private static final ConcurrentHashMap<String, BufferedImage> DEFAULT_PREVIEW_CACHE = new ConcurrentHashMap<>();
+    private static final Set<String> DEFAULT_PREVIEW_INFLIGHT = ConcurrentHashMap.newKeySet();
 
     private SkinManager() {
     }
@@ -98,6 +102,108 @@ public final class SkinManager {
 
     public static BufferedImage previewFrame() {
         return TEXTURE.previewFrame();
+    }
+
+    /**
+     * Returns the equipped custom skin frame if enabled, or asynchronously fetches & caches
+     * the player's Mojang/Minotar/Ely.by skin strictly for UI 3D preview & Profile Card avatar.
+     */
+    public static BufferedImage previewFrameOrDefault(String username) {
+        if (enabled() && hasSkin()) {
+            BufferedImage custom = previewFrame();
+            if (custom != null) return custom;
+        }
+        if (username == null || username.isBlank()) return null;
+        String key = username.trim().toLowerCase(Locale.ROOT);
+        BufferedImage cached = DEFAULT_PREVIEW_CACHE.get(key);
+        if (cached != null) return cached;
+        if (isValidUsername(username.trim()) && DEFAULT_PREVIEW_INFLIGHT.size() < 8 && DEFAULT_PREVIEW_INFLIGHT.add(key)) {
+            final String uname = username.trim();
+            Thread t = new Thread(() -> {
+                try {
+                    BufferedImage fetched = fetchDefaultPreviewSkin(uname);
+                    if (fetched != null) {
+                        DEFAULT_PREVIEW_CACHE.put(key, fetched);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }, "lowcore-skin-preview-" + key);
+            t.setDaemon(true);
+            t.start();
+        }
+        return null;
+    }
+
+    private static BufferedImage fetchDefaultPreviewSkin(String uname) {
+        try {
+            String enc = URLEncoder.encode(uname, StandardCharsets.UTF_8);
+            String[] urls = {
+                    "https://minotar.net/skin/" + enc,
+                    "https://skinsystem.ely.by/skins/" + enc + ".png"
+            };
+            for (String url : urls) {
+                try {
+                    byte[] png = downloadAnyBytes(url, 2 * 1024 * 1024);
+                    if (png == null || png.length < 64) continue;
+                    BufferedImage raw;
+                    try (ByteArrayInputStream in = new ByteArrayInputStream(png)) {
+                        raw = ImageIO.read(in);
+                    }
+                    if (raw != null && raw.getWidth() >= 64 && raw.getHeight() >= 32
+                            && (raw.getWidth() == raw.getHeight() || raw.getWidth() == raw.getHeight() * 2)) {
+                        return toSkinTexture(raw);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static byte[] downloadAnyBytes(String rawUrl, int maxBytes) throws Exception {
+        String cur = rawUrl;
+        for (int hops = 0; hops < 4; hops++) {
+            HttpURLConnection conn = (HttpURLConnection) URI.create(cur).toURL().openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(6000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("User-Agent", "LowCoreClient/2.0");
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isBlank()) return null;
+                URI resolved = URI.create(cur).resolve(loc.trim());
+                String host = resolved.getHost();
+                if (host == null) return null;
+                String hl = host.toLowerCase(Locale.ROOT);
+                if (!hl.endsWith("minotar.net") && !hl.endsWith("ely.by") && !hl.endsWith("minecraft.net") && !hl.endsWith("mojang.com")) {
+                    return null;
+                }
+                cur = resolved.toString();
+                continue;
+            }
+            if (code < 200 || code >= 300) {
+                conn.disconnect();
+                return null;
+            }
+            try (InputStream in = conn.getInputStream()) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n, total = 0;
+                while ((n = in.read(buf)) != -1) {
+                    total += n;
+                    if (total > maxBytes) return null;
+                    out.write(buf, 0, n);
+                }
+                return out.toByteArray();
+            } finally {
+                conn.disconnect();
+            }
+        }
+        return null;
     }
 
     public static Object activeIdentifier() {

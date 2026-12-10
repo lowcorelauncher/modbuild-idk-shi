@@ -133,6 +133,18 @@ public final class GuiUtil {
         ctx.blit(RenderPipelines.GUI_TEXTURED, texture, x, y, 0.0f, 0.0f, w, h, w, h);
     }
 
+    public static void drawTextureScaled(GuiGraphicsExtractor ctx, Identifier texture, int x, int y, int w, int h, int texW, int texH) {
+        ctx.blit(RenderPipelines.GUI_TEXTURED, texture, x, y, 0.0f, 0.0f, w, h, texW, texH, texW, texH, 0xFFFFFFFF);
+    }
+
+    public static int contrastTextOnAccent(int argb) {
+        int r = (argb >>> 16) & 0xFF;
+        int g = (argb >>> 8) & 0xFF;
+        int b = argb & 0xFF;
+        double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        return lum > 140.0 ? 0xFF0B101B : 0xFFFFFFFF;
+    }
+
     public static void drawTextureTinted(GuiGraphicsExtractor ctx, Identifier texture, int x, int y, int w, int h, int color) {
         ctx.blit(RenderPipelines.GUI_TEXTURED, texture, x, y, 0.0f, 0.0f, w, h, w, h, w, h, color);
     }

@@ -7,6 +7,8 @@
     "MathHelperMixin"
   ],
   "client": [
+    "AvatarRendererMixin",
+    "AvatarRenderStateMixin",
     "BlockEntityRenderDispatcherMixin",
     "CameraMixin",
     "ClientPacketListenerMixin",
@@ -18,6 +20,7 @@
     "LevelMixin",
     "LightTextureMixin",
     "LivingEntityMixin",
+    "LivingEntityRendererAccessor",
     "MinecraftMixin",
     "MouseHandlerMixin",
     "NameTagMixin",

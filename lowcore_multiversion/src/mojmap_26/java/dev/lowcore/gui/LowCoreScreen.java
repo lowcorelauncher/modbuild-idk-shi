@@ -16,6 +16,10 @@ public abstract class LowCoreScreen extends Screen {
         super(title);
     }
 
+    protected void renderWorldPanorama(GuiGraphicsExtractor ctx, float delta) {
+        this.extractPanorama(ctx, delta);
+    }
+
     protected void renderScreen(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
     }
 

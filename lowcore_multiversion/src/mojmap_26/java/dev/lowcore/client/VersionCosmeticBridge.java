@@ -43,6 +43,7 @@ public final class VersionCosmeticBridge {
     private static boolean lastGlintAppliedState = false;
     private static long lastGlintUploadMs = 0L;
     private static int refreshTick = 0;
+    private static boolean loggedFxError = false;
 
     private VersionCosmeticBridge() {
     }
@@ -105,8 +106,9 @@ public final class VersionCosmeticBridge {
         int style3d = ConfigManager.proCosmetic3d();
         if (style3d <= 0 || mc.options == null) return;
         boolean firstPerson = mc.options.getCameraType().isFirstPerson();
-        if (firstPerson && !ConfigManager.isProCosmeticFirstPerson()) return;
-        render3dCosmetic(mc, style3d, ConfigManager.proCosmeticColor(), firstPerson);
+        if (firstPerson && ConfigManager.isProCosmeticFirstPerson()) {
+            render3dCosmetic(mc, style3d, ConfigManager.proCosmeticColor(), true);
+        }
     }
 
     public static void spawnKillOrPopFx(Minecraft mc, double x, double y, double z, int mode, boolean isPop) {
@@ -222,7 +224,11 @@ public final class VersionCosmeticBridge {
                     }
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (!loggedFxError) {
+                loggedFxError = true;
+                System.err.println("[LowCore/FX] Particle step error: " + t);
+            }
         } finally {
             OptimizationEngine.bypassParticleCull = false;
         }

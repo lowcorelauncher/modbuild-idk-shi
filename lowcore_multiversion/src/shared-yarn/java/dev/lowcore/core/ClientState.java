@@ -535,6 +535,38 @@ public final class ClientState {
         }
     }
 
+    public static void onEntityDeathStatus(LivingEntity entity) {
+        if (entity == null) return;
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc == null || mc.player == null || mc.world == null || entity == mc.player) return;
+        int eid = entity.getId();
+        long now = System.currentTimeMillis();
+        TrackedTarget tt = RECENT_TARGETS.remove(eid);
+        boolean tracked = tt != null || lastTarget == entity;
+        if (!tracked) {
+            double dx = entity.getX() - mc.player.getX();
+            double dy = entity.getY() - mc.player.getY();
+            double dz = entity.getZ() - mc.player.getZ();
+            double distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq <= 24.0 * 24.0 && (entity instanceof PlayerEntity || (now - lastFightMs) < 15_000L)) {
+                tracked = true;
+            }
+        }
+        if (!tracked) return;
+        Long prev = TRIGGERED_KILLS.get(eid);
+        if (prev != null && (now - prev) <= 3000L) return;
+        TRIGGERED_KILLS.put(eid, now);
+        lastKillFxMs = now;
+        if (ReplayEngine.isRecording()) {
+            String tname = entity.getName() != null ? entity.getName().getString() : "Eliminated";
+            ReplayEngine.recordEvent(ReplayEngine.EV_KILL, eid, entity.getX(), entity.getY(), entity.getZ(), tname);
+        }
+        int fxMode = ConfigManager.proPopEffect();
+        if (fxMode > 0) {
+            VersionCosmeticBridge.spawnKillOrPopFx(mc, entity.getX(), entity.getY(), entity.getZ(), fxMode, false);
+        }
+    }
+
     public static boolean hasTotemPops() {
         return !TOTEM_POPS.isEmpty();
     }

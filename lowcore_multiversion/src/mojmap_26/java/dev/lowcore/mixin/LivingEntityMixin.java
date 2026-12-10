@@ -14,6 +14,8 @@ public class LivingEntityMixin {
     private void lowcore$onEntityEvent(byte id, CallbackInfo ci) {
         if (id == 35) {
             ClientState.recordTotemPop((LivingEntity) (Object) this);
+        } else if (id == 3) {
+            ClientState.onEntityDeathStatus((LivingEntity) (Object) this);
         }
     }
 }

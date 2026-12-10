@@ -20,12 +20,18 @@ public class ClientPacketListenerMixin {
     @Inject(method = "handleEntityEvent(Lnet/minecraft/network/protocol/game/ClientboundEntityEventPacket;)V",
             at = @At("TAIL"), require = 0)
     private void lowcore$onEntityEvent(ClientboundEntityEventPacket packet, CallbackInfo ci) {
-        if (packet == null || packet.getEventId() != 35) return;
+        if (packet == null) return;
+        byte eventId = packet.getEventId();
+        if (eventId != 35 && eventId != 3) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.level == null) return;
         Entity entity = packet.getEntity(mc.level);
         if (entity instanceof LivingEntity living) {
-            ClientState.recordTotemPop(living);
+            if (eventId == 35) {
+                ClientState.recordTotemPop(living);
+            } else {
+                ClientState.onEntityDeathStatus(living);
+            }
         }
     }
 }

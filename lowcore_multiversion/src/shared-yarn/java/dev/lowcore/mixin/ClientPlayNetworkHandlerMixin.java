@@ -20,12 +20,18 @@ public class ClientPlayNetworkHandlerMixin {
     @Inject(method = "onEntityStatus(Lnet/minecraft/network/packet/s2c/play/EntityStatusS2CPacket;)V",
             at = @At("TAIL"), require = 0)
     private void lowcore$onEntityStatus(EntityStatusS2CPacket packet, CallbackInfo ci) {
-        if (packet == null || packet.getStatus() != 35) return;
+        if (packet == null) return;
+        byte status = packet.getStatus();
+        if (status != 35 && status != 3) return;
         MinecraftClient mc = MinecraftClient.getInstance();
         if (mc == null || mc.world == null) return;
         Entity entity = packet.getEntity(mc.world);
         if (entity instanceof LivingEntity living) {
-            ClientState.recordTotemPop(living);
+            if (status == 35) {
+                ClientState.recordTotemPop(living);
+            } else {
+                ClientState.onEntityDeathStatus(living);
+            }
         }
     }
 }
