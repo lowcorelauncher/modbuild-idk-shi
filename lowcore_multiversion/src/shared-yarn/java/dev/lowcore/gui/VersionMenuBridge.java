@@ -1,16 +1,36 @@
 package dev.lowcore.gui;
 
+import dev.lowcore.core.ConfigManager;
 import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.ModContainer;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.TitleScreen;
+import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
 import net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen;
 import net.minecraft.client.gui.screen.option.OptionsScreen;
 import net.minecraft.client.gui.screen.world.SelectWorldScreen;
+import net.minecraft.client.network.ServerAddress;
+import net.minecraft.client.network.ServerInfo;
+import net.minecraft.client.option.ServerList;
+import net.minecraft.client.realms.gui.screen.RealmsMainScreen;
+
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 
 public final class VersionMenuBridge {
+    public record RecentServer(String name, String address) {
+    }
+
     private static String cachedMcVersion;
     private static String cachedModVersion;
+    private static int cachedModCount = -1;
+    private static RecentServer cachedRecentServer;
+    private static long lastRecentCheckMs = 0L;
 
     private VersionMenuBridge() {
     }
@@ -29,13 +49,119 @@ public final class VersionMenuBridge {
         MinecraftClient mc = MinecraftClient.getInstance();
         if (mc == null) return;
         try {
-            Class<?> cls = Class.forName("net.minecraft.client.realms.gui.screen.RealmsMainScreen");
-            Object scr = cls.getConstructor(Screen.class).newInstance(parent);
-            mc.setScreen((Screen) scr);
+            mc.setScreen(new RealmsMainScreen(parent));
             return;
         } catch (Throwable ignored) {
         }
         mc.setScreen(new MultiplayerScreen(parent));
+    }
+
+    public static void joinRecentServer(Screen parent, String name, String address) {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc == null || address == null || address.isBlank()) {
+            openMultiplayer(parent);
+            return;
+        }
+        try {
+            String cleanAddr = address.trim();
+            String cleanName = (name == null || name.isBlank()) ? cleanAddr : name.trim();
+            ConfigManager.recordLastServer(cleanName, cleanAddr);
+            invalidateRecentServerCache();
+            ServerAddress parsed = ServerAddress.parse(cleanAddr);
+            ServerInfo info = new ServerInfo(cleanName, cleanAddr, ServerInfo.ServerType.OTHER);
+            for (Method m : ConnectScreen.class.getMethods()) {
+                if (!Modifier.isStatic(m.getModifiers())) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length >= 5
+                        && pt[0] == Screen.class
+                        && pt[1] == MinecraftClient.class
+                        && pt[2] == ServerAddress.class
+                        && pt[3] == ServerInfo.class
+                        && pt[4] == boolean.class) {
+                    Object[] args = new Object[pt.length];
+                    args[0] = parent;
+                    args[1] = mc;
+                    args[2] = parsed;
+                    args[3] = info;
+                    args[4] = false;
+                    m.invoke(null, args);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        openMultiplayer(parent);
+    }
+
+    public static void invalidateRecentServerCache() {
+        lastRecentCheckMs = 0L;
+    }
+
+    public static RecentServer recentServer() {
+        long now = System.currentTimeMillis();
+        if (now - lastRecentCheckMs < 3000L) {
+            return cachedRecentServer;
+        }
+        lastRecentCheckMs = now;
+        cachedRecentServer = resolveRecentServer();
+        return cachedRecentServer;
+    }
+
+    private static RecentServer resolveRecentServer() {
+        String cfgAddr = ConfigManager.lastServerAddress();
+        String cfgName = ConfigManager.lastServerName();
+        if (cfgAddr != null && !cfgAddr.isBlank()) {
+            String label = (cfgName != null && !cfgName.isBlank()) ? cfgName : cfgAddr;
+            return new RecentServer(label, cfgAddr);
+        }
+
+        MinecraftClient mc = MinecraftClient.getInstance();
+        String lastIpFromOpts = readOptionsLastServer();
+        try {
+            if (mc != null) {
+                ServerList list = new ServerList(mc);
+                list.loadFile();
+                if (lastIpFromOpts != null && !lastIpFromOpts.isBlank()) {
+                    for (int i = 0; i < list.size(); i++) {
+                        ServerInfo entry = list.get(i);
+                        if (entry != null && entry.address != null
+                                && entry.address.equalsIgnoreCase(lastIpFromOpts)) {
+                            String n = (entry.name != null && !entry.name.isBlank()) ? entry.name : entry.address;
+                            return new RecentServer(n, entry.address);
+                        }
+                    }
+                    return new RecentServer(lastIpFromOpts, lastIpFromOpts);
+                }
+                if (list.size() > 0) {
+                    ServerInfo first = list.get(0);
+                    if (first != null && first.address != null && !first.address.isBlank()) {
+                        String n = (first.name != null && !first.name.isBlank()) ? first.name : first.address;
+                        return new RecentServer(n, first.address);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (lastIpFromOpts != null && !lastIpFromOpts.isBlank()) {
+            return new RecentServer(lastIpFromOpts, lastIpFromOpts);
+        }
+        return null;
+    }
+
+    private static String readOptionsLastServer() {
+        try {
+            Path opts = FabricLoader.getInstance().getGameDir().resolve("options.txt");
+            if (!Files.isRegularFile(opts)) return "";
+            List<String> lines = Files.readAllLines(opts, StandardCharsets.UTF_8);
+            for (String line : lines) {
+                if (line.startsWith("lastServer:")) {
+                    String val = line.substring("lastServer:".length()).trim();
+                    if (!val.isBlank()) return val;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
     }
 
     public static void openOptions(Screen parent) {
@@ -66,6 +192,23 @@ public final class VersionMenuBridge {
     public static int fps() {
         MinecraftClient mc = MinecraftClient.getInstance();
         return mc != null ? mc.getCurrentFps() : 0;
+    }
+
+    public static int installedModCount() {
+        if (cachedModCount >= 0) return cachedModCount;
+        int count = 0;
+        try {
+            for (ModContainer mc : FabricLoader.getInstance().getAllMods()) {
+                if (mc.getContainingMod().isPresent()) continue;
+                String id = mc.getMetadata().getId();
+                if ("minecraft".equals(id) || "java".equals(id) || "fabricloader".equals(id)) continue;
+                count++;
+            }
+        } catch (Throwable ignored) {
+            count = 1;
+        }
+        cachedModCount = Math.max(1, count);
+        return cachedModCount;
     }
 
     public static String playerName() {

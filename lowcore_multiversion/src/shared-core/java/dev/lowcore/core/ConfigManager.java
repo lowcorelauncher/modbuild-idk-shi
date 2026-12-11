@@ -117,6 +117,8 @@ public final class ConfigManager {
     private static boolean mainMenuShowPlayer = true;
     private static boolean mainMenuShowWidget = true;
     private static boolean mainMenuShowPrompt = true;
+    private static String lastServerName = "";
+    private static String lastServerAddress = "";
 
     private static boolean loading;
     private static boolean dirty;
@@ -155,6 +157,8 @@ public final class ConfigManager {
         Theme resolved = Theme.byId(id);
         if (resolved.premium && !LauncherGuard.isPremium()) return;
         themeId = resolved.id;
+        mainMenuDark = !resolved.light;
+        syncMainMenuModule();
         save();
     }
 
@@ -323,7 +327,29 @@ public final class ConfigManager {
 
     public static void setMainMenuDark(boolean dark) {
         mainMenuDark = dark;
+        Theme cur = Theme.byId(themeId);
+        if (cur.light == dark) {
+            themeId = dark ? "frosted_glass" : "arctic_frost";
+        }
         syncMainMenuModule();
+        if (!loading) save();
+    }
+
+    public static String lastServerName() {
+        return lastServerName;
+    }
+
+    public static String lastServerAddress() {
+        return lastServerAddress;
+    }
+
+    public static void recordLastServer(String name, String address) {
+        if (address == null || address.isBlank()) return;
+        String cleanAddr = address.trim();
+        String cleanName = (name == null || name.isBlank()) ? cleanAddr : name.trim();
+        if (cleanAddr.equals(lastServerAddress) && cleanName.equals(lastServerName)) return;
+        lastServerAddress = cleanAddr;
+        lastServerName = cleanName;
         if (!loading) save();
     }
 
@@ -374,7 +400,16 @@ public final class ConfigManager {
         Setting st = m.setting("menuStyle");
         if (st != null) mainMenuStyle = Math.max(0, Math.min(2, st.getInt()));
         Setting dk = m.setting("darkMode");
-        if (dk != null) mainMenuDark = dk.getBool();
+        if (dk != null) {
+            boolean newDark = dk.getBool();
+            if (newDark != mainMenuDark) {
+                mainMenuDark = newDark;
+                Theme cur = Theme.byId(themeId);
+                if (cur.light == mainMenuDark) {
+                    themeId = mainMenuDark ? "frosted_glass" : "arctic_frost";
+                }
+            }
+        }
         Setting pl = m.setting("showPlayer");
         if (pl != null) mainMenuShowPlayer = pl.getBool();
         Setting wg = m.setting("showWidget");
@@ -1053,6 +1088,11 @@ public final class ConfigManager {
                 if (mm.has("showWidget")) mainMenuShowWidget = mm.get("showWidget").getAsBoolean();
                 if (mm.has("showPrompt")) mainMenuShowPrompt = mm.get("showPrompt").getAsBoolean();
             }
+            if (root.has("lastServer") && root.get("lastServer").isJsonObject()) {
+                JsonObject ls = root.getAsJsonObject("lastServer");
+                if (ls.has("name") && ls.get("name").isJsonPrimitive()) lastServerName = ls.get("name").getAsString();
+                if (ls.has("address") && ls.get("address").isJsonPrimitive()) lastServerAddress = ls.get("address").getAsString();
+            }
             if (root.has("cosmeticsSyncId") && root.get("cosmeticsSyncId").isJsonPrimitive()) {
                 cosmeticsSyncId = root.get("cosmeticsSyncId").getAsString();
             }
@@ -1232,6 +1272,13 @@ public final class ConfigManager {
             mm.addProperty("showWidget", mainMenuShowWidget);
             mm.addProperty("showPrompt", mainMenuShowPrompt);
             root.add("mainMenu", mm);
+
+            if (lastServerAddress != null && !lastServerAddress.isBlank()) {
+                JsonObject ls = new JsonObject();
+                ls.addProperty("name", lastServerName != null ? lastServerName : lastServerAddress);
+                ls.addProperty("address", lastServerAddress);
+                root.add("lastServer", ls);
+            }
 
             root.addProperty("cosmeticsSyncId", cosmeticsSyncId);
             root.addProperty("welcomeHintShown", welcomeHintShown);

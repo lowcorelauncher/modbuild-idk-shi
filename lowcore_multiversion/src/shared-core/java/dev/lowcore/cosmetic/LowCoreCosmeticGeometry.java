@@ -1,7 +1,8 @@
 package dev.lowcore.cosmetic;
 
 /**
- * Pure-Java 3D geometry builder for LowCore PRO player cosmetics:
+ * Pure-Java 3D geometry builder for LowCore PRO player cosmetics, unified across Launcher,
+ * Main Menu, Wardrobe, and all 8 in-game Minecraft adapters:
  * 1 = Halo, 2 = Royal Crown, 3 = Dragon Wings, 4 = Angel Wings, 5 = Shoulder Companion.
  * Coordinates are in Minecraft player model space where (0, 0, 0) is neck pivot,
  * -Y is up (head: -0.50 .. 0.00), +Y is down (torso: 0.00 .. 0.75), -Z is front, +Z is back.
@@ -13,9 +14,12 @@ public final class LowCoreCosmeticGeometry {
                   float x1, float y1, float z1,
                   float x2, float y2, float z2,
                   float x3, float y3, float z3,
+                  float u0, float v0, float u1, float v1,
                   float nx, float ny, float nz,
-                  int argb);
+                  int shadeArgb);
     }
+
+    private static final float PX = 0.0625f;
 
     private LowCoreCosmeticGeometry() {
     }
@@ -26,167 +30,196 @@ public final class LowCoreCosmeticGeometry {
 
     public static void build(int style, int argb, double timeSec, QuadConsumer out) {
         if (out == null || style <= 0) return;
-        int tint = argb | 0xFF000000;
         switch (style) {
-            case 1 -> buildHalo(tint, timeSec, out);
-            case 2 -> buildCrown(tint, timeSec, out);
-            case 3 -> buildDragonWings(tint, timeSec, out);
-            case 4 -> buildAngelWings(tint, timeSec, out);
-            case 5 -> buildCompanion(tint, timeSec, out);
+            case 1 -> buildHalo(timeSec, out);
+            case 2 -> buildCrown(out);
+            case 3 -> buildDragonWings(timeSec, out);
+            case 4 -> buildAngelWings(timeSec, out);
+            case 5 -> buildCompanion(timeSec, out);
         }
     }
 
-    private static void buildHalo(int tint, double timeSec, QuadConsumer out) {
-        float bob = (float) (Math.sin(timeSec * 2.8) * 0.032);
-        float y = -0.68f + bob;
-        float radius = 0.30f;
-        int coreCol = mix(tint, 0xFFFFF8DC, 0.42f);
-        int rimCol = shade(tint, 0.84f);
+    // --- 1) Halo (segmented glowing ring + orbiting star sparkles) ---
+    private static void buildHalo(double timeSec, QuadConsumer out) {
+        double phase = timeSec * 2.0;
+        float bobPx = (float) (Math.sin(phase * 1.6) * 0.25);
+        float spin = (float) ((phase * 0.35) % (Math.PI * 2.0));
+        float ringR = 4.65f;
         int segs = 8;
-        float spin = (float) (timeSec * 0.55);
+
         for (int i = 0; i < segs; i++) {
-            double ang = (i / (double) segs) * Math.PI * 2.0 + spin;
-            float cx = (float) (Math.cos(ang) * radius);
-            float cz = (float) (Math.sin(ang) * radius);
-            float yaw = (float) (-ang);
-            addBox(cx, y, cz, 0.030f, 0.026f, 0.132f, yaw, 0f, 0f,
-                    (i & 1) == 0 ? coreCol : tint, rimCol, out);
+            double angM = ((i + 0.5) / segs) * Math.PI * 2.0 + spin;
+            float segLen = (float) (2.0 * ringR * Math.tan(Math.PI / segs) * 0.96);
+            float cx = (float) (Math.cos(angM) * ringR);
+            float cz = (float) (Math.sin(angM) * ringR);
+            float yaw = (float) (-angM + Math.PI * 0.5);
+            addBoxPx(cx, -2.75f + bobPx + 0.36f, cz,
+                    segLen * 0.5f, 0.36f, 0.45f,
+                    yaw, 0f, 0f,
+                    CosmeticTextureAtlas.UV_HALO_SEG, CosmeticTextureAtlas.UV_HALO_SEG,
+                    0xFFFFFFFF, 0xFFECECEC, out);
         }
-        double spAng = -timeSec * 1.45;
-        float sx = (float) (Math.cos(spAng) * (radius + 0.085f));
-        float sz = (float) (Math.sin(spAng) * (radius + 0.085f));
-        addBox(sx, y - 0.025f, sz, 0.028f, 0.028f, 0.028f, (float) -spAng, 0.35f, 0.35f,
-                0xFFFFFFFF, coreCol, out);
+
+        for (int i = 0; i < 4; i++) {
+            double angS = (i / 4.0) * Math.PI * 2.0 - spin * 1.4;
+            float sx = (float) (Math.cos(angS) * 5.7);
+            float sz = (float) (Math.sin(angS) * 5.7);
+            float sy = (float) (-2.45 + bobPx + Math.sin(phase * 2.2 + i) * 0.38);
+            emitCrossSparklePx(sx, sy, sz, 0.70f, CosmeticTextureAtlas.UV_HALO_SPARK, out);
+        }
     }
 
-    private static void buildCrown(int tint, double timeSec, QuadConsumer out) {
-        int bandGold = mix(0xFFF59E0B, tint, 0.34f);
-        int darkGold = mix(0xFFB45309, tint, 0.30f);
-        int brightGold = mix(0xFFFDE68A, tint, 0.30f);
-        int velvet = mix(0xFF7F1D1D, tint, 0.46f);
-        float yBand = -0.525f;
+    // --- 2) Royal Crown (filigree gem band, velvet interior cap, 8 tapered spires) ---
+    private static void buildCrown(QuadConsumer out) {
+        // Band sits cleanly atop head [-0.584 .. -0.477] overlapping top head pixels neatly
+        addBoxMinPx(-4.62f, -1.35f, -4.62f, 9.24f, 1.72f, 9.24f,
+                CosmeticTextureAtlas.UV_CROWN_BAND, CosmeticTextureAtlas.UV_CROWN_VELVET,
+                0xFFFFFFFF, 0xFFE6E6E6, out);
 
-        // Velvet inner cap + metallic gold headband
-        addBox(0f, -0.515f, 0f, 0.245f, 0.032f, 0.245f, 0f, 0f, 0f, velvet, shade(velvet, 0.85f), out);
-        addBox(0f, yBand, -0.268f, 0.278f, 0.046f, 0.020f, 0f, 0f, 0f, bandGold, darkGold, out);
-        addBox(0f, yBand, 0.268f, 0.278f, 0.046f, 0.020f, 0f, 0f, 0f, bandGold, darkGold, out);
-        addBox(-0.268f, yBand, 0f, 0.020f, 0.046f, 0.278f, 0f, 0f, 0f, bandGold, darkGold, out);
-        addBox(0.268f, yBand, 0f, 0.020f, 0.046f, 0.278f, 0f, 0f, 0f, bandGold, darkGold, out);
-
-        // Raised spires around perimeter
         float[][] spires = {
-                {0f, -0.268f, 0.105f},
-                {-0.22f, -0.268f, 0.075f},
-                {0.22f, -0.268f, 0.075f},
-                {-0.268f, 0f, 0.090f},
-                {0.268f, 0f, 0.090f},
-                {0f, 0.268f, 0.090f},
-                {-0.22f, 0.268f, 0.070f},
-                {0.22f, 0.268f, 0.070f}
+                {-4.65f, -4.65f, 1.45f, 1.72f},
+                { 3.20f, -4.65f, 1.45f, 1.72f},
+                {-4.65f,  3.20f, 1.45f, 1.72f},
+                { 3.20f,  3.20f, 1.45f, 1.72f},
+                {-0.78f, -4.65f, 1.56f, 2.05f},
+                {-0.78f,  3.09f, 1.56f, 2.05f},
+                {-4.65f, -0.78f, 1.56f, 2.05f},
+                { 3.09f, -0.78f, 1.56f, 2.05f}
         };
-        int[] gems = {tint, 0xFF10B981, 0xFF38BDF8, 0xFFEF4444};
-        for (int i = 0; i < spires.length; i++) {
-            float sx = spires[i][0];
-            float sz = spires[i][1];
-            float sh = spires[i][2];
-            addBox(sx, yBand - 0.042f - sh * 0.5f, sz, 0.032f, sh * 0.5f, 0.032f,
-                    0f, 0f, 0f, brightGold, bandGold, out);
-            int gem = gems[i % gems.length];
-            addBox(sx * 1.04f, yBand - 0.028f, sz * 1.04f, 0.024f, 0.024f, 0.024f,
-                    0f, 0f, 0f, gem, shade(gem, 0.85f), out);
+        for (float[] s : spires) {
+            float sx = s[0], sz = s[1], sw = s[2], sh = s[3];
+            addBoxMinPx(sx, -1.35f - sh, sz, sw, sh, sw,
+                    CosmeticTextureAtlas.UV_CROWN_SPIRE, CosmeticTextureAtlas.UV_CROWN_SPIRE,
+                    0xFFFFFFFF, 0xFFEDEDED, out);
         }
     }
 
-    private static void buildDragonWings(int tint, double timeSec, QuadConsumer out) {
-        float flap = (float) (Math.sin(timeSec * 3.4) * 0.14);
-        int boneCol = 0xFF1A202E;
-        int boneHighlight = 0xFF334155;
-        int membrane = tint;
-        int darkMembrane = mix(0xFF111827, tint, 0.52f);
+    // --- 3) Dragon Wings (articulated obsidian wing spars + scalloped translucent veined membranes) ---
+    private static void buildDragonWings(double timeSec, QuadConsumer out) {
+        double phase = timeSec * 2.0;
+        float flap = (float) (Math.sin(phase * 1.4) * 1.35);
 
-        // Spine mount
-        addBox(0f, 0.17f, 0.145f, 0.075f, 0.075f, 0.036f, 0f, 0f, 0f, boneHighlight, boneCol, out);
+        for (float side = -1f; side <= 1f; side += 2f) {
+            float[] shPt  = px(side * 2.1f,  9.2f,                -2.4f);
+            float[] elb   = px(side * 6.8f,  5.4f + flap * 0.45f, -5.0f);
+            float[] tip   = px(side * 15.2f, 4.1f + flap,         -7.8f);
+            float[] midF  = px(side * 11.4f, 15.8f + flap * 0.65f,-6.5f);
+            float[] innF  = px(side * 6.8f,  17.6f + flap * 0.30f,-5.0f);
+            float[] rootL = px(side * 2.1f,  16.0f,               -2.4f);
+            float[] horn  = px(side * 7.1f,  3.8f + flap * 0.50f, -5.3f);
 
-        for (int s = -1; s <= 1; s += 2) {
-            float rootYaw = s * (-0.34f - flap * 0.65f);
-            float midYaw = s * (-0.52f - flap * 0.95f);
+            addBeam(shPt, elb,   0.56f * PX, CosmeticTextureAtlas.UV_DRAGON_BONE, out);
+            addBeam(elb,  tip,   0.44f * PX, CosmeticTextureAtlas.UV_DRAGON_BONE, out);
+            addBeam(elb,  midF,  0.32f * PX, CosmeticTextureAtlas.UV_DRAGON_BONE, out);
+            addBeam(elb,  innF,  0.30f * PX, CosmeticTextureAtlas.UV_DRAGON_BONE, out);
+            addBeam(elb,  horn,  0.34f * PX, CosmeticTextureAtlas.UV_DRAGON_BONE, out);
 
-            // Inner bone spar + membrane
-            float bx1 = s * 0.24f;
-            float by1 = 0.04f;
-            float bz1 = 0.24f;
-            addBox(bx1, by1, bz1, 0.20f, 0.030f, 0.030f, rootYaw, 0f, s * -0.28f, boneHighlight, boneCol, out);
-            addBox(bx1, by1 + 0.16f, bz1 + 0.02f, 0.19f, 0.145f, 0.012f, rootYaw, 0f, s * -0.22f, membrane, darkMembrane, out);
-
-            // Outer swept wing tip + spiked claw + membrane
-            float bx2 = s * 0.62f;
-            float by2 = -0.05f - flap * 0.12f;
-            float bz2 = 0.39f;
-            addBox(bx2, by2, bz2, 0.24f, 0.026f, 0.026f, midYaw, 0f, s * 0.16f, boneHighlight, boneCol, out);
-            addBox(bx2, by2 + 0.18f, bz2 + 0.03f, 0.23f, 0.165f, 0.010f, midYaw, 0f, s * 0.14f, darkMembrane, membrane, out);
-            // Wing horn tip
-            addBox(s * 0.85f, by2 - 0.05f, bz2 + 0.08f, 0.045f, 0.022f, 0.022f, midYaw, 0f, s * -0.30f, membrane, boneCol, out);
+            emitDoubleQuad(shPt, elb, innF, rootL, CosmeticTextureAtlas.UV_DRAGON_MEM, 0xFFFFFFFF, 0xFFB8B8B8, out);
+            emitDoubleQuad(elb,  tip, midF, innF,  CosmeticTextureAtlas.UV_DRAGON_MEM, 0xFFFFFFFF, 0xFFB8B8B8, out);
         }
     }
 
-    private static void buildAngelWings(int tint, double timeSec, QuadConsumer out) {
-        float flap = (float) (Math.sin(timeSec * 2.9) * 0.12);
-        int ridgeCol = mix(0xFFFFFFFF, tint, 0.24f);
-        int midCol = mix(0xFFF8FAFC, tint, 0.56f);
-        int tipCol = mix(0xFFE2E8F0, tint, 0.84f);
+    // --- 4) Angel Wings (layered feathered primary sheet + upper covert plume) ---
+    private static void buildAngelWings(double timeSec, QuadConsumer out) {
+        double phase = timeSec * 2.0;
+        float flap = (float) (Math.sin(phase * 1.4) * 1.15);
 
-        // Shoulder halo clasp
-        addBox(0f, 0.16f, 0.145f, 0.070f, 0.055f, 0.032f, 0f, 0f, 0f, ridgeCol, tipCol, out);
+        for (float side = -1f; side <= 1f; side += 2f) {
+            float[] shPt  = px(side * 2.0f,  9.1f,                -2.45f);
+            float[] upOut = px(side * 13.8f, 4.0f + flap,         -7.20f);
+            float[] loOut = px(side * 12.6f, 18.8f + flap * 0.55f,-6.60f);
+            float[] loIn  = px(side * 2.2f,  17.2f,               -2.80f);
+            emitDoubleQuad(shPt, upOut, loOut, loIn, CosmeticTextureAtlas.UV_ANGEL_PRIM, 0xFFFFFFFF, 0xFFCCCCCC, out);
 
-        for (int s = -1; s <= 1; s += 2) {
-            float y1 = s * (-0.30f - flap * 0.65f);
-            float y2 = s * (-0.48f - flap * 0.90f);
-
-            // Upper primary feather ridge
-            addBox(s * 0.24f, 0.07f, 0.22f, 0.20f, 0.075f, 0.024f, y1, 0f, s * -0.25f, ridgeCol, midCol, out);
-            // Middle plumage layer
-            addBox(s * 0.46f, 0.03f - flap * 0.10f, 0.34f, 0.21f, 0.115f, 0.020f, y2, 0f, s * 0.12f, midCol, tipCol, out);
-            // Lower trailing secondary feathers
-            addBox(s * 0.34f, 0.23f - flap * 0.08f, 0.29f, 0.18f, 0.105f, 0.016f, y1 * 1.15f, 0f, s * 0.22f, tipCol, tint, out);
-            // Tapered outer wingtip plume
-            addBox(s * 0.68f, 0.09f - flap * 0.14f, 0.44f, 0.14f, 0.075f, 0.014f, y2, 0f, s * 0.32f, ridgeCol, tint, out);
+            float[] cSh  = px(side * 2.2f, 8.6f,                -2.75f);
+            float[] cOut = px(side * 9.8f, 5.2f + flap * 0.65f, -6.40f);
+            float[] cLo  = px(side * 9.0f, 13.2f + flap * 0.40f,-5.80f);
+            float[] cIn  = px(side * 2.3f, 12.6f,               -3.00f);
+            emitDoubleQuad(cSh, cOut, cLo, cIn, CosmeticTextureAtlas.UV_ANGEL_COV, 0xFFFFFFFF, 0xFFD2D2D2, out);
         }
     }
 
-    private static void buildCompanion(int tint, double timeSec, QuadConsumer out) {
-        float bob = (float) (Math.sin(timeSec * 3.1) * 0.040);
-        float cx = 0.44f;
-        float cy = -0.15f + bob;
-        float cz = 0.02f;
-        int darkAccent = mix(tint, 0xFF0F172A, 0.48f);
-        int brightAccent = mix(0xFFFFFFFF, tint, 0.34f);
+    // --- 5) Shoulder Companion (textured cute spirit with glowing eyes, horns & fluttering wings) ---
+    private static void buildCompanion(double timeSec, QuadConsumer out) {
+        double phase = timeSec * 2.0;
+        float bobC = (float) (Math.sin(phase * 2.0) * 0.65);
+        float cx = -7.0f;
+        float cy = 4.6f + bobC;
+        float cz = 0.3f;
+        float yaw = (float) Math.toRadians(12.0);
 
-        // Main cute cube body
-        addBox(cx, cy, cz, 0.125f, 0.125f, 0.125f, 0.10f, 0f, 0f, tint, darkAccent, out);
-        // Top crest / horn
-        addBox(cx, cy - 0.155f, cz, 0.055f, 0.040f, 0.055f, 0.10f, 0f, 0f, brightAccent, tint, out);
-        // Eyes facing front (-Z)
-        addBox(cx - 0.048f, cy - 0.01f, cz - 0.130f, 0.024f, 0.028f, 0.010f, 0f, 0f, 0f, 0xFFE0F2FE, 0xFFFFFFFF, out);
-        addBox(cx + 0.048f, cy - 0.01f, cz - 0.130f, 0.024f, 0.028f, 0.010f, 0f, 0f, 0f, 0xFFE0F2FE, 0xFFFFFFFF, out);
-        // Tiny fluttering side winglets
-        float wingRoll = (float) (Math.sin(timeSec * 7.5) * 0.35);
-        addBox(cx - 0.155f, cy - 0.01f, cz + 0.02f, 0.045f, 0.022f, 0.065f, 0.25f, 0f, wingRoll, brightAccent, tint, out);
-        addBox(cx + 0.155f, cy - 0.01f, cz + 0.02f, 0.045f, 0.022f, 0.065f, -0.25f, 0f, -wingRoll, brightAccent, tint, out);
+        addCompanionBox(cx, cy, cz, 1.8f, 1.8f, 1.8f, yaw,
+                CosmeticTextureAtlas.UV_COMP_FACE, CosmeticTextureAtlas.UV_COMP_SIDE, out);
+
+        for (float es : new float[]{-0.675f, 0.725f}) {
+            addCompanionBox(cx + es, cy - 2.15f, cz + 0.025f, 0.375f, 0.45f, 0.375f, yaw,
+                    CosmeticTextureAtlas.UV_COMP_SIDE, CosmeticTextureAtlas.UV_COMP_SIDE, out);
+        }
+
+        addCompanionBox(cx, cy + 3.15f, cz, 1.15f, 1.3f, 0.95f, yaw,
+                CosmeticTextureAtlas.UV_COMP_BODY, CosmeticTextureAtlas.UV_COMP_BODY, out);
+
+        float wFlap = (float) (Math.sin(phase * 4.5) * 0.70);
+        for (float ws = -1f; ws <= 1f; ws += 2f) {
+            float[] p0 = px(cx + ws * 0.5f, cy + 1.9f,               cz - 1.0f);
+            float[] p1 = px(cx + ws * 3.1f, cy + 0.6f + wFlap,       cz - 2.3f);
+            float[] p2 = px(cx + ws * 2.8f, cy + 3.6f + wFlap * 0.6f,cz - 2.1f);
+            float[] p3 = px(cx + ws * 0.6f, cy + 3.8f,               cz - 1.0f);
+            emitDoubleQuad(p0, p1, p2, p3, CosmeticTextureAtlas.UV_COMP_WING, 0xFFFFFFFF, 0xFFD8D8D8, out);
+        }
+    }
+
+    // Converts wardrobe_view.py pixel coordinates (neck at y=8, +Z front) into MC model coordinates (neck at y=0, -Z front)
+    private static float[] px(float xPx, float yPx, float zPx) {
+        return new float[]{xPx * PX, (yPx - 8.0f) * PX, -zPx * PX};
+    }
+
+    private static void addBoxMinPx(float xMin, float yMin, float zMin,
+                                    float w, float h, float d,
+                                    float[] sideUv, float[] capUv,
+                                    int colMain, int colShade, QuadConsumer out) {
+        float cx = xMin + w * 0.5f;
+        float cy = yMin + h * 0.5f;
+        float cz = zMin + d * 0.5f;
+        addBoxPx(cx, cy, cz, w * 0.5f, h * 0.5f, d * 0.5f, 0f, 0f, 0f, sideUv, capUv, colMain, colShade, out);
+    }
+
+    private static void addBoxPx(float cxPx, float cyPx, float czPx,
+                                 float hxPx, float hyPx, float hzPx,
+                                 float yaw, float pitch, float roll,
+                                 float[] sideUv, float[] capUv,
+                                 int colMain, int colShade, QuadConsumer out) {
+        addBox(cxPx * PX, (cyPx - 8.0f) * PX, -czPx * PX,
+                hxPx * PX, hyPx * PX, hzPx * PX,
+                yaw, pitch, roll,
+                sideUv, sideUv, sideUv, sideUv, capUv, capUv,
+                colMain, colShade, out);
+    }
+
+    private static void addCompanionBox(float cxPx, float cyPx, float czPx,
+                                        float hxPx, float hyPx, float hzPx,
+                                        float yaw, float[] frontUv, float[] otherUv, QuadConsumer out) {
+        addBox(cxPx * PX, (cyPx - 8.0f) * PX, -czPx * PX,
+                hxPx * PX, hyPx * PX, hzPx * PX,
+                yaw, 0f, 0f,
+                frontUv, otherUv, otherUv, otherUv, otherUv, otherUv,
+                0xFFFFFFFF, 0xFFEAEAEA, out);
     }
 
     private static void addBox(float cx, float cy, float cz,
                                float hx, float hy, float hz,
                                float yaw, float pitch, float roll,
+                               float[] uvFront, float[] uvBack, float[] uvLeft, float[] uvRight, float[] uvTop, float[] uvBottom,
                                int colMain, int colShade, QuadConsumer out) {
         float[][] corners = {
-                {-hx, -hy, -hz}, // 0
-                { hx, -hy, -hz}, // 1
-                { hx,  hy, -hz}, // 2
-                {-hx,  hy, -hz}, // 3
-                {-hx, -hy,  hz}, // 4
-                { hx, -hy,  hz}, // 5
-                { hx,  hy,  hz}, // 6
-                {-hx,  hy,  hz}  // 7
+                {-hx, -hy, -hz}, // 0: -X -Y -Z (front)
+                { hx, -hy, -hz}, // 1: +X -Y -Z (front)
+                { hx,  hy, -hz}, // 2: +X +Y -Z (front)
+                {-hx,  hy, -hz}, // 3: -X +Y -Z (front)
+                {-hx, -hy,  hz}, // 4: -X -Y +Z (back)
+                { hx, -hy,  hz}, // 5: +X -Y +Z (back)
+                { hx,  hy,  hz}, // 6: +X +Y +Z (back)
+                {-hx,  hy,  hz}  // 7: -X +Y +Z (back)
         };
         float cosY = (float) Math.cos(yaw), sinY = (float) Math.sin(yaw);
         float cosP = (float) Math.cos(pitch), sinP = (float) Math.sin(pitch);
@@ -196,42 +229,108 @@ public final class LowCoreCosmeticGeometry {
             float x = corners[i][0];
             float y = corners[i][1];
             float z = corners[i][2];
-            // Roll (Z)
             float x1 = x * cosR - y * sinR;
             float y1 = x * sinR + y * cosR;
-            // Pitch (X)
             float y2 = y1 * cosP - z * sinP;
             float z2 = y1 * sinP + z * cosP;
-            // Yaw (Y)
             float x3 = x1 * cosY + z2 * sinY;
             float z3 = -x1 * sinY + z2 * cosY;
-
             corners[i][0] = cx + x3;
             corners[i][1] = cy + y2;
             corners[i][2] = cz + z3;
         }
 
-        int topCol = mix(colMain, 0xFFFFFFFF, 0.18f);
-        int sideCol = shade(colMain, 0.88f);
-        int botCol = shade(colShade, 0.72f);
+        int sideCol = shade(colMain, 0.90f);
+        int botCol  = shade(colShade, 0.78f);
 
-        emitFace(corners, 0, 1, 2, 3,  0f,  0f, -1f, colMain, out); // -Z Front
-        emitFace(corners, 5, 4, 7, 6,  0f,  0f,  1f, colShade, out); // +Z Back
-        emitFace(corners, 4, 0, 3, 7, -1f,  0f,  0f, sideCol, out); // -X Left
-        emitFace(corners, 1, 5, 6, 2,  1f,  0f,  0f, sideCol, out); // +X Right
-        emitFace(corners, 4, 5, 1, 0,  0f, -1f,  0f, topCol, out);  // -Y Top
-        emitFace(corners, 3, 2, 6, 7,  0f,  1f,  0f, botCol, out);  // +Y Bottom
+        emitFace(corners, 0, 1, 2, 3, uvFront,  0f,  0f, -1f, colMain, out);  // -Z Front
+        emitFace(corners, 5, 4, 7, 6, uvBack,   0f,  0f,  1f, colShade, out); // +Z Back
+        emitFace(corners, 4, 0, 3, 7, uvLeft,  -1f,  0f,  0f, sideCol, out);  // -X Left
+        emitFace(corners, 1, 5, 6, 2, uvRight,  1f,  0f,  0f, sideCol, out);  // +X Right
+        emitFace(corners, 4, 5, 1, 0, uvTop,    0f, -1f,  0f, colMain, out);  // -Y Top
+        emitFace(corners, 3, 2, 6, 7, uvBottom, 0f,  1f,  0f, botCol, out);   // +Y Bottom
+    }
+
+    private static void addBeam(float[] a, float[] b, float radius, float[] uv, QuadConsumer out) {
+        float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+        float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-5f) return;
+        float tx = dx / len, ty = dy / len, tz = dz / len;
+        float upX = 0f, upY = Math.abs(ty) < 0.9f ? 1f : 0f, upZ = Math.abs(ty) < 0.9f ? 0f : 0f;
+        float rX = Math.abs(ty) < 0.9f ? 0f : 1f;
+        float nx = ty * upZ - tz * upY;
+        float ny = tz * rX  - tx * upZ;
+        float nz = tx * upY - ty * rX;
+        float nl = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (nl < 1e-5f) return;
+        nx /= nl; ny /= nl; nz /= nl;
+        float bx = ty * nz - tz * ny;
+        float by = tz * nx - tx * nz;
+        float bz = tx * ny - ty * nx;
+
+        float[][] off = {
+                {(nx + bx) * radius, (ny + by) * radius, (nz + bz) * radius},
+                {(-nx + bx) * radius, (-ny + by) * radius, (-nz + bz) * radius},
+                {(-nx - bx) * radius, (-ny - by) * radius, (-nz - bz) * radius},
+                {(nx - bx) * radius, (ny - by) * radius, (nz - bz) * radius}
+        };
+        for (int s = 0; s < 4; s++) {
+            int n = (s + 1) % 4;
+            float[] p0 = {a[0] + off[s][0], a[1] + off[s][1], a[2] + off[s][2]};
+            float[] p1 = {b[0] + off[s][0], b[1] + off[s][1], b[2] + off[s][2]};
+            float[] p2 = {b[0] + off[n][0], b[1] + off[n][1], b[2] + off[n][2]};
+            float[] p3 = {a[0] + off[n][0], a[1] + off[n][1], a[2] + off[n][2]};
+            emitDoubleQuad(p0, p1, p2, p3, uv, 0xFFFFFFFF, 0xFFDCDCDC, out);
+        }
+    }
+
+    private static void emitCrossSparklePx(float sx, float sy, float sz, float halfPx, float[] uv, QuadConsumer out) {
+        float h = halfPx * PX;
+        float cx = sx * PX, cy = (sy - 8.0f) * PX, cz = -sz * PX;
+        emitDoubleQuad(
+                new float[]{cx - h, cy - h, cz},
+                new float[]{cx + h, cy - h, cz},
+                new float[]{cx + h, cy + h, cz},
+                new float[]{cx - h, cy + h, cz},
+                uv, 0xFFFFFFFF, 0xFFFFFFFF, out);
+        emitDoubleQuad(
+                new float[]{cx, cy - h, cz - h},
+                new float[]{cx, cy - h, cz + h},
+                new float[]{cx, cy + h, cz + h},
+                new float[]{cx, cy + h, cz - h},
+                uv, 0xFFFFFFFF, 0xFFFFFFFF, out);
     }
 
     private static void emitFace(float[][] c, int a, int b, int d, int e,
-                                 float nx, float ny, float nz, int argb, QuadConsumer out) {
+                                 float[] uv, float nx, float ny, float nz,
+                                 int shadeArgb, QuadConsumer out) {
         out.quad(
                 c[a][0], c[a][1], c[a][2],
                 c[b][0], c[b][1], c[b][2],
                 c[d][0], c[d][1], c[d][2],
                 c[e][0], c[e][1], c[e][2],
-                nx, ny, nz, argb
+                uv[0], uv[1], uv[2], uv[3],
+                nx, ny, nz, shadeArgb
         );
+    }
+
+    private static void emitDoubleQuad(float[] p0, float[] p1, float[] p2, float[] p3,
+                                       float[] uv, int frontShade, int backShade, QuadConsumer out) {
+        float ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+        float vx = p3[0] - p0[0], vy = p3[1] - p0[1], vz = p3[2] - p0[2];
+        float nx = uy * vz - uz * vy;
+        float ny = uz * vx - ux * vz;
+        float nz = ux * vy - uy * vx;
+        float l = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (l > 1e-5f) {
+            nx /= l; ny /= l; nz /= l;
+        } else {
+            nx = 0f; ny = 0f; nz = 1f;
+        }
+        out.quad(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2], p3[0], p3[1], p3[2],
+                uv[0], uv[1], uv[2], uv[3], nx, ny, nz, frontShade);
+        out.quad(p1[0], p1[1], p1[2], p0[0], p0[1], p0[2], p3[0], p3[1], p3[2], p2[0], p2[1], p2[2],
+                uv[0], uv[1], uv[2], uv[3], -nx, -ny, -nz, backShade);
     }
 
     private static int shade(int argb, float factor) {
@@ -240,14 +339,5 @@ public final class LowCoreCosmeticGeometry {
         int g = Math.min(255, Math.max(0, Math.round(((argb >>> 8) & 0xFF) * factor)));
         int b = Math.min(255, Math.max(0, Math.round((argb & 0xFF) * factor)));
         return (a << 24) | (r << 16) | (g << 8) | b;
-    }
-
-    private static int mix(int a, int b, float t) {
-        int r1 = (a >>> 16) & 0xFF, g1 = (a >>> 8) & 0xFF, b1 = a & 0xFF;
-        int r2 = (b >>> 16) & 0xFF, g2 = (b >>> 8) & 0xFF, b2 = b & 0xFF;
-        int r = Math.max(0, Math.min(255, Math.round(r1 + (r2 - r1) * t)));
-        int g = Math.max(0, Math.min(255, Math.round(g1 + (g2 - g1) * t)));
-        int bl = Math.max(0, Math.min(255, Math.round(b1 + (b2 - b1) * t)));
-        return 0xFF000000 | (r << 16) | (g << 8) | bl;
     }
 }

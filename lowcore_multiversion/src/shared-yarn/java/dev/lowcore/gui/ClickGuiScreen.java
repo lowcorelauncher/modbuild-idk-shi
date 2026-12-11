@@ -907,7 +907,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         int renderAcc = fxOn ? accId : 0;
         float animTime = ((now - openedAtMs) % 1000000L) / 1000f;
 
-        if (wardrobeDirty3d || wardrobe3dFrame == null || (now - wardrobeLastRenderMs) >= 33L) {
+        if (wardrobeDirty3d || wardrobe3dFrame == null || (now - wardrobeLastRenderMs) >= 66L) {
             float lookYaw = MathHelper.clamp((mx - (leftX + leftW / 2f)) * 0.12f, -16f, 16f);
             float lookPitch = MathHelper.clamp((my - (drawY + drawH * 0.25f)) * 0.10f, -10f, 10f);
             wardrobe3dFrame = wardrobePlayer3d.render(

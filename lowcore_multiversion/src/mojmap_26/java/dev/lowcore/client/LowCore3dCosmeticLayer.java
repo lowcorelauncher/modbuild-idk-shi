@@ -4,6 +4,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import dev.lowcore.core.ConfigManager;
 import dev.lowcore.core.LauncherGuard;
+import dev.lowcore.cosmetic.CosmeticTextureAtlas;
 import dev.lowcore.cosmetic.LowCoreCosmeticGeometry;
 import dev.lowcore.cosmetic.LowCorePlayerState;
 import net.minecraft.client.model.player.PlayerModel;
@@ -16,11 +17,27 @@ import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.resources.Identifier;
 import org.joml.Matrix4f;
 
-/** Renders solid 3D LowCore PRO cosmetics directly on the local player's 3D model in MC 26.x. */
+/** Renders textured 3D LowCore PRO cosmetics on the local player's 3D model in MC 26.x. */
 public final class LowCore3dCosmeticLayer extends RenderLayer<AvatarRenderState, PlayerModel> {
+
+    private static int cachedTint = Integer.MIN_VALUE;
+    private static Identifier cachedAtlasTex;
 
     public LowCore3dCosmeticLayer(RenderLayerParent<AvatarRenderState, PlayerModel> parent) {
         super(parent);
+    }
+
+    private static Identifier getAtlasTex(int tint) {
+        int rgb = tint & 0x00FFFFFF;
+        if (cachedAtlasTex != null && cachedTint == rgb) return cachedAtlasTex;
+        try {
+            cachedAtlasTex = VersionTextureBackend.uploadDynamic(
+                    CosmeticTextureAtlas.getAtlas(rgb), "lowcore", "textures/gui/cosmetic_atlas.png");
+            cachedTint = rgb;
+            return cachedAtlasTex;
+        } catch (Throwable ignored) {
+            return VersionTextureBackend.ensureWhiteTexture();
+        }
     }
 
     @Override
@@ -31,8 +48,9 @@ public final class LowCore3dCosmeticLayer extends RenderLayer<AvatarRenderState,
         int style = ConfigManager.proCosmetic3d();
         if (style <= 0) return;
 
-        Identifier whiteTex = VersionTextureBackend.ensureWhiteTexture();
-        if (whiteTex == null) return;
+        int tint = ConfigManager.proCosmeticColor();
+        Identifier atlasTex = getAtlasTex(tint);
+        if (atlasTex == null) return;
 
         poseStack.pushPose();
         if (state.isCrouching) {
@@ -46,23 +64,22 @@ public final class LowCore3dCosmeticLayer extends RenderLayer<AvatarRenderState,
         }
 
         double timeSec = (System.currentTimeMillis() % 60_000L) / 1000.0;
-        int tint = ConfigManager.proCosmeticColor();
 
-        collector.submitCustomGeometry(poseStack, RenderTypes.entityCutout(whiteTex), (pose, vc) ->
+        collector.submitCustomGeometry(poseStack, RenderTypes.entityCutout(atlasTex), (pose, vc) ->
                 LowCoreCosmeticGeometry.build(style, tint, timeSec,
-                        (x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3, nx, ny, nz, argb) -> {
-                            int a = (argb >>> 24) & 0xFF;
-                            int r = (argb >>> 16) & 0xFF;
-                            int g = (argb >>> 8) & 0xFF;
-                            int b = argb & 0xFF;
+                        (x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3, u0, v0, u1, v1, nx, ny, nz, shadeArgb) -> {
+                            int a = (shadeArgb >>> 24) & 0xFF;
+                            int r = (shadeArgb >>> 16) & 0xFF;
+                            int g = (shadeArgb >>> 8) & 0xFF;
+                            int b = shadeArgb & 0xFF;
                             vc.addVertex(pose, x0, y0, z0)
-                                    .setColor(r, g, b, a).setUv(0f, 0f).setOverlay(OverlayTexture.NO_OVERLAY).setLight(packedLight).setNormal(pose, nx, ny, nz);
+                                    .setColor(r, g, b, a).setUv(u0, v0).setOverlay(OverlayTexture.NO_OVERLAY).setLight(packedLight).setNormal(pose, nx, ny, nz);
                             vc.addVertex(pose, x1, y1, z1)
-                                    .setColor(r, g, b, a).setUv(1f, 0f).setOverlay(OverlayTexture.NO_OVERLAY).setLight(packedLight).setNormal(pose, nx, ny, nz);
+                                    .setColor(r, g, b, a).setUv(u1, v0).setOverlay(OverlayTexture.NO_OVERLAY).setLight(packedLight).setNormal(pose, nx, ny, nz);
                             vc.addVertex(pose, x2, y2, z2)
-                                    .setColor(r, g, b, a).setUv(1f, 1f).setOverlay(OverlayTexture.NO_OVERLAY).setLight(packedLight).setNormal(pose, nx, ny, nz);
+                                    .setColor(r, g, b, a).setUv(u1, v1).setOverlay(OverlayTexture.NO_OVERLAY).setLight(packedLight).setNormal(pose, nx, ny, nz);
                             vc.addVertex(pose, x3, y3, z3)
-                                    .setColor(r, g, b, a).setUv(0f, 1f).setOverlay(OverlayTexture.NO_OVERLAY).setLight(packedLight).setNormal(pose, nx, ny, nz);
+                                    .setColor(r, g, b, a).setUv(u0, v1).setOverlay(OverlayTexture.NO_OVERLAY).setLight(packedLight).setNormal(pose, nx, ny, nz);
                         })
         );
         poseStack.popPose();

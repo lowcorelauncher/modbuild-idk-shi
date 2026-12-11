@@ -110,6 +110,9 @@ public final class LowCoreClient implements ClientModInitializer {
             int color = tagMod != null ? tagMod.color("color") : 0xFFFFD447;
             String customTag = tagMod != null ? tagMod.text("tag") : "LOWCORE";
             ServerData srv = client.getCurrentServer();
+            if (srv != null && srv.ip != null && !srv.ip.isBlank()) {
+                ConfigManager.recordLastServer(srv.name, srv.ip);
+            }
             String serverKey = (srv != null && srv.ip != null && !srv.ip.isBlank()) ? srv.ip : "singleplayer";
             int onlineCount = client.getConnection() != null
                     ? client.getConnection().getOnlinePlayers().size()
