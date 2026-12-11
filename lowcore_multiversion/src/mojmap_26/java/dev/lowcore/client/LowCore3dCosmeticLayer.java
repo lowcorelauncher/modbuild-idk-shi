@@ -47,7 +47,7 @@ public final class LowCore3dCosmeticLayer extends RenderLayer<AvatarRenderState,
         double timeSec = (System.currentTimeMillis() % 60_000L) / 1000.0;
         int tint = ConfigManager.proCosmeticColor();
 
-        collector.submitCustomGeometry(poseStack, RenderTypes.entityCutoutNoCull(whiteTex), (pose, vc) ->
+        collector.submitCustomGeometry(poseStack, RenderTypes.entityCutout(whiteTex), (pose, vc) ->
                 LowCoreCosmeticGeometry.build(style, tint, timeSec,
                         (x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3, nx, ny, nz, argb) -> {
                             int a = (argb >>> 24) & 0xFF;
