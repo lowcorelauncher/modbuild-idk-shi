@@ -14,6 +14,7 @@ import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.resources.Identifier;
+import org.joml.Matrix4f;
 
 /** Renders solid 3D LowCore PRO cosmetics directly on the local player's 3D model in MC 26.x. */
 public final class LowCore3dCosmeticLayer extends RenderLayer<AvatarRenderState, PlayerModel> {
@@ -38,10 +39,10 @@ public final class LowCore3dCosmeticLayer extends RenderLayer<AvatarRenderState,
             poseStack.translate(0f, 0.26f, 0f);
         }
         if (LowCoreCosmeticGeometry.isHeadMounted(style)) {
-            poseStack.mulPose(Axis.YP.rotationDegrees(state.yRot));
-            poseStack.mulPose(Axis.XP.rotationDegrees(state.xRot));
+            poseStack.mulPose(new Matrix4f().rotation(Axis.YP.rotationDegrees(state.yRot)));
+            poseStack.mulPose(new Matrix4f().rotation(Axis.XP.rotationDegrees(state.xRot)));
         } else if (state.isCrouching && (style == 3 || style == 4)) {
-            poseStack.mulPose(Axis.XP.rotation(0.45f));
+            poseStack.mulPose(new Matrix4f().rotation(Axis.XP.rotation(0.45f)));
         }
 
         double timeSec = (System.currentTimeMillis() % 60_000L) / 1000.0;
