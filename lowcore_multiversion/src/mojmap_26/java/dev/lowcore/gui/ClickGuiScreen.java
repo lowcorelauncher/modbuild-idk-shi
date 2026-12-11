@@ -1023,7 +1023,6 @@ public class ClickGuiScreen extends LowCoreScreen {
             boolean hitOn = sHit != null && sHit.getBool();
             boolean glintOn = sGlint != null && sGlint.getBool();
             boolean chromaOn = sChroma != null && sChroma.getBool();
-            int accCol = sCol != null ? (sCol.getInt() | 0xFF000000) : 0xFFFFD447;
             int hitCol = sHitCol != null ? (sHitCol.getInt() | 0xFF000000) : 0xFFFF3B5C;
             int glintCol = sGlintCol != null ? (sGlintCol.getInt() | 0xFF000000) : 0xFFA855F7;
 

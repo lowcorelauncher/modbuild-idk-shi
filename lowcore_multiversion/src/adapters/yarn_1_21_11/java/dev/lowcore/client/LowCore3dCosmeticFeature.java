@@ -40,10 +40,10 @@ public final class LowCore3dCosmeticFeature
             matrices.translate(0f, 0.26f, 0f);
         }
         if (LowCoreCosmeticGeometry.isHeadMounted(style)) {
-            matrices.multiply(RotationAxis.YP.rotationDegrees(state.relativeHeadYaw));
-            matrices.multiply(RotationAxis.XP.rotationDegrees(state.pitch));
+            matrices.multiply(RotationAxis.POSITIVE_Y.rotationDegrees(state.relativeHeadYaw));
+            matrices.multiply(RotationAxis.POSITIVE_X.rotationDegrees(state.pitch));
         } else if (state.isInSneakingPose && (style == 3 || style == 4)) {
-            matrices.multiply(RotationAxis.XP.rotation(0.45f));
+            matrices.multiply(RotationAxis.POSITIVE_X.rotation(0.45f));
         }
 
         double timeSec = (System.currentTimeMillis() % 60_000L) / 1000.0;

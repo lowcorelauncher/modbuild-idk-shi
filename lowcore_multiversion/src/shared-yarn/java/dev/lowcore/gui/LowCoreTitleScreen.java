@@ -888,7 +888,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
             customizerOpen = false;
             return true;
         }
-        if (keyCode == GLFW.GLFW_KEY_RSHIFT) {
+        if (keyCode == GLFW.GLFW_KEY_RIGHT_SHIFT) {
             VersionMenuBridge.setScreen(ClickGuiScreen.openMods(this));
             return true;
         }

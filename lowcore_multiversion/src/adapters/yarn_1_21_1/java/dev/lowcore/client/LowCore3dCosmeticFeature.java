@@ -43,10 +43,10 @@ public final class LowCore3dCosmeticFeature
             matrices.translate(0f, 0.26f, 0f);
         }
         if (LowCoreCosmeticGeometry.isHeadMounted(style)) {
-            matrices.multiply(RotationAxis.YP.rotationDegrees(headYaw));
-            matrices.multiply(RotationAxis.XP.rotationDegrees(headPitch));
+            matrices.multiply(RotationAxis.POSITIVE_Y.rotationDegrees(headYaw));
+            matrices.multiply(RotationAxis.POSITIVE_X.rotationDegrees(headPitch));
         } else if (player.isInSneakingPose() && (style == 3 || style == 4)) {
-            matrices.multiply(RotationAxis.XP.rotation(0.45f));
+            matrices.multiply(RotationAxis.POSITIVE_X.rotation(0.45f));
         }
 
         MatrixStack.Entry entry = matrices.peek();
