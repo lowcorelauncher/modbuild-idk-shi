@@ -130,6 +130,8 @@ public class ClickGuiScreen extends LowCoreScreen {
 
     private long openedAtMs = System.currentTimeMillis();
     private long lastFrameMs = System.currentTimeMillis();
+    private float dockPillX = -1f;
+    private float dockPillW = 0f;
     private List<String> pendingTooltip;
     private String toastMsg = "";
     private long toastUntil;
@@ -231,10 +233,10 @@ public class ClickGuiScreen extends LowCoreScreen {
             return Mth.clamp(pref, 0.45f, 1.30f);
         }
         double fbH = Math.max(240.0, height * mcScale);
-        double targetPhysical = fbH >= 1900.0 ? 3.0 : (fbH >= 640.0 ? 2.0 : 1.0);
+        double targetPhysical = fbH >= 1900.0 ? 2.4 : (fbH >= 640.0 ? 1.65 : 1.0);
         float rel = (float) Math.min(1.0, targetPhysical / mcScale);
         if (Math.abs(rel - 1.0f) < 0.04f) rel = 1.0f;
-        return Mth.clamp(rel, 0.45f, 1.0f);
+        return Mth.clamp(rel, 0.45f, 0.90f);
     }
 
     private int virtualW(float uiScale) {
@@ -251,7 +253,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         final int headerY;
         final int titleY;
         final int contentY;
-        final int dockH = 28;
+        final int dockH = 24;
         final int dockY;
         final int contentH;
         final int contentX;
@@ -270,30 +272,30 @@ public class ClickGuiScreen extends LowCoreScreen {
         Layout(int vw, int vh, boolean drawerVisible) {
             this.vw = vw;
             this.vh = vh;
-            int maxW = Math.min(vw - 28, 560);
-            int maxH = Math.min(vh - 24, 340);
+            int maxW = Math.min(vw - 28, 496);
+            int maxH = Math.min(vh - 24, 294);
             this.contentW = Math.max(280, maxW);
             this.contentX = (vw - contentW) / 2;
             this.padX = contentX;
 
             int topY = Math.max(10, (vh - maxH) / 2);
             this.headerY = topY;
-            this.titleY = topY + 33;
-            this.contentY = topY + 51;
+            this.titleY = topY + 30;
+            this.contentY = topY + 47;
             this.dockY = topY + maxH - dockH;
-            this.contentH = Math.max(104, dockY - contentY - 8);
+            this.contentH = Math.max(100, dockY - contentY - 8);
 
-            this.showDrawer = drawerVisible && contentW >= 440;
-            this.drawerW = showDrawer ? Mth.clamp(contentW / 3, 174, 206) : 0;
+            this.showDrawer = drawerVisible && contentW >= 420;
+            this.drawerW = showDrawer ? Mth.clamp(contentW / 3, 166, 194) : 0;
             this.drawerX = contentX + contentW - drawerW;
             this.gridW = showDrawer ? Math.max(180, contentW - drawerW - 8) : contentW;
 
-            this.closeX = contentX + contentW - 24;
-            this.settingsX = closeX - 28;
-            this.searchW = Mth.clamp(contentW / 4 - 10, 96, 144);
+            this.closeX = contentX + contentW - 22;
+            this.settingsX = closeX - 26;
+            this.searchW = Mth.clamp(contentW / 4 - 10, 92, 136);
             this.searchX = settingsX - searchW - 6;
-            this.maxFpsW = 60;
-            this.maxFpsX = searchX - maxFpsW - 7;
+            this.maxFpsW = 56;
+            this.maxFpsX = searchX - maxFpsW - 6;
         }
     }
 
@@ -355,7 +357,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             }
         }
 
-        renderBottomDock(ctx, t, l, vmx, vmy);
+        renderBottomDock(ctx, t, l, vmx, vmy, dt);
 
         if (pickerSetting != null) {
             drawPicker(ctx, t, vmx, vmy);
@@ -368,7 +370,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         if (toastMsg != null && !toastMsg.isEmpty() && now < toastUntil) {
             int tw = GuiUtil.smallWidth(toastMsg) + 24;
             int tx = (vw - tw) / 2;
-            int ty = l.dockY - 28;
+            int ty = l.dockY - 26;
             drawFrostedBox(ctx, t, tx, ty, tw, 20, 10, 215, Theme.effectiveAccent(t, 0L));
             GuiUtil.centeredSmall(ctx, toastMsg, tx + tw / 2, ty + 6, t.text);
         }
@@ -380,38 +382,18 @@ public class ClickGuiScreen extends LowCoreScreen {
         int hy = l.headerY;
         int accent = Theme.effectiveAccent(t, 0L);
         Minecraft mc = Minecraft.getInstance();
-        String playerName = (mc != null && mc.player != null) ? mc.player.getName().getString() : "";
-        boolean isPro = LauncherGuard.isPremiumForPlayer(playerName);
 
         // Elevated frosted studio header bar
         int barX = l.contentX - 6;
         int barW = l.contentW + 12;
-        int barH = 30;
-        drawFrostedBox(ctx, t, barX, hy - 1, barW, barH, 11,
-                t.light ? 222 : 168, isPro ? 0x55FFD447 : glassRim(t));
+        int barH = 27;
+        drawFrostedBox(ctx, t, barX, hy - 1, barW, barH, 10,
+                t.light ? 226 : 168, glassRim(t));
 
-        if (isPro) {
-            GuiUtil.drawProLogo(ctx, l.contentX + 2, hy + 4, 20);
-        } else {
-            GuiUtil.drawLogo(ctx, l.contentX + 2, hy + 4, 20, physicalScale, accent);
-        }
-        int brandX = l.contentX + 28;
-        GuiUtil.heading(ctx, "LowCore", brandX, hy + 10, t.text);
-        int cursorX = brandX + GuiUtil.headingWidth("LowCore") + 7;
-
-        String tierLbl = isPro ? "PRO" : "2.0";
-        int tierW = GuiUtil.smallWidth(tierLbl) + 10;
-        if (cursorX + tierW + 8 < l.maxFpsX) {
-            if (isPro) {
-                GuiUtil.fillRoundedGradient(ctx, cursorX, hy + 7, tierW, 14, 5, 0xFFFFE066, 0xFFD99B16);
-                GuiUtil.centeredSmall(ctx, tierLbl, cursorX + tierW / 2, hy + 10, 0xFF171206);
-            } else {
-                GuiUtil.fillRounded(ctx, cursorX, hy + 7, tierW, 14, 5, GuiUtil.alpha(accent, 42));
-                GuiUtil.drawRoundedBorder(ctx, cursorX, hy + 7, tierW, 14, 5, GuiUtil.alpha(accent, 145));
-                GuiUtil.centeredSmall(ctx, tierLbl, cursorX + tierW / 2, hy + 10, accent);
-            }
-            cursorX += tierW + 8;
-        }
+        GuiUtil.drawLogo(ctx, l.contentX + 2, hy + 3, 18, physicalScale, accent);
+        int brandX = l.contentX + 25;
+        GuiUtil.heading(ctx, "LowCore", brandX, hy + 9, t.text);
+        int cursorX = brandX + GuiUtil.headingWidth("LowCore") + 8;
 
         int enabledTotal = 0;
         for (Module mod : ModuleManager.modules()) {
@@ -421,59 +403,59 @@ public class ClickGuiScreen extends LowCoreScreen {
         String stats = fps + " FPS  \u00B7  " + enabledTotal + "/" + ModuleManager.modules().size() + " ON";
         int statsW = GuiUtil.smallWidth(stats) + 14;
         if (cursorX + statsW + 10 < l.maxFpsX) {
-            GuiUtil.fillRounded(ctx, cursorX, hy + 6, statsW, 16, 8, t.light ? 0x16000000 : 0x22FFFFFF);
-            GuiUtil.drawRoundedBorder(ctx, cursorX, hy + 6, statsW, 16, 8, t.light ? 0x24000000 : 0x26FFFFFF);
-            GuiUtil.centeredSmall(ctx, stats, cursorX + statsW / 2, hy + 10, GuiUtil.alpha(t.muted, 230));
+            GuiUtil.fillRounded(ctx, cursorX, hy + 5, statsW, 16, 8, t.light ? 0x16000000 : 0x22FFFFFF);
+            GuiUtil.drawRoundedBorder(ctx, cursorX, hy + 5, statsW, 16, 8, t.light ? 0x24000000 : 0x26FFFFFF);
+            GuiUtil.centeredSmall(ctx, stats, cursorX + statsW / 2, hy + 9, GuiUtil.alpha(t.muted, 230));
         }
 
         if (l.maxFpsX > cursorX + 4) {
-            boolean optHover = GuiUtil.hover(mx, my, l.maxFpsX, hy + 3, l.maxFpsW, 22);
+            boolean optHover = GuiUtil.hover(mx, my, l.maxFpsX, hy + 2, l.maxFpsW, 21);
             int optFill = optHover ? GuiUtil.alpha(t.success, 205) : GuiUtil.alpha(t.success, t.light ? 28 : 34);
             int optBrd = optHover ? t.success : GuiUtil.alpha(t.success, 155);
-            GuiUtil.fillRounded(ctx, l.maxFpsX, hy + 3, l.maxFpsW, 22, 11, optFill);
-            GuiUtil.drawRoundedBorder(ctx, l.maxFpsX, hy + 3, l.maxFpsW, 22, 11, optBrd);
-            GuiUtil.centeredSmall(ctx, "Max FPS", l.maxFpsX + l.maxFpsW / 2, hy + 10,
+            GuiUtil.fillRounded(ctx, l.maxFpsX, hy + 2, l.maxFpsW, 21, 10, optFill);
+            GuiUtil.drawRoundedBorder(ctx, l.maxFpsX, hy + 2, l.maxFpsW, 21, 10, optBrd);
+            GuiUtil.centeredSmall(ctx, "Max FPS", l.maxFpsX + l.maxFpsW / 2, hy + 9,
                     optHover ? 0xFF07110D : t.success);
         }
 
-        boolean sHover = GuiUtil.hover(mx, my, l.searchX, hy + 3, l.searchW, 22);
-        GuiUtil.fillRounded(ctx, l.searchX, hy + 3, l.searchW, 22, 11,
+        boolean sHover = GuiUtil.hover(mx, my, l.searchX, hy + 2, l.searchW, 21);
+        GuiUtil.fillRounded(ctx, l.searchX, hy + 2, l.searchW, 21, 10,
                 t.light ? (searchFocused ? 0xF2FFFFFF : 0xCCFFFFFF) : (searchFocused ? 0xCC0D1018 : (sHover ? 0x9E0D1018 : 0x7A0B0E15)));
-        GuiUtil.drawRoundedBorder(ctx, l.searchX, hy + 3, l.searchW, 22, 11,
-                searchFocused ? GuiUtil.alpha(accent, 230) : (sHover ? 0x72FFFFFF : glassRim(t)));
+        GuiUtil.drawRoundedBorder(ctx, l.searchX, hy + 2, l.searchW, 21, 10,
+                searchFocused ? GuiUtil.alpha(accent, 230) : (sHover ? (t.light ? GuiUtil.alpha(t.border, 220) : 0x72FFFFFF) : glassRim(t)));
 
-        int gx = l.searchX + 10;
-        int gy = hy + 10;
+        int gx = l.searchX + 9;
+        int gy = hy + 9;
         int gCol = searchFocused ? accent : t.muted;
         GuiUtil.drawRoundedBorder(ctx, gx, gy, 6, 6, 3, gCol);
         ctx.fill(gx + 5, gy + 5, gx + 7, gy + 7, gCol);
 
         String displaySearch = searchQuery.isEmpty() && !searchFocused ? "Search modules..." : searchQuery + (searchFocused ? "_" : "");
         int searchCol = searchQuery.isEmpty() && !searchFocused ? t.muted : t.text;
-        GuiUtil.small(ctx, GuiUtil.trim(displaySearch, l.searchW - 34), l.searchX + 22, hy + 10, searchCol);
+        GuiUtil.small(ctx, GuiUtil.trim(displaySearch, l.searchW - 32), l.searchX + 20, hy + 9, searchCol);
         if (!searchQuery.isEmpty()) {
-            GuiUtil.small(ctx, "x", l.searchX + l.searchW - 13, hy + 10, t.muted);
+            GuiUtil.small(ctx, "x", l.searchX + l.searchW - 12, hy + 9, t.muted);
         }
 
         boolean setActive = activeTab == Tab.SETTINGS;
-        boolean setHover = GuiUtil.hover(mx, my, l.settingsX, hy + 2, 24, 24);
+        boolean setHover = GuiUtil.hover(mx, my, l.settingsX, hy + 2, 22, 22);
         int setFill = setActive ? GuiUtil.alpha(accent, t.light ? 235 : 85)
                 : (setHover ? (t.light ? 0x26000000 : 0x32FFFFFF) : (t.light ? 0x16000000 : 0x20FFFFFF));
-        int setRim = setActive ? accent : (setHover ? 0x70FFFFFF : glassRim(t));
-        GuiUtil.fillRounded(ctx, l.settingsX, hy + 2, 24, 24, 12, setFill);
-        GuiUtil.drawRoundedBorder(ctx, l.settingsX, hy + 2, 24, 24, 12, setRim);
+        int setRim = setActive ? accent : (setHover ? (t.light ? GuiUtil.alpha(t.border, 220) : 0x70FFFFFF) : glassRim(t));
+        GuiUtil.fillRounded(ctx, l.settingsX, hy + 2, 22, 22, 11, setFill);
+        GuiUtil.drawRoundedBorder(ctx, l.settingsX, hy + 2, 22, 22, 11, setRim);
         int setFg = setActive ? (t.light ? t.accentText : 0xFFFFFFFF) : (setHover ? t.text : t.muted);
-        GuiUtil.drawModuleIcon(ctx, "settings", l.settingsX + 5, hy + 7, 14, setFg);
+        GuiUtil.drawModuleIcon(ctx, "settings", l.settingsX + 4, hy + 6, 14, setFg);
         if (setHover) {
             pendingTooltip = List.of("LowCore & Main Menu Settings");
         }
 
-        boolean cHover = GuiUtil.hover(mx, my, l.closeX, hy + 2, 24, 24);
-        GuiUtil.fillRounded(ctx, l.closeX, hy + 2, 24, 24, 12,
+        boolean cHover = GuiUtil.hover(mx, my, l.closeX, hy + 2, 22, 22);
+        GuiUtil.fillRounded(ctx, l.closeX, hy + 2, 22, 22, 11,
                 cHover ? GuiUtil.alpha(t.danger, 210) : (t.light ? 0x22000000 : 0x22FFFFFF));
-        GuiUtil.drawRoundedBorder(ctx, l.closeX, hy + 2, 24, 24, 12,
+        GuiUtil.drawRoundedBorder(ctx, l.closeX, hy + 2, 22, 22, 11,
                 cHover ? t.danger : glassRim(t));
-        GuiUtil.centeredSmall(ctx, "x", l.closeX + 12, hy + 10, cHover ? 0xFFFFFFFF : t.text);
+        GuiUtil.centeredSmall(ctx, "x", l.closeX + 11, hy + 9, cHover ? 0xFFFFFFFF : t.text);
     }
 
     private void renderSectionTitle(GuiGraphicsExtractor ctx, Theme t, Layout l) {
@@ -523,9 +505,9 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
 
         int cols = gridCols(gw);
-        int gap = 8;
+        int gap = 7;
         int cardW = (gw - gap * (cols - 1)) / cols;
-        int cardH = 78;
+        int cardH = 66;
         int rows = (list.size() + cols - 1) / cols;
         int totalH = rows * (cardH + gap);
         maxGridScroll = Math.max(0, totalH - gh);
@@ -543,64 +525,59 @@ public class ClickGuiScreen extends LowCoreScreen {
             boolean hovered = GuiUtil.hover(mx, my, cx, cy, cardW, cardH);
             boolean isSelected = l.showDrawer && m == selectedModule;
             boolean lockedPro = m.premium && !proUser;
-            int accentCol = Theme.effectiveAccent(t, row * 90L);
-            int cardAccent = (m.premium && !lockedPro) ? 0xFFFFD447 : accentCol;
+            int cardAccent = Theme.effectiveAccent(t, row * 90L);
 
             m.hoverAnim += ((hovered ? 1f : 0f) - m.hoverAnim) * Math.min(1f, dt * 14f);
             m.toggleAnim += ((m.enabled ? 1f : 0f) - m.toggleAnim) * Math.min(1f, dt * 14f);
 
-            int baseAlpha = t.light ? 210 : (m.enabled ? 148 : 122);
-            int hovAlpha = t.light ? 232 : 172;
+            int baseAlpha = t.light ? 214 : (m.enabled ? 148 : 122);
+            int hovAlpha = t.light ? 236 : 172;
             int fillAlpha = Math.round(baseAlpha + (hovAlpha - baseAlpha) * m.hoverAnim);
             int rimCol = isSelected ? GuiUtil.alpha(cardAccent, 235)
-                    : (hovered ? GuiUtil.alpha(cardAccent, t.light ? 180 : 165)
-                    : (m.enabled && !lockedPro ? GuiUtil.alpha(cardAccent, t.light ? 110 : 92) : glassRim(t)));
+                    : (hovered ? GuiUtil.alpha(cardAccent, t.light ? 185 : 165)
+                    : (m.enabled && !lockedPro ? GuiUtil.alpha(cardAccent, t.light ? 115 : 92) : glassRim(t)));
 
             drawFrostedBox(ctx, t, cx, cy, cardW, cardH, 8, fillAlpha, rimCol);
-
-            if ((m.enabled && !lockedPro) || isSelected) {
-                ctx.fill(cx + 10, cy + 1, cx + cardW - 10, cy + 2, GuiUtil.alpha(cardAccent, isSelected ? 220 : 145));
-            }
 
             // Smooth module icon in subtle circular badge (2 GPU quads total)
             int iconCol = lockedPro ? t.warning : (m.enabled ? cardAccent : t.muted);
             int iconBg = m.enabled && !lockedPro ? GuiUtil.alpha(cardAccent, t.light ? 34 : 38) : (t.light ? 0x12000000 : 0x16FFFFFF);
-            GuiUtil.fillCircle(ctx, cx + 17, cy + 18, 9, iconBg);
-            GuiUtil.drawModuleIcon(ctx, m.id, cx + 11, cy + 12, 12, iconCol);
+            GuiUtil.fillCircle(ctx, cx + 17, cy + 16, 9, iconBg);
+            GuiUtil.drawModuleIcon(ctx, m.id, cx + 11, cy + 10, 12, iconCol);
 
-            int titleMaxW = cardW - 72;
-            GuiUtil.heading(ctx, GuiUtil.trimHeading(m.name, titleMaxW), cx + 31, cy + 9, t.text);
-            String sub = (m.premium ? "PRO · " : "") + m.category.label;
-            GuiUtil.small(ctx, GuiUtil.trim(sub, titleMaxW), cx + 31, cy + 20,
-                    m.premium ? 0xFFFFD447 : GuiUtil.alpha(t.muted, 195));
+            int titleMaxW = cardW - 70;
+            GuiUtil.heading(ctx, GuiUtil.trimHeading(m.name, titleMaxW), cx + 31, cy + 8, t.text);
+            String sub = (lockedPro ? "PRO · " : "") + m.category.label;
+            GuiUtil.small(ctx, GuiUtil.trim(sub, titleMaxW), cx + 31, cy + 18,
+                    lockedPro ? t.warning : GuiUtil.alpha(t.muted, 195));
 
             if (lockedPro) {
-                GuiUtil.fillRounded(ctx, cx + cardW - 35, cy + 10, 26, 13, 6, GuiUtil.alpha(t.warning, 38));
-                GuiUtil.centeredSmall(ctx, "PRO", cx + cardW - 22, cy + 13, t.warning);
+                GuiUtil.fillRounded(ctx, cx + cardW - 35, cy + 9, 26, 13, 6, GuiUtil.alpha(t.warning, 38));
+                GuiUtil.centeredSmall(ctx, "PRO", cx + cardW - 22, cy + 12, t.warning);
             } else {
-                drawFrostedToggle(ctx, t, cx + cardW - 35, cy + 10, m.toggleAnim);
+                drawFrostedToggle(ctx, t, cx + cardW - 35, cy + 9, m.toggleAnim);
             }
 
             // Lightweight crisp body (description or compact tag preview)
-            renderCardPreview(ctx, t, m, cx + 10, cy + 32, cardW - 20, 22, cardAccent, lockedPro);
+            renderCardPreview(ctx, t, m, cx + 10, cy + 28, cardW - 20, 18, cardAccent, lockedPro);
 
             List<QuickPill> pills = quickPillsFor(m);
             int px = cx + 9;
-            int py = cy + cardH - 21;
-            int maxPillRight = cx + cardW - 26;
+            int py = cy + cardH - 18;
+            int maxPillRight = cx + cardW - 25;
             for (QuickPill p : pills) {
                 int pw = Math.min(maxPillRight - px, GuiUtil.smallWidth(p.label) + 12);
                 if (pw < 24) break;
-                boolean pHover = GuiUtil.hover(mx, my, px, py, pw, 14);
-                drawQuickPill(ctx, t, px, py, pw, 14, p.label, p.active, pHover);
+                boolean pHover = GuiUtil.hover(mx, my, px, py, pw, 13);
+                drawQuickPill(ctx, t, px, py, pw, 13, p.label, p.active, pHover);
                 px += pw + 5;
             }
 
-            int cfgX = cx + cardW - 23;
-            boolean cfgHover = GuiUtil.hover(mx, my, cfgX, py, 14, 14);
-            GuiUtil.fillRounded(ctx, cfgX, py, 14, 14, 7,
+            int cfgX = cx + cardW - 22;
+            boolean cfgHover = GuiUtil.hover(mx, my, cfgX, py, 13, 13);
+            GuiUtil.fillRounded(ctx, cfgX, py, 13, 13, 6,
                     cfgHover || isSelected ? GuiUtil.alpha(cardAccent, 72) : (t.light ? 0x14000000 : 0x1AFFFFFF));
-            GuiUtil.centeredSmall(ctx, "..", cfgX + 7, py + 3, cfgHover || isSelected ? t.text : t.muted);
+            GuiUtil.centeredSmall(ctx, "..", cfgX + 6, py + 2, cfgHover || isSelected ? t.text : t.muted);
         }
 
         GuiUtil.disableScissor(ctx);
@@ -702,24 +679,24 @@ public class ClickGuiScreen extends LowCoreScreen {
             int iconSz = 10;
             String mode = m.mode("iconStyle");
             if (mode != null && mode.contains("Crimson")) {
-                GuiUtil.drawLogo(ctx, x, y + 4, iconSz, 1f, accent);
+                GuiUtil.drawLogo(ctx, x, y + 3, iconSz, 1f, accent);
             } else if (mode != null && mode.contains("White")) {
-                GuiUtil.drawWhiteLogo(ctx, x, y + 4, iconSz);
+                GuiUtil.drawWhiteLogo(ctx, x, y + 3, iconSz);
             } else if (isPro) {
-                GuiUtil.drawProLogo(ctx, x, y + 4, iconSz);
+                GuiUtil.drawProLogo(ctx, x, y + 3, iconSz);
             } else {
-                GuiUtil.drawWhiteLogo(ctx, x, y + 4, iconSz);
+                GuiUtil.drawWhiteLogo(ctx, x, y + 3, iconSz);
             }
             int nameCol = (isPro && m.bool("goldName")) ? 0xFFFFE89E : t.text;
-            GuiUtil.small(ctx, trimmedName, x + iconSz + 5, y + 6, nameCol);
+            GuiUtil.small(ctx, trimmedName, x + iconSz + 5, y + 5, nameCol);
             return;
         }
         List<String> lines = wrap(m.description, w, 2);
-        int dy = y + (lines.size() == 1 ? 6 : 2);
+        int dy = y + (lines.size() <= 1 ? 4 : 0);
         int descCol = GuiUtil.alpha(t.muted, 210);
         for (String line : lines) {
             GuiUtil.small(ctx, line, x, dy, descCol);
-            dy += 9;
+            dy += 8;
         }
     }
 
@@ -738,8 +715,8 @@ public class ClickGuiScreen extends LowCoreScreen {
 
     private int[] computeDockWidths(List<DockItem> items, int maxDockW) {
         int[] widths = new int[items.size()];
-        int pad = 15;
-        int total = 22;
+        int pad = 13;
+        int total = 21;
         for (int i = 0; i < items.size(); i++) {
             int extra = items.get(i).tab == Tab.SETTINGS ? 11 : 0;
             widths[i] = GuiUtil.smallWidth(items.get(i).label) + pad + extra;
@@ -755,39 +732,68 @@ public class ClickGuiScreen extends LowCoreScreen {
         return widths;
     }
 
-    private void renderBottomDock(GuiGraphicsExtractor ctx, Theme t, Layout l, int mx, int my) {
+    private void renderBottomDock(GuiGraphicsExtractor ctx, Theme t, Layout l, int mx, int my, float dt) {
         List<DockItem> items = dockItems();
         int[] widths = computeDockWidths(items, l.vw - 24);
-        int dockW = 29;
+        int dockW = 21;
         for (int w : widths) dockW += w + 3;
 
         int dx = (l.vw - dockW) / 2;
         int dy = l.dockY;
         int dh = l.dockH;
+        int dockRad = dh / 2;
+        int pillY = dy + 3;
+        int pillH = dh - 6;
+        int pillRad = pillH / 2;
         int accent = Theme.effectiveAccent(t, 0L);
 
-        drawFrostedBox(ctx, t, dx, dy, dockW, dh, 16, t.light ? 228 : 178,
+        drawFrostedBox(ctx, t, dx, dy, dockW, dh, dockRad, t.light ? 232 : 178,
                 t.light ? GuiUtil.alpha(t.border, 195) : 0x52FFFFFF);
+
+        int targetPillX = -1;
+        int targetPillW = 0;
+        int passX = dx + 8;
+        for (int i = 0; i < items.size(); i++) {
+            if (i == DOCK_LEFT.length) passX += 8;
+            DockItem item = items.get(i);
+            int iw = widths[i];
+            if (!item.isHudBtn && item.tab == activeTab) {
+                targetPillX = passX;
+                targetPillW = iw;
+                break;
+            }
+            passX += iw + 3;
+        }
+
+        if (targetPillX >= 0) {
+            if (dockPillX < 0f) {
+                dockPillX = targetPillX;
+                dockPillW = targetPillW;
+            } else {
+                float k = Math.min(1f, dt * 16f);
+                dockPillX += (targetPillX - dockPillX) * k;
+                dockPillW += (targetPillW - dockPillW) * k;
+            }
+            int apx = Math.round(dockPillX);
+            int apw = Math.max(12, Math.round(dockPillW));
+            int fill = t.light ? GuiUtil.alpha(accent, 232) : GuiUtil.alpha(accent, 64);
+            int rim = t.light ? accent : GuiUtil.alpha(accent, 210);
+            GuiUtil.fillRounded(ctx, apx, pillY, apw, pillH, pillRad, fill);
+            GuiUtil.drawRoundedBorder(ctx, apx, pillY, apw, pillH, pillRad, rim);
+        }
 
         int ix = dx + 8;
         for (int i = 0; i < items.size(); i++) {
             if (i == DOCK_LEFT.length) {
-                ctx.fill(ix + 2, dy + 8, ix + 3, dy + dh - 8, 0x38FFFFFF);
+                ctx.fill(ix + 2, dy + 6, ix + 3, dy + dh - 6, t.light ? 0x28000000 : 0x38FFFFFF);
                 ix += 8;
             }
             DockItem item = items.get(i);
             int iw = widths[i];
             boolean active = !item.isHudBtn && item.tab == activeTab;
-            boolean hov = GuiUtil.hover(mx, my, ix, dy + 4, iw, dh - 8);
-            if (active) {
-                int fill = t.light ? GuiUtil.alpha(accent, 232) : GuiUtil.alpha(accent, 64);
-                int rim = t.light ? accent : GuiUtil.alpha(accent, 210);
-                GuiUtil.fillRounded(ctx, ix, dy + 4, iw, dh - 8, 12, fill);
-                GuiUtil.drawRoundedBorder(ctx, ix, dy + 4, iw, dh - 8, 12, rim);
-                int indW = Math.max(10, iw - 18);
-                ctx.fill(ix + (iw - indW) / 2, dy + dh - 3, ix + (iw + indW) / 2, dy + dh - 1, accent);
-            } else if (hov) {
-                GuiUtil.fillRounded(ctx, ix, dy + 4, iw, dh - 8, 12, t.light ? 0x22000000 : 0x22FFFFFF);
+            boolean hov = GuiUtil.hover(mx, my, ix, pillY, iw, pillH);
+            if (!active && hov) {
+                GuiUtil.fillRounded(ctx, ix, pillY, iw, pillH, pillRad, t.light ? 0x22000000 : 0x22FFFFFF);
             }
             int fg = active ? (t.light ? t.accentText : 0xFFFFFFFF) : (hov ? t.text : t.muted);
             if (item.tab == Tab.SETTINGS) {
@@ -804,18 +810,20 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     private void renderCosmeticsFrame(GuiGraphicsExtractor ctx, Theme t, Layout l, int mx, int my, float physicalScale) {
-        int fw = Math.min(l.contentW, 640);
-        int fh = Math.min(l.dockY - 26, 350);
+        int fw = Math.min(l.contentW, 540);
+        int fh = Math.min(l.dockY - 20, 296);
         int fx = (l.vw - fw) / 2;
-        int fy = Math.max(12, (l.dockY - fh) / 2);
+        int fy = Math.max(10, (l.dockY - fh) / 2);
         int accent = Theme.effectiveAccent(t, 0L);
 
-        drawFrostedBox(ctx, t, fx, fy, fw, fh, 14, t.light ? 215 : 138,
-                t.light ? GuiUtil.alpha(t.border, 190) : 0x4EFFFFFF);
+        drawFrostedBox(ctx, t, fx, fy, fw, fh, 12, t.light ? 222 : 142,
+                t.light ? GuiUtil.alpha(t.border, 195) : 0x4EFFFFFF);
 
         boolean backHover = GuiUtil.hover(mx, my, fx + 14, fy + 14, 22, 22);
-        GuiUtil.fillRounded(ctx, fx + 14, fy + 14, 22, 22, 11, backHover ? 0x38FFFFFF : 0x20FFFFFF);
-        GuiUtil.drawRoundedBorder(ctx, fx + 14, fy + 14, 22, 22, 11, 0x42FFFFFF);
+        GuiUtil.fillRounded(ctx, fx + 14, fy + 14, 22, 22, 11,
+                backHover ? (t.light ? 0x26000000 : 0x38FFFFFF) : (t.light ? 0x14000000 : 0x20FFFFFF));
+        GuiUtil.drawRoundedBorder(ctx, fx + 14, fy + 14, 22, 22, 11,
+                t.light ? GuiUtil.alpha(t.border, 190) : 0x42FFFFFF);
         GuiUtil.centeredSmall(ctx, "<", fx + 25, fy + 21, t.text);
 
         GuiUtil.heading(ctx, "Cosmetics", fx + 46, fy + 14, t.text);
@@ -868,8 +876,8 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         long now = System.currentTimeMillis();
         boolean fxFlash = now < wardrobeFxFlashUntilMs;
-        drawFrostedBox(ctx, t, leftX, innerY, leftW, innerH, 10, t.light ? 195 : 108,
-                fxFlash ? accent : 0x36FFFFFF);
+        drawFrostedBox(ctx, t, leftX, innerY, leftW, innerH, 10, t.light ? 204 : 108,
+                fxFlash ? accent : (t.light ? GuiUtil.alpha(t.border, 185) : 0x36FFFFFF));
 
         int previewAreaX = leftX + 8;
         int previewAreaY = innerY + 6;
@@ -1063,10 +1071,10 @@ public class ClickGuiScreen extends LowCoreScreen {
                     case 6 -> fxOn && glintOn;
                     default -> false;
                 };
-                int rim = hov ? (!isPro ? t.warning : 0x7AFFFFFF)
-                        : (cardActive ? GuiUtil.alpha(accent, 145) : 0x3CFFFFFF);
+                int rim = hov ? (!isPro ? t.warning : (t.light ? GuiUtil.alpha(t.border, 220) : 0x7AFFFFFF))
+                        : (cardActive ? GuiUtil.alpha(accent, 145) : (t.light ? GuiUtil.alpha(t.border, 165) : 0x3CFFFFFF));
                 drawFrostedBox(ctx, t, tx, ty, tileW, tileH, 8,
-                        hov ? (t.light ? 226 : 158) : (t.light ? 200 : 124), rim);
+                        hov ? (t.light ? 228 : 158) : (t.light ? 204 : 124), rim);
 
                 int rightPad = (i == 5 || i == 6) ? 58 : (i == 0 || i == 3 ? 38 : (i == 2 ? 32 : 42));
                 GuiUtil.heading(ctx, GuiUtil.trimHeading(titles[i], tileW - rightPad - 8), tx + 8, ty + 8, t.text);
@@ -1083,12 +1091,12 @@ public class ClickGuiScreen extends LowCoreScreen {
                     GuiUtil.centeredSmall(ctx, "CYCLE", tx + tileW - 24, ty + 10, cardActive ? t.text : t.muted);
                 } else if (i == 2) {
                     GuiUtil.fillRounded(ctx, tx + tileW - 28, ty + 7, 20, 13, 4, accCol);
-                    GuiUtil.drawRoundedBorder(ctx, tx + tileW - 28, ty + 7, 20, 13, 4, 0x80FFFFFF);
+                    GuiUtil.drawRoundedBorder(ctx, tx + tileW - 28, ty + 7, 20, 13, 4, t.light ? GuiUtil.alpha(t.border, 200) : 0x80FFFFFF);
                 } else if (i == 5 || i == 6) {
                     int swCol = i == 5 ? hitCol : (chromaOn ? Theme.chromaRgb(0L) | 0xFF000000 : glintCol);
                     int swX = tx + tileW - 54;
                     GuiUtil.fillRounded(ctx, swX, ty + 7, 16, 13, 4, swCol);
-                    GuiUtil.drawRoundedBorder(ctx, swX, ty + 7, 16, 13, 4, 0x80FFFFFF);
+                    GuiUtil.drawRoundedBorder(ctx, swX, ty + 7, 16, 13, 4, t.light ? GuiUtil.alpha(t.border, 200) : 0x80FFFFFF);
                     drawFrostedToggle(ctx, t, tx + tileW - 34, ty + 7, (i == 5 ? hitOn : glintOn) ? 1f : 0f);
                 } else {
                     int bCol = t.light ? 0x16000000 : 0x26FFFFFF;
@@ -1102,7 +1110,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         int cols = rightW >= 250 ? 2 : 1;
         int gap = 9;
         int tileW = cols == 2 ? (rightW - gap) / 2 : rightW;
-        int tileH = Math.min(72, Math.max(50, (gridH - gap * 2) / 3));
+        int tileH = Math.min(68, Math.max(46, (gridH - gap * 2) / 3));
 
         String[][] tiles = isSkins
                 ? new String[][]{
@@ -1114,8 +1122,8 @@ public class ClickGuiScreen extends LowCoreScreen {
                 }
                 : new String[][]{
                         {"Custom Cape", CapeManager.enabled() ? "Equipped" : "Disabled", "toggle"},
-                        {"Browse Custom Cape", isPro ? "Local PNG or GIF · PRO" : "Local PNG (GIF = PRO)", "browse"},
-                        {"Import URL", isPro ? "From clipboard · PRO" : "Requires LowCore PRO", "url"},
+                        {"Browse Custom Cape", isPro ? "Local PNG or GIF" : "Local PNG (GIF = PRO)", "browse"},
+                        {"Import URL", isPro ? "From clipboard" : "Requires LowCore PRO", "url"},
                         {"Sync Launcher", "Reload from LowCore app", "launcher"},
                         {"Capes Folder", "Open local directory", "folder"},
                         {"Clear Cape", "Remove active cape", "clear"}
@@ -1130,10 +1138,11 @@ public class ClickGuiScreen extends LowCoreScreen {
             boolean isDanger = "clear".equals(tiles[i][2]);
             boolean isProLocked = !isSkins && "url".equals(tiles[i][2]) && !isPro;
 
-            int rim = hov ? (isDanger ? t.danger : (isProLocked ? t.warning : 0x7AFFFFFF)) : 0x3CFFFFFF;
-            drawFrostedBox(ctx, t, tx, ty, tileW, tileH, 9, hov ? (t.light ? 226 : 158) : (t.light ? 200 : 124), rim);
+            int rim = hov ? (isDanger ? t.danger : (isProLocked ? t.warning : (t.light ? GuiUtil.alpha(t.border, 220) : 0x7AFFFFFF)))
+                    : (t.light ? GuiUtil.alpha(t.border, 165) : 0x3CFFFFFF);
+            drawFrostedBox(ctx, t, tx, ty, tileW, tileH, 9, hov ? (t.light ? 228 : 158) : (t.light ? 204 : 124), rim);
 
-            int bandH = Math.max(18, tileH - 30);
+            int bandH = Math.max(16, tileH - 30);
             int bandFill = isDanger ? GuiUtil.alpha(t.danger, 36) : (t.light ? 0x16000000 : 0x26FFFFFF);
             GuiUtil.fillRounded(ctx, tx + 6, ty + 6, tileW - 12, bandH, 6, bandFill);
             String badgeTxt = switch (tiles[i][2]) {
@@ -1159,18 +1168,20 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     private void renderReplaysFrame(GuiGraphicsExtractor ctx, Theme t, Layout l, int mx, int my) {
-        int fw = Math.min(l.contentW, 640);
-        int fh = Math.min(l.dockY - 26, 350);
+        int fw = Math.min(l.contentW, 540);
+        int fh = Math.min(l.dockY - 20, 296);
         int fx = (l.vw - fw) / 2;
-        int fy = Math.max(12, (l.dockY - fh) / 2);
+        int fy = Math.max(10, (l.dockY - fh) / 2);
         int accent = Theme.effectiveAccent(t, 0L);
 
-        drawFrostedBox(ctx, t, fx, fy, fw, fh, 14, t.light ? 215 : 138,
-                t.light ? GuiUtil.alpha(t.border, 190) : 0x4EFFFFFF);
+        drawFrostedBox(ctx, t, fx, fy, fw, fh, 12, t.light ? 222 : 142,
+                t.light ? GuiUtil.alpha(t.border, 195) : 0x4EFFFFFF);
 
         boolean backHover = GuiUtil.hover(mx, my, fx + 14, fy + 14, 22, 22);
-        GuiUtil.fillRounded(ctx, fx + 14, fy + 14, 22, 22, 11, backHover ? 0x38FFFFFF : 0x20FFFFFF);
-        GuiUtil.drawRoundedBorder(ctx, fx + 14, fy + 14, 22, 22, 11, 0x42FFFFFF);
+        GuiUtil.fillRounded(ctx, fx + 14, fy + 14, 22, 22, 11,
+                backHover ? (t.light ? 0x26000000 : 0x38FFFFFF) : (t.light ? 0x14000000 : 0x20FFFFFF));
+        GuiUtil.drawRoundedBorder(ctx, fx + 14, fy + 14, 22, 22, 11,
+                t.light ? GuiUtil.alpha(t.border, 190) : 0x42FFFFFF);
         GuiUtil.centeredSmall(ctx, "<", fx + 25, fy + 21, t.text);
 
         GuiUtil.heading(ctx, "Screen Video Recorder", fx + 46, fy + 14, t.text);
@@ -1183,8 +1194,8 @@ public class ClickGuiScreen extends LowCoreScreen {
         int barY = fy + 48;
         int barW = fw - 32;
         int barH = 52;
-        drawFrostedBox(ctx, t, barX, barY, barW, barH, 10, t.light ? 195 : 108,
-                ReplayEngine.isRecording() ? GuiUtil.alpha(t.danger, 140) : 0x36FFFFFF);
+        drawFrostedBox(ctx, t, barX, barY, barW, barH, 10, t.light ? 204 : 108,
+                ReplayEngine.isRecording() ? GuiUtil.alpha(t.danger, 140) : (t.light ? GuiUtil.alpha(t.border, 185) : 0x36FFFFFF));
 
         boolean rec = ReplayEngine.isRecording();
         if (rec) {
@@ -1258,7 +1269,8 @@ public class ClickGuiScreen extends LowCoreScreen {
                 boolean rowHov = GuiUtil.hover(mx, my, listX, ry, cardW, rowH);
                 drawFrostedBox(ctx, t, listX, ry, cardW, rowH, 8,
                         rowHov ? (t.light ? 222 : 148) : (t.light ? 196 : 114),
-                        rowHov ? 0x5EFFFFFF : 0x2EFFFFFF);
+                        rowHov ? (t.light ? GuiUtil.alpha(t.border, 210) : 0x5EFFFFFF)
+                                : (t.light ? GuiUtil.alpha(t.border, 150) : 0x2EFFFFFF));
 
                 String title = r.world + "  ·  " + formatReplayDur(r.durationMs) + "  ·  " + r.file;
                 GuiUtil.heading(ctx, GuiUtil.trimHeading(title, cardW - 72), listX + 10, ry + 8, t.text);
@@ -1408,7 +1420,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             int sx = gx + 10 + i * (thirdW + 6);
             boolean active = style == i;
             boolean hov = GuiUtil.hover(mx, my, sx, sy, thirdW, 46);
-            int rim = active ? accent : (hov ? 0x78FFFFFF : glassRim(t));
+            int rim = active ? accent : (hov ? (t.light ? GuiUtil.alpha(t.border, 215) : 0x78FFFFFF) : glassRim(t));
             int fillA = i == 0 ? 180 : (i == 1 ? 115 : 210);
             GuiUtil.drawSmoothGlass(ctx, t, sx, sy, thirdW, 46, 7, fillA, rim);
 
@@ -1509,7 +1521,8 @@ public class ClickGuiScreen extends LowCoreScreen {
         int accent = Theme.effectiveAccent(t, 0L);
 
         boolean closeHov = GuiUtil.hover(mx, my, ix + iw - pad - 16, y - 2, 16, 16);
-        GuiUtil.fillRounded(ctx, ix + iw - pad - 16, y - 2, 16, 16, 8, closeHov ? 0x44FFFFFF : 0x20FFFFFF);
+        GuiUtil.fillRounded(ctx, ix + iw - pad - 16, y - 2, 16, 16, 8,
+                closeHov ? (t.light ? 0x28000000 : 0x44FFFFFF) : (t.light ? 0x14000000 : 0x20FFFFFF));
         GuiUtil.centeredSmall(ctx, "x", ix + iw - pad - 8, y + 2, t.text);
 
         GuiUtil.heading(ctx, GuiUtil.trimHeading(m.name, cw - 54), ix + pad, y, t.text);
@@ -1531,7 +1544,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         y += 26;
 
         if (m.hud) {
-            ctx.fill(ix + pad, y, ix + iw - pad, y + 1, 0x26FFFFFF);
+            ctx.fill(ix + pad, y, ix + iw - pad, y + 1, t.light ? 0x1E000000 : 0x26FFFFFF);
             y += 6;
             GuiUtil.small(ctx, "HUD LAYOUT", ix + pad, y, t.muted);
             y += 12;
@@ -1557,7 +1570,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
 
         if (!m.settings.isEmpty()) {
-            ctx.fill(ix + pad, y, ix + iw - pad, y + 1, 0x26FFFFFF);
+            ctx.fill(ix + pad, y, ix + iw - pad, y + 1, t.light ? 0x1E000000 : 0x26FFFFFF);
             y += 6;
             GuiUtil.small(ctx, "SETTINGS", ix + pad, y, t.muted);
             y += 13;
@@ -1582,10 +1595,10 @@ public class ClickGuiScreen extends LowCoreScreen {
                         y += 11;
                         float frac = (float) ((s.getNumber() - s.getMin()) / Math.max(1e-6, s.getMax() - s.getMin()));
                         frac = Mth.clamp(frac, 0f, 1f);
-                        GuiUtil.fillRounded(ctx, ix + pad, y + 3, cw, 4, 2, 0x30FFFFFF);
+                        GuiUtil.fillRounded(ctx, ix + pad, y + 3, cw, 4, 2, t.light ? 0x24000000 : 0x30FFFFFF);
                         GuiUtil.fillRounded(ctx, ix + pad, y + 3, Math.max(4, Math.round(cw * frac)), 4, 2, accent);
                         int knobX = ix + pad + Math.round((cw - 8) * frac);
-                        GuiUtil.fillRounded(ctx, knobX, y + 1, 8, 8, 4, 0xFFFFFFFF);
+                        GuiUtil.fillRounded(ctx, knobX, y + 1, 8, 8, 4, t.light ? t.text : 0xFFFFFFFF);
                         y += 15;
                     }
                     case MODE -> {
@@ -1601,7 +1614,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                         GuiUtil.small(ctx, GuiUtil.trim(s.name, cw - 48), ix + pad, y + 4, t.text);
                         int swX = ix + iw - pad - 34;
                         GuiUtil.fillRounded(ctx, swX, y + 1, 34, 15, 5, s.getInt());
-                        GuiUtil.drawRoundedBorder(ctx, swX, y + 1, 34, 15, 5, 0x70FFFFFF);
+                        GuiUtil.drawRoundedBorder(ctx, swX, y + 1, 34, 15, 5, t.light ? GuiUtil.alpha(t.border, 200) : 0x70FFFFFF);
                         y += 22;
                     }
                     case TEXT -> {
@@ -1609,7 +1622,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                         y += 11;
                         boolean active = editingTextSetting == s;
                         GuiUtil.fillRounded(ctx, ix + pad, y, cw, 18, 5, glassPillBg(t));
-                        GuiUtil.drawRoundedBorder(ctx, ix + pad, y, cw, 18, 5, active ? accent : 0x38FFFFFF);
+                        GuiUtil.drawRoundedBorder(ctx, ix + pad, y, cw, 18, 5, active ? accent : (t.light ? GuiUtil.alpha(t.border, 190) : 0x38FFFFFF));
                         String disp = s.getText().isEmpty() && !active ? "(empty)" : s.getText() + (active ? "_" : "");
                         GuiUtil.small(ctx, GuiUtil.trim(disp, cw - 10), ix + pad + 5, y + 5,
                                 s.getText().isEmpty() && !active ? t.muted : t.text);
@@ -1630,7 +1643,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
 
         if ("waypoints".equals(m.id) && !ConfigManager.waypoints.isEmpty()) {
-            ctx.fill(ix + pad, y + 2, ix + iw - pad, y + 3, 0x26FFFFFF);
+            ctx.fill(ix + pad, y + 2, ix + iw - pad, y + 3, t.light ? 0x1E000000 : 0x26FFFFFF);
             y += 8;
             GuiUtil.small(ctx, "SAVED WAYPOINTS", ix + pad, y, t.muted);
             y += 12;
@@ -1654,7 +1667,7 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     private int drawMacroEditor(GuiGraphicsExtractor ctx, Theme t, int x, int y, int w, int mx, int my) {
-        ctx.fill(x, y, x + w, y + 1, 0x26FFFFFF);
+        ctx.fill(x, y, x + w, y + 1, t.light ? 0x1E000000 : 0x26FFFFFF);
         y += 6;
         GuiUtil.small(ctx, "MACROS (" + ConfigManager.macros.size() + ")", x, y, t.muted);
         y += 13;
@@ -1711,7 +1724,8 @@ public class ClickGuiScreen extends LowCoreScreen {
         int tw = Math.min(404, Math.max(260, width - 20));
         int tx = (width - tw) / 2;
         int ty = 12;
-        drawFrostedBox(ctx, t, tx, ty, tw, 30, 15, t.light ? 220 : 165, 0x52FFFFFF);
+        drawFrostedBox(ctx, t, tx, ty, tw, 30, 15, t.light ? 220 : 165,
+                t.light ? GuiUtil.alpha(t.border, 195) : 0x52FFFFFF);
         int bx = tx + 8;
         drawQuickPill(ctx, t, bx, ty + 5, 52, 20, "Done", true, GuiUtil.hover(mx, my, bx, ty + 5, 52, 20));
         bx += 58;
@@ -1766,22 +1780,22 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
 
         int hy = l.headerY;
-        if (GuiUtil.hover(mx, my, l.closeX, hy + 2, 24, 24)) {
+        if (GuiUtil.hover(mx, my, l.closeX, hy + 2, 22, 22)) {
             onClose();
             return true;
         }
-        if (GuiUtil.hover(mx, my, l.settingsX, hy + 2, 24, 24)) {
+        if (GuiUtil.hover(mx, my, l.settingsX, hy + 2, 22, 22)) {
             activeTab = (activeTab == Tab.SETTINGS) ? Tab.ALL : Tab.SETTINGS;
             inspectorOpen = false;
             settingsScroll = 0;
             return true;
         }
-        if (GuiUtil.hover(mx, my, l.maxFpsX, hy + 3, l.maxFpsW, 22)) {
+        if (GuiUtil.hover(mx, my, l.maxFpsX, hy + 2, l.maxFpsW, 21)) {
             OptimizationEngine.applyMaxFpsPreset();
             showToast("Max FPS preset applied");
             return true;
         }
-        if (GuiUtil.hover(mx, my, l.searchX, hy + 3, l.searchW, 22)) {
+        if (GuiUtil.hover(mx, my, l.searchX, hy + 2, l.searchW, 21)) {
             if (!searchQuery.isEmpty() && mx >= l.searchX + l.searchW - 18) {
                 searchQuery = "";
                 gridScroll = 0;
@@ -1811,9 +1825,9 @@ public class ClickGuiScreen extends LowCoreScreen {
         int gh = l.contentH;
         if (GuiUtil.hover(mx, my, gx, gy, gw, gh)) {
             int cols = gridCols(gw);
-            int gap = 8;
+            int gap = 7;
             int cardW = (gw - gap * (cols - 1)) / cols;
-            int cardH = 78;
+            int cardH = 66;
 
             for (int i = 0; i < list.size(); i++) {
                 Module m = list.get(i);
@@ -1821,7 +1835,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                 int cy = gy + (i / cols) * (cardH + gap) - gridScroll;
                 if (!GuiUtil.hover(mx, my, cx, cy, cardW, cardH)) continue;
 
-                if (btn == 1 || GuiUtil.hover(mx, my, cx + cardW - 40, cy + 6, 36, 20)) {
+                if (btn == 1 || GuiUtil.hover(mx, my, cx + cardW - 38, cy + 6, 34, 18)) {
                     if (m.premium && !LauncherGuard.isPremium()) {
                         showToast(m.name + " requires LowCore PRO");
                         selectedModule = m;
@@ -1835,12 +1849,12 @@ public class ClickGuiScreen extends LowCoreScreen {
 
                 List<QuickPill> pills = quickPillsFor(m);
                 int px = cx + 9;
-                int py = cy + cardH - 21;
-                int maxPillRight = cx + cardW - 26;
+                int py = cy + cardH - 18;
+                int maxPillRight = cx + cardW - 25;
                 for (QuickPill p : pills) {
                     int pw = Math.min(maxPillRight - px, GuiUtil.smallWidth(p.label) + 12);
                     if (pw < 26) break;
-                    if (GuiUtil.hover(mx, my, px, py, pw, 15)) {
+                    if (GuiUtil.hover(mx, my, px, py, pw, 14)) {
                         if (p.isHudBg) {
                             m.hudPanel = !m.hudPanel;
                             ConfigManager.save();
@@ -1852,7 +1866,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                     px += pw + 5;
                 }
 
-                if (selectedModule == m && inspectorOpen && GuiUtil.hover(mx, my, cx + cardW - 26, py - 2, 20, 19)) {
+                if (selectedModule == m && inspectorOpen && GuiUtil.hover(mx, my, cx + cardW - 25, py - 2, 20, 18)) {
                     inspectorOpen = false;
                 } else {
                     selectedModule = m;
@@ -1870,7 +1884,7 @@ public class ClickGuiScreen extends LowCoreScreen {
     private boolean clickBottomDock(Layout l, double mx, double my) {
         List<DockItem> items = dockItems();
         int[] widths = computeDockWidths(items, l.vw - 24);
-        int dockW = 29;
+        int dockW = 21;
         for (int w : widths) dockW += w + 3;
 
         int dx = (l.vw - dockW) / 2;
@@ -1883,7 +1897,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             if (i == DOCK_LEFT.length) ix += 8;
             DockItem item = items.get(i);
             int iw = widths[i];
-            if (GuiUtil.hover(mx, my, ix, dy + 3, iw, dh - 6)) {
+            if (GuiUtil.hover(mx, my, ix, dy + 2, iw, dh - 4)) {
                 if (item.isHudBtn) {
                     hudEditor = true;
                 } else {
@@ -2087,10 +2101,10 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     private boolean clickCosmeticsFrame(Layout l, double mx, double my, int btn) {
-        int fw = Math.min(l.contentW, 640);
-        int fh = Math.min(l.dockY - 26, 350);
+        int fw = Math.min(l.contentW, 540);
+        int fh = Math.min(l.dockY - 20, 296);
         int fx = (l.vw - fw) / 2;
-        int fy = Math.max(12, (l.dockY - fh) / 2);
+        int fy = Math.max(10, (l.dockY - fh) / 2);
 
         if (GuiUtil.hover(mx, my, fx + 14, fy + 14, 22, 22)) {
             activeTab = Tab.ALL;
@@ -2319,7 +2333,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         int cols = rightW >= 250 ? 2 : 1;
         int gap = 9;
         int tileW = cols == 2 ? (rightW - gap) / 2 : rightW;
-        int tileH = Math.min(72, Math.max(50, (gridH - gap * 2) / 3));
+        int tileH = Math.min(68, Math.max(46, (gridH - gap * 2) / 3));
         int tileCount = isSkins ? 5 : 6;
 
         for (int i = 0; i < tileCount; i++) {
@@ -2365,10 +2379,10 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     private boolean clickReplaysFrame(Layout l, double mx, double my) {
-        int fw = Math.min(l.contentW, 640);
-        int fh = Math.min(l.dockY - 26, 350);
+        int fw = Math.min(l.contentW, 540);
+        int fh = Math.min(l.dockY - 20, 296);
         int fx = (l.vw - fw) / 2;
-        int fy = Math.max(12, (l.dockY - fh) / 2);
+        int fy = Math.max(10, (l.dockY - fh) / 2);
 
         if (GuiUtil.hover(mx, my, fx + 14, fy + 14, 22, 22)) {
             activeTab = Tab.ALL;

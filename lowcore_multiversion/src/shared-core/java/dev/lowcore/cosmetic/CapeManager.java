@@ -60,7 +60,11 @@ public final class CapeManager {
     }
 
     public static String status() {
-        return TEXTURE.status();
+        String s = TEXTURE.status();
+        if (enabled() && !hasCape() && "No image".equals(s)) {
+            return "LowCore Default Cape";
+        }
+        return s;
     }
 
     public static String loadedName() {

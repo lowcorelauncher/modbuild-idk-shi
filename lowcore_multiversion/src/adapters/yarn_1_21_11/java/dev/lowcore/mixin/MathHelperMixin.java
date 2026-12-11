@@ -11,15 +11,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public class MathHelperMixin {
     @Inject(method = "sin(D)F", at = @At("HEAD"), cancellable = true, require = 0)
     private static void lowcore$fastSin(double value, CallbackInfoReturnable<Float> cir) {
-        if (OptimizationEngine.useFastMath()) {
-            cir.setReturnValue(OptimizationEngine.fastSin((float) value));
+        if (OptimizationEngine.useFastMath() && !Thread.currentThread().getName().contains("Server")) {
+            cir.setReturnValue(OptimizationEngine.fastSin(value));
         }
     }
 
     @Inject(method = "cos(D)F", at = @At("HEAD"), cancellable = true, require = 0)
     private static void lowcore$fastCos(double value, CallbackInfoReturnable<Float> cir) {
-        if (OptimizationEngine.useFastMath()) {
-            cir.setReturnValue(OptimizationEngine.fastCos((float) value));
+        if (OptimizationEngine.useFastMath() && !Thread.currentThread().getName().contains("Server")) {
+            cir.setReturnValue(OptimizationEngine.fastCos(value));
         }
     }
 }

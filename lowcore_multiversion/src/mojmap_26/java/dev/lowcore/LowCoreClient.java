@@ -15,11 +15,13 @@ import dev.lowcore.gui.ClickGuiScreen;
 import dev.lowcore.gui.GuiUtil;
 import dev.lowcore.gui.RoundedCornerLut;
 import dev.lowcore.gui.ScreenWatermark;
+import dev.lowcore.gui.VersionMenuBridge;
 import dev.lowcore.replay.ReplayEngine;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
@@ -88,6 +90,16 @@ public final class LowCoreClient implements ClientModInitializer {
             ModuleManager.tick(client);
         });
 
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+            if (client != null && !client.isLocalServer()) {
+                ServerData srv = client.getCurrentServer();
+                if (srv != null && srv.ip != null && !srv.ip.isBlank()) {
+                    ConfigManager.recordLastServer(srv.name, srv.ip);
+                    VersionMenuBridge.invalidateRecentServerCache();
+                }
+            }
+        });
+
         HudHook.register();
 
         ClientReceiveMessageEvents.ALLOW_CHAT.register((message, signedMessage, gameProfile, params, timestamp) -> allowChat(message));
@@ -110,10 +122,11 @@ public final class LowCoreClient implements ClientModInitializer {
             int color = tagMod != null ? tagMod.color("color") : 0xFFFFD447;
             String customTag = tagMod != null ? tagMod.text("tag") : "LOWCORE";
             ServerData srv = client.getCurrentServer();
-            if (srv != null && srv.ip != null && !srv.ip.isBlank()) {
+            if (!client.isLocalServer() && srv != null && srv.ip != null && !srv.ip.isBlank()) {
                 ConfigManager.recordLastServer(srv.name, srv.ip);
+                VersionMenuBridge.invalidateRecentServerCache();
             }
-            String serverKey = (srv != null && srv.ip != null && !srv.ip.isBlank()) ? srv.ip : "singleplayer";
+            String serverKey = (!client.isLocalServer() && srv != null && srv.ip != null && !srv.ip.isBlank()) ? srv.ip : "singleplayer";
             int onlineCount = client.getConnection() != null
                     ? client.getConnection().getOnlinePlayers().size()
                     : 1;

@@ -4,9 +4,6 @@
   "package": "dev.lowcore.mixin",
   "compatibilityLevel": "JAVA_21",
   "refmap": "lowcore.refmap.json",
-  "mixins": [
-    "MathHelperMixin"
-  ],
   "client": [
     "BlockEntityRenderDispatcherMixin",
     "CapeVisibleMixin",
@@ -19,6 +16,7 @@
     "LightmapTextureManagerMixin",
     "LivingEntityMixin",
     "LivingEntityRendererAccessor",
+    "MathHelperMixin",
     "MinecraftClientMixin",
     "MouseMixin",
     "NameTagMixin",

@@ -19,8 +19,11 @@ public final class Player3DRenderer {
 
     private final int width;
     private final int height;
+    private final int ssW;
+    private final int ssH;
     private final int[] colorBuf;
-    private final float[] depthBuf;
+    private final int[] ssColorBuf;
+    private final float[] ssDepthBuf;
     private BufferedImage reusableOut;
 
     private double yawRad;
@@ -36,8 +39,11 @@ public final class Player3DRenderer {
     public Player3DRenderer(int width, int height) {
         this.width = width;
         this.height = height;
+        this.ssW = width * 2;
+        this.ssH = height * 2;
         this.colorBuf = new int[width * height];
-        this.depthBuf = new float[width * height];
+        this.ssColorBuf = new int[ssW * ssH];
+        this.ssDepthBuf = new float[ssW * ssH];
     }
 
     /**
@@ -92,8 +98,26 @@ public final class Player3DRenderer {
             float animSeconds,
             int accentGlowArgb
     ) {
-        Arrays.fill(colorBuf, 0);
-        Arrays.fill(depthBuf, Float.MAX_VALUE);
+        return render(skin, slimArms, cape, showCape, accessoryId, accessoryArgb,
+                yawDeg, lookYawDeg, lookPitchDeg, animSeconds, accentGlowArgb, false);
+    }
+
+    public synchronized BufferedImage render(
+            BufferedImage skin,
+            boolean slimArms,
+            BufferedImage cape,
+            boolean showCape,
+            int accessoryId,
+            int accessoryArgb,
+            float yawDeg,
+            float lookYawDeg,
+            float lookPitchDeg,
+            float animSeconds,
+            int accentGlowArgb,
+            boolean wavePose
+    ) {
+        Arrays.fill(ssColorBuf, 0);
+        Arrays.fill(ssDepthBuf, Float.MAX_VALUE);
 
         BufferedImage texSkin = (skin != null && skin.getWidth() >= 64 && skin.getHeight() >= 32)
                 ? skin
@@ -102,9 +126,9 @@ public final class Player3DRenderer {
         this.yawRad = Math.toRadians(yawDeg);
         this.headLookYawRad = Math.toRadians(Math.max(-22f, Math.min(22f, lookYawDeg)));
         this.headLookPitchRad = Math.toRadians(Math.max(-16f, Math.min(16f, lookPitchDeg)));
-        this.cx = width * 0.5;
-        this.cy = height * 0.52;
-        this.focal = height * 1.44;
+        this.cx = ssW * 0.5;
+        this.cy = ssH * 0.52;
+        this.focal = ssH * 1.44;
         this.rimGlowRgb = accentGlowArgb & 0x00FFFFFF;
 
         // Soft world-grounded contact shadow beneath feet
@@ -142,9 +166,29 @@ public final class Player3DRenderer {
                     0, 0, false, true);
         }
 
-        // 3. Arms with natural idle sway
+        // 3. Arms with natural idle sway (and periodic friendly wave on homescreen)
+        float rightArmRx = -(armSw + breath);
+        float rightArmRz = (float) (0.04 + breath * 0.5);
+        if (wavePose) {
+            float cycle = ((animSeconds % 7.0f) + 7.0f) % 7.0f;
+            if (cycle < 2.8f) {
+                float lift;
+                if (cycle < 0.45f) {
+                    float t = cycle / 0.45f;
+                    lift = t * t * (3.0f - 2.0f * t);
+                } else if (cycle < 2.35f) {
+                    lift = 1.0f;
+                } else {
+                    float t = (2.8f - cycle) / 0.45f;
+                    lift = t * t * (3.0f - 2.0f * t);
+                }
+                float waveOsc = (float) Math.sin(cycle * 9.5f) * lift;
+                rightArmRz = 2.42f * lift + waveOsc * 0.34f;
+                rightArmRx = 0.22f * lift;
+            }
+        }
         drawRotatedSkinBox(texSkin, -4 - armW, -8 + bob, -2, armW, 12, 4,
-                -armOffX, -6 + bob, 0, -(armSw + breath), 0, (float) (0.04 + breath * 0.5),
+                -armOffX, -6 + bob, 0, rightArmRx, 0, rightArmRz,
                 44, 20, 40, 20, slimArms ? 47 : 48, 20, slimArms ? 51 : 52, 20, 44, 16, slimArms ? 47 : 48, 16,
                 false, slimArms);
         drawRotatedSkinBox(texSkin, 4, -8 + bob, -2, armW, 12, 4,
@@ -153,7 +197,7 @@ public final class Player3DRenderer {
                 false, slimArms);
         if (texSkin.getHeight() >= texSkin.getWidth()) {
             drawRotatedSkinBox(texSkin, -4 - armW - 0.3f, -8.3f + bob, -2.3f, armW + 0.6f, 12.6f, 4.6f,
-                    -armOffX, -6 + bob, 0, -(armSw + breath), 0, (float) (0.04 + breath * 0.5),
+                    -armOffX, -6 + bob, 0, rightArmRx, 0, rightArmRz,
                     44, 36, 40, 36, slimArms ? 47 : 48, 36, slimArms ? 51 : 52, 36, 44, 32, slimArms ? 47 : 48, 32,
                     true, slimArms);
             drawRotatedSkinBox(texSkin, 3.7f, -8.3f + bob, -2.3f, armW + 0.6f, 12.6f, 4.6f,
@@ -170,12 +214,12 @@ public final class Player3DRenderer {
                 40, 8, 32, 8, 48, 8, 56, 8, 40, 0, 48, 0,
                 0, -8 + bob, 0, true);
 
-        // 5. Cape
+        // 5. Cape (negative X rotation drapes backward behind the torso instead of clipping through legs)
         if (showCape) {
             BufferedImage cp = cape != null ? cape : defaultCapeTex(accentGlowArgb);
             float capeTilt = 0.22f + Math.abs((float) Math.sin(animSeconds * 1.9)) * 0.09f;
-            drawCapeBox(cp, -5, -7.8f + bob, -3.1f, 10, 16, 1.0f,
-                    0, -7.8f + bob, -2.1f, capeTilt);
+            drawCapeBox(cp, -5, -7.8f + bob, -3.2f, 10, 16, 1.0f,
+                    0, -7.8f + bob, -2.15f, -capeTilt);
         }
 
         // 6. Launcher-Matched Textured 3D PRO Accessories (shared geometry + atlas)
@@ -197,8 +241,8 @@ public final class Player3DRenderer {
                     });
         }
 
-        // Anti-aliased silhouette feathering along geometry edges so character sits smoothly on panorama
-        smoothSilhouetteEdges();
+        // Downsample 2x supersampled buffer with premultiplied alpha averaging for smooth anti-aliased edges
+        downsample2x2();
 
         if (reusableOut == null || reusableOut.getWidth() != width || reusableOut.getHeight() != height) {
             reusableOut = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
@@ -217,9 +261,9 @@ public final class Player3DRenderer {
 
     private void drawGroundShadow(int accentGlowArgb, float animSeconds) {
         int baseY = (int) Math.round(cy + (16.4 / 54.0) * focal);
-        int rx = Math.max(16, (int) Math.round((8.2 / 54.0) * focal));
-        int ry = Math.max(5, rx / 4);
-        int cxI = width / 2;
+        int rx = Math.max(32, (int) Math.round((8.2 / 54.0) * focal));
+        int ry = Math.max(10, rx / 4);
+        int cxI = ssW / 2;
         int accR = (accentGlowArgb >>> 16) & 0xFF;
         int accG = (accentGlowArgb >>> 8) & 0xFF;
         int accB = accentGlowArgb & 0xFF;
@@ -227,11 +271,11 @@ public final class Player3DRenderer {
 
         for (int dy = -ry; dy <= ry; dy++) {
             int py = baseY + dy;
-            if (py < 0 || py >= height) continue;
+            if (py < 0 || py >= ssH) continue;
             float ny = (float) dy / ry;
             for (int dx = -rx; dx <= rx; dx++) {
                 int px = cxI + dx;
-                if (px < 0 || px >= width) continue;
+                if (px < 0 || px >= ssW) continue;
                 float nx = (float) dx / rx;
                 float d2 = nx * nx + ny * ny;
                 if (d2 >= 1.0f) continue;
@@ -248,32 +292,44 @@ public final class Player3DRenderer {
                         col = (totalA << 24) | (r << 16) | (g << 8) | b;
                     }
                 }
-                colorBuf[py * width + px] = col;
+                ssColorBuf[py * ssW + px] = col;
             }
         }
     }
 
-    /**
-     * Softens only outer silhouette stair-stepping (never internal seams) for seamless panorama integration.
-     */
-    private void smoothSilhouetteEdges() {
-        for (int y = 1; y < height - 1; y++) {
-            int row = y * width;
-            for (int x = 1; x < width - 1; x++) {
-                int idx = row + x;
-                if (depthBuf[idx] == Float.MAX_VALUE) continue;
-                int emptyNeighbors = 0;
-                if (depthBuf[idx - 1] == Float.MAX_VALUE) emptyNeighbors++;
-                if (depthBuf[idx + 1] == Float.MAX_VALUE) emptyNeighbors++;
-                if (depthBuf[idx - width] == Float.MAX_VALUE) emptyNeighbors++;
-                if (depthBuf[idx + width] == Float.MAX_VALUE) emptyNeighbors++;
-                if (emptyNeighbors > 0) {
-                    int c = colorBuf[idx];
-                    int a = (c >>> 24) & 0xFF;
-                    int softenedA = emptyNeighbors == 1 ? Math.min(a, 224)
-                            : (emptyNeighbors == 2 ? Math.min(a, 182) : Math.min(a, 132));
-                    colorBuf[idx] = (softenedA << 24) | (c & 0x00FFFFFF);
+    private void downsample2x2() {
+        for (int py = 0; py < height; py++) {
+            int row0 = (py * 2) * ssW;
+            int row1 = row0 + ssW;
+            int outRow = py * width;
+            for (int px = 0; px < width; px++) {
+                int sx = px * 2;
+                int c0 = ssColorBuf[row0 + sx];
+                int c1 = ssColorBuf[row0 + sx + 1];
+                int c2 = ssColorBuf[row1 + sx];
+                int c3 = ssColorBuf[row1 + sx + 1];
+
+                int a0 = (c0 >>> 24) & 0xFF;
+                int a1 = (c1 >>> 24) & 0xFF;
+                int a2 = (c2 >>> 24) & 0xFF;
+                int a3 = (c3 >>> 24) & 0xFF;
+                int sumA = a0 + a1 + a2 + a3;
+                if (sumA == 0) {
+                    colorBuf[outRow + px] = 0;
+                    continue;
                 }
+                int outA = (sumA + 2) >> 2;
+                int sumR = ((c0 >>> 16) & 0xFF) * a0 + ((c1 >>> 16) & 0xFF) * a1
+                        + ((c2 >>> 16) & 0xFF) * a2 + ((c3 >>> 16) & 0xFF) * a3;
+                int sumG = ((c0 >>> 8) & 0xFF) * a0 + ((c1 >>> 8) & 0xFF) * a1
+                        + ((c2 >>> 8) & 0xFF) * a2 + ((c3 >>> 8) & 0xFF) * a3;
+                int sumB = (c0 & 0xFF) * a0 + (c1 & 0xFF) * a1
+                        + (c2 & 0xFF) * a2 + (c3 & 0xFF) * a3;
+                int halfA = sumA >> 1;
+                int outR = Math.min(255, (sumR + halfA) / sumA);
+                int outG = Math.min(255, (sumG + halfA) / sumA);
+                int outB = Math.min(255, (sumB + halfA) / sumA);
+                colorBuf[outRow + px] = (outA << 24) | (outR << 16) | (outG << 8) | outB;
             }
         }
     }
@@ -428,9 +484,9 @@ public final class Player3DRenderer {
             int solidColor, float shade, float rimMix, boolean allowTransparency
     ) {
         int minX = Math.max(0, (int) Math.floor(Math.min(x0, Math.min(x1, x2))));
-        int maxX = Math.min(width - 1, (int) Math.ceil(Math.max(x0, Math.max(x1, x2))));
+        int maxX = Math.min(ssW - 1, (int) Math.ceil(Math.max(x0, Math.max(x1, x2))));
         int minY = Math.max(0, (int) Math.floor(Math.min(y0, Math.min(y1, y2))));
-        int maxY = Math.min(height - 1, (int) Math.ceil(Math.max(y0, Math.max(y1, y2))));
+        int maxY = Math.min(ssH - 1, (int) Math.ceil(Math.max(y0, Math.max(y1, y2))));
         double area = edge(x0, y0, x1, y1, x2, y2);
         if (Math.abs(area) < 1e-4) return;
         double invArea = 1.0 / area;
@@ -456,8 +512,8 @@ public final class Player3DRenderer {
 
                 double wSum = w0 * iw0 + w1 * iw1 + w2 * iw2;
                 float depth = (float) (1.0 / wSum);
-                int idx = py * width + px;
-                if (depth >= depthBuf[idx]) continue;
+                int idx = py * ssW + px;
+                if (depth >= ssDepthBuf[idx]) continue;
 
                 int raw;
                 if (tex != null) {
@@ -484,10 +540,10 @@ public final class Player3DRenderer {
                 int shaded = (alpha << 24) | (r << 16) | (g << 8) | b;
 
                 if (allowTransparency && alpha < 245) {
-                    colorBuf[idx] = blendArgb(colorBuf[idx], shaded);
+                    ssColorBuf[idx] = blendArgb(ssColorBuf[idx], shaded);
                 } else {
-                    depthBuf[idx] = depth;
-                    colorBuf[idx] = shaded | 0xFF000000;
+                    ssDepthBuf[idx] = depth;
+                    ssColorBuf[idx] = shaded | 0xFF000000;
                 }
             }
         }

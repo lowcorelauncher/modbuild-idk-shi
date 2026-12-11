@@ -3,9 +3,6 @@
   "minVersion": "0.8",
   "package": "dev.lowcore.mixin",
   "compatibilityLevel": "JAVA_25",
-  "mixins": [
-    "MathHelperMixin"
-  ],
   "client": [
     "AvatarRendererMixin",
     "AvatarRenderStateMixin",
@@ -21,6 +18,7 @@
     "LightTextureMixin",
     "LivingEntityMixin",
     "LivingEntityRendererAccessor",
+    "MathHelperMixin",
     "MinecraftMixin",
     "MouseHandlerMixin",
     "NameTagMixin",

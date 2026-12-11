@@ -315,33 +315,49 @@ public final class GuiUtil {
         ctx.drawTexture(net.minecraft.client.render.RenderLayer::getGuiTextured, texture, x, y, u, v, w, h, rw, rh, tw, th, color);
     }
 
-    private static void drawFourCorners(DrawContext ctx, Identifier texture, int x, int y, int w, int h, int r, int topColor, int botColor) {
-        drawSubTextureTinted(ctx, texture, x, y, r, r, 0f, 0f, 32, 32, 64, 64, topColor);
-        drawSubTextureTinted(ctx, texture, x + w - r, y, r, r, 32f, 0f, 32, 32, 64, 64, topColor);
-        drawSubTextureTinted(ctx, texture, x, y + h - r, r, r, 0f, 32f, 32, 32, 64, 64, botColor);
-        drawSubTextureTinted(ctx, texture, x + w - r, y + h - r, r, r, 32f, 32f, 32, 32, 64, 64, botColor);
+    private static int scaleAlpha(int color, int cov255) {
+        int a = (((color >>> 24) & 0xFF) * cov255 + 127) / 255;
+        if (a <= 0) return 0;
+        return (a << 24) | (color & 0x00FFFFFF);
     }
 
     public static void fillRounded(DrawContext ctx, int x, int y, int w, int h, int radius, int color) {
         if (w <= 0 || h <= 0) return;
         if (((color >>> 24) & 0xFF) == 0) return;
-        int r = Math.min(radius, Math.min(w, h) / 2);
+        int r = Math.min(RoundedCornerLut.MAX_RADIUS, Math.min(radius, Math.min(w, h) / 2));
         if (r <= 1) {
             ctx.fill(x, y, x + w, y + h, color);
             return;
         }
-        if (w == h && r * 2 >= w) {
-            drawSubTextureTinted(ctx, UI_ROUNDED_FILL, x, y, w, h, 0f, 0f, 64, 64, 64, 64, color);
-            return;
-        }
-        if (w > r * 2) {
-            ctx.fill(x + r, y, x + w - r, y + h, color);
+        int[] solid = RoundedCornerLut.SOLID_START[r];
+        int[] aaPx = RoundedCornerLut.AA_PX[r];
+        int[] aaCov = RoundedCornerLut.AA_COV[r];
+        for (int i = 0; i < r; i++) {
+            int s = solid[i];
+            int yTop = y + i;
+            int yBot = y + h - 1 - i;
+            if (x + s < x + w - s) {
+                ctx.fill(x + s, yTop, x + w - s, yTop + 1, color);
+                ctx.fill(x + s, yBot, x + w - s, yBot + 1, color);
+            }
+            int apx = aaPx[i];
+            if (apx >= 0) {
+                int aaCol = scaleAlpha(color, aaCov[i]);
+                if (aaCol != 0) {
+                    int lx = x + apx;
+                    int rx = x + w - 1 - apx;
+                    ctx.fill(lx, yTop, lx + 1, yTop + 1, aaCol);
+                    ctx.fill(lx, yBot, lx + 1, yBot + 1, aaCol);
+                    if (rx != lx) {
+                        ctx.fill(rx, yTop, rx + 1, yTop + 1, aaCol);
+                        ctx.fill(rx, yBot, rx + 1, yBot + 1, aaCol);
+                    }
+                }
+            }
         }
         if (h > r * 2) {
-            ctx.fill(x, y + r, x + r, y + h - r, color);
-            ctx.fill(x + w - r, y + r, x + w, y + h - r, color);
+            ctx.fill(x, y + r, x + w, y + h - r, color);
         }
-        drawFourCorners(ctx, UI_ROUNDED_FILL, x, y, w, h, r, color, color);
     }
 
     public static void fillRoundedGradient(DrawContext ctx, int x, int y, int w, int h, int radius, int topColor, int bottomColor) {
@@ -350,32 +366,67 @@ public final class GuiUtil {
             fillRounded(ctx, x, y, w, h, radius, topColor);
             return;
         }
-        int r = Math.min(radius, Math.min(w, h) / 2);
+        int r = Math.min(RoundedCornerLut.MAX_RADIUS, Math.min(radius, Math.min(w, h) / 2));
         if (r <= 1) {
-            int midY = y + h / 2;
-            ctx.fill(x, y, x + w, midY, topColor);
-            ctx.fill(x, midY, x + w, y + h, bottomColor);
+            int bands = Math.min(h, 16);
+            for (int b = 0; b < bands; b++) {
+                int sy0 = y + (b * h) / bands;
+                int sy1 = y + ((b + 1) * h) / bands;
+                if (sy1 > sy0) {
+                    ctx.fill(x, sy0, x + w, sy1, lerpColor(topColor, bottomColor, (b + 0.5f) / bands));
+                }
+            }
             return;
         }
-        if (w > r * 2) {
-            ctx.fill(x + r, y, x + w - r, y + r, topColor);
-            ctx.fill(x + r, y + h - r, x + w - r, y + h, bottomColor);
+        int[] solid = RoundedCornerLut.SOLID_START[r];
+        int[] aaPx = RoundedCornerLut.AA_PX[r];
+        int[] aaCov = RoundedCornerLut.AA_COV[r];
+        for (int i = 0; i < r; i++) {
+            int s = solid[i];
+            int yTop = y + i;
+            int yBot = y + h - 1 - i;
+            int colTop = lerpColor(topColor, bottomColor, (i + 0.5f) / h);
+            int colBot = lerpColor(topColor, bottomColor, (h - 0.5f - i) / h);
+            if (x + s < x + w - s) {
+                ctx.fill(x + s, yTop, x + w - s, yTop + 1, colTop);
+                ctx.fill(x + s, yBot, x + w - s, yBot + 1, colBot);
+            }
+            int apx = aaPx[i];
+            if (apx >= 0) {
+                int aaTop = scaleAlpha(colTop, aaCov[i]);
+                int aaBot = scaleAlpha(colBot, aaCov[i]);
+                int lx = x + apx;
+                int rx = x + w - 1 - apx;
+                if (aaTop != 0) {
+                    ctx.fill(lx, yTop, lx + 1, yTop + 1, aaTop);
+                    if (rx != lx) ctx.fill(rx, yTop, rx + 1, yTop + 1, aaTop);
+                }
+                if (aaBot != 0) {
+                    ctx.fill(lx, yBot, lx + 1, yBot + 1, aaBot);
+                    if (rx != lx) ctx.fill(rx, yBot, rx + 1, yBot + 1, aaBot);
+                }
+            }
         }
         int midY0 = y + r;
         int midY1 = y + h - r;
-        if (midY1 > midY0) {
-            int midH = midY1 - midY0;
-            int split = midY0 + midH / 2;
-            ctx.fill(x, midY0, x + w, split, lerpColor(topColor, bottomColor, 0.35f));
-            ctx.fill(x, split, x + w, midY1, lerpColor(topColor, bottomColor, 0.72f));
+        int midH = midY1 - midY0;
+        if (midH > 0) {
+            int bands = Math.min(midH, 20);
+            for (int b = 0; b < bands; b++) {
+                int sy0 = midY0 + (b * midH) / bands;
+                int sy1 = midY0 + ((b + 1) * midH) / bands;
+                if (sy1 > sy0) {
+                    float midRel = ((sy0 + sy1) * 0.5f - y) / h;
+                    ctx.fill(x, sy0, x + w, sy1, lerpColor(topColor, bottomColor, midRel));
+                }
+            }
         }
-        drawFourCorners(ctx, UI_ROUNDED_FILL, x, y, w, h, r, topColor, bottomColor);
     }
 
     public static void drawRoundedBorder(DrawContext ctx, int x, int y, int w, int h, int radius, int color) {
         if (w <= 2 || h <= 2) return;
         if (((color >>> 24) & 0xFF) == 0) return;
-        int r = Math.min(radius, Math.min(w, h) / 2);
+        int r = Math.min(RoundedCornerLut.MAX_RADIUS, Math.min(radius, Math.min(w, h) / 2));
         if (r <= 1) {
             border(ctx, x, y, w, h, color);
             return;
@@ -388,13 +439,47 @@ public final class GuiUtil {
             ctx.fill(x, y + r, x + 1, y + h - r, color);
             ctx.fill(x + w - 1, y + r, x + w, y + h - r, color);
         }
-        drawFourCorners(ctx, UI_ROUNDED_BORDER, x, y, w, h, r, color, color);
+        int[] bPx = RoundedCornerLut.BORDER_PX[r];
+        int[] bCov = RoundedCornerLut.BORDER_COV[r];
+        int[] baPx = RoundedCornerLut.BORDER_AA_PX[r];
+        int[] baCov = RoundedCornerLut.BORDER_AA_COV[r];
+        for (int i = 0; i < r; i++) {
+            int yTop = y + i;
+            int yBot = y + h - 1 - i;
+            int px = bPx[i];
+            if (px >= 0) {
+                int col = scaleAlpha(color, bCov[i]);
+                if (col != 0) {
+                    int lx = x + px;
+                    int rx = x + w - 1 - px;
+                    ctx.fill(lx, yTop, lx + 1, yTop + 1, col);
+                    ctx.fill(lx, yBot, lx + 1, yBot + 1, col);
+                    if (rx != lx) {
+                        ctx.fill(rx, yTop, rx + 1, yTop + 1, col);
+                        ctx.fill(rx, yBot, rx + 1, yBot + 1, col);
+                    }
+                }
+            }
+            int apx = baPx[i];
+            if (apx >= 0) {
+                int col = scaleAlpha(color, baCov[i]);
+                if (col != 0) {
+                    int lx = x + apx;
+                    int rx = x + w - 1 - apx;
+                    ctx.fill(lx, yTop, lx + 1, yTop + 1, col);
+                    ctx.fill(lx, yBot, lx + 1, yBot + 1, col);
+                    if (rx != lx) {
+                        ctx.fill(rx, yTop, rx + 1, yTop + 1, col);
+                        ctx.fill(rx, yBot, rx + 1, yBot + 1, col);
+                    }
+                }
+            }
+        }
     }
 
     public static void fillCircle(DrawContext ctx, int cx, int cy, int radius, int color) {
         if (radius <= 0 || ((color >>> 24) & 0xFF) == 0) return;
-        int d = radius * 2;
-        drawSubTextureTinted(ctx, UI_ROUNDED_FILL, cx - radius, cy - radius, d, d, 0f, 0f, 64, 64, 64, 64, color);
+        fillRounded(ctx, cx - radius, cy - radius, radius * 2, radius * 2, radius, color);
     }
 
     public static void drawSmoothLine(DrawContext ctx, float x0, float y0, float x1, float y1, int color) {
@@ -422,8 +507,40 @@ public final class GuiUtil {
     }
 
     public static void drawSmoothGlass(DrawContext ctx, Theme t, int x, int y, int w, int h, int radius, int alphaVal, int rimColor) {
-        fillRounded(ctx, x, y, w, h, radius, alpha(t.panel, alphaVal));
-        drawRoundedBorder(ctx, x, y, w, h, radius, rimColor);
+        int style = ConfigManager.mainMenuStyle();
+        int effRadius = (style == 2) ? Math.min(5, radius) : radius;
+        if (style == 1) {
+            int glassA = t.light
+                    ? Math.max(96, Math.min(182, (alphaVal * 66) / 100))
+                    : Math.max(58, Math.min(148, (alphaVal * 52) / 100));
+            int topTint = t.light
+                    ? lerpColor(alpha(t.panel, glassA), alpha(0xFFFFFFFF, Math.min(220, glassA + 32)), 0.34f)
+                    : lerpColor(alpha(t.panel, glassA), alpha(0xFFFFFFFF, Math.min(180, glassA + 18)), 0.14f);
+            int botTint = alpha(t.panelBottom, Math.max(46, glassA - 14));
+            fillRoundedGradient(ctx, x, y, w, h, effRadius, topTint, botTint);
+            if (w > effRadius * 2 + 6 && h > 10) {
+                int specH = Math.max(4, Math.min(16, h / 4));
+                fillRoundedGradient(ctx, x + 1, y + 1, w - 2, specH, Math.max(2, effRadius - 1),
+                        t.light ? 0x52FFFFFF : 0x22FFFFFF, 0x00FFFFFF);
+                ctx.fill(x + Math.max(effRadius, 4), y + 1, x + w - Math.max(effRadius, 4), y + 2,
+                        t.light ? 0xA8FFFFFF : 0x3CFFFFFF);
+            }
+            int glassRim = lerpColor(rimColor, t.light ? 0xD8FFFFFF : 0x70FFFFFF, 0.38f);
+            drawRoundedBorder(ctx, x, y, w, h, effRadius, glassRim);
+        } else if (style == 2) {
+            int minA = Math.min(246, alphaVal + (t.light ? 16 : 28));
+            fillRounded(ctx, x, y, w, h, effRadius, alpha(t.panel, minA));
+            drawRoundedBorder(ctx, x, y, w, h, effRadius, t.border);
+        } else {
+            int topCol = alpha(t.panel, alphaVal);
+            int botCol = alpha(t.panelBottom, Math.min(255, alphaVal + (t.light ? 6 : 10)));
+            fillRoundedGradient(ctx, x, y, w, h, effRadius, topCol, botCol);
+            if (w > effRadius * 2 + 6 && h > 10) {
+                ctx.fill(x + Math.max(effRadius, 4), y + 1, x + w - Math.max(effRadius, 4), y + 2,
+                        t.light ? 0x8AFFFFFF : 0x24FFFFFF);
+            }
+            drawRoundedBorder(ctx, x, y, w, h, effRadius, rimColor);
+        }
     }
 
     public static void border(DrawContext ctx, int x, int y, int w, int h, int color) {

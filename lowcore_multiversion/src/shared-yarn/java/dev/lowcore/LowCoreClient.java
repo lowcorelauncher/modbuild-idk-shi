@@ -14,11 +14,13 @@ import dev.lowcore.gui.ClickGuiScreen;
 import dev.lowcore.gui.GuiUtil;
 import dev.lowcore.gui.RoundedCornerLut;
 import dev.lowcore.gui.ScreenWatermark;
+import dev.lowcore.gui.VersionMenuBridge;
 import dev.lowcore.replay.ReplayEngine;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.client.network.ServerInfo;
@@ -87,6 +89,16 @@ public final class LowCoreClient implements ClientModInitializer {
             ModuleManager.tick(client);
         });
 
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+            if (client != null && !client.isInSingleplayer()) {
+                ServerInfo srv = client.getCurrentServerEntry();
+                if (srv != null && srv.address != null && !srv.address.isBlank()) {
+                    ConfigManager.recordLastServer(srv.name, srv.address);
+                    VersionMenuBridge.invalidateRecentServerCache();
+                }
+            }
+        });
+
         HudHook.register();
 
         ClientReceiveMessageEvents.ALLOW_CHAT.register((message, signedMessage, sender, params, timestamp) -> allowChat(message));
@@ -109,10 +121,11 @@ public final class LowCoreClient implements ClientModInitializer {
             int color = tagMod != null ? tagMod.color("color") : 0xFFFFD447;
             String customTag = tagMod != null ? tagMod.text("tag") : "LOWCORE";
             ServerInfo srv = client.getCurrentServerEntry();
-            if (srv != null && srv.address != null && !srv.address.isBlank()) {
+            if (!client.isInSingleplayer() && srv != null && srv.address != null && !srv.address.isBlank()) {
                 ConfigManager.recordLastServer(srv.name, srv.address);
+                VersionMenuBridge.invalidateRecentServerCache();
             }
-            String serverKey = (srv != null && srv.address != null && !srv.address.isBlank()) ? srv.address : "singleplayer";
+            String serverKey = (!client.isInSingleplayer() && srv != null && srv.address != null && !srv.address.isBlank()) ? srv.address : "singleplayer";
             int onlineCount = client.getNetworkHandler() != null
                     ? client.getNetworkHandler().getPlayerList().size()
                     : 1;

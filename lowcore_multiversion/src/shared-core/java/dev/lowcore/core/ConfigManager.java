@@ -350,7 +350,14 @@ public final class ConfigManager {
         if (cleanAddr.equals(lastServerAddress) && cleanName.equals(lastServerName)) return;
         lastServerAddress = cleanAddr;
         lastServerName = cleanName;
-        if (!loading) save();
+        if (!loading) {
+            save();
+            dirty = false;
+            String json = buildConfigJson();
+            if (json != null) {
+                IO_EXECUTOR.execute(() -> writeJsonToDisk(json));
+            }
+        }
     }
 
     public static boolean isMainMenuShowPlayer() {

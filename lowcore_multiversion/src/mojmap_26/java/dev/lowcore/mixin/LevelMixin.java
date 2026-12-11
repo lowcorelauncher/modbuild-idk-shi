@@ -14,6 +14,7 @@ public class LevelMixin {
     @Inject(method = {"getOverworldClockTime()J", "getDefaultClockTime()J"},
             at = @At("RETURN"), cancellable = true, require = 0)
     private void lowcore$timeOfDay(CallbackInfoReturnable<Long> info) {
+        if (!((Object) this instanceof net.minecraft.client.multiplayer.ClientLevel)) return;
         Module time = ModuleManager.get("time_changer");
         if (time == null || !time.enabled) return;
         int mode = time.setting("mode").getInt();
@@ -30,12 +31,14 @@ public class LevelMixin {
 
     @Inject(method = "getRainLevel(F)F", at = @At("HEAD"), cancellable = true, require = 0)
     private void lowcore$rainLevel(float delta, CallbackInfoReturnable<Float> info) {
+        if (!((Object) this instanceof net.minecraft.client.multiplayer.ClientLevel)) return;
         float override = OptimizationEngine.weatherOverrideRain();
         if (override >= 0f) info.setReturnValue(override);
     }
 
     @Inject(method = "getThunderLevel(F)F", at = @At("HEAD"), cancellable = true, require = 0)
     private void lowcore$thunderLevel(float delta, CallbackInfoReturnable<Float> info) {
+        if (!((Object) this instanceof net.minecraft.client.multiplayer.ClientLevel)) return;
         float override = OptimizationEngine.weatherOverrideThunder();
         if (override >= 0f) info.setReturnValue(override);
     }

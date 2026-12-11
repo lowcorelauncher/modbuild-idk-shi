@@ -6,7 +6,7 @@ package dev.lowcore.gui;
  * while preserving smooth anti-aliased rounded corners, borders, and circles.
  */
 public final class RoundedCornerLut {
-    public static final int MAX_RADIUS = 24;
+    public static final int MAX_RADIUS = 32;
 
     // For each radius r in [1..MAX_RADIUS] and row i in [0..r-1]:
     // solidStart[r][i] = first fully-opaque pixel column from the corner edge

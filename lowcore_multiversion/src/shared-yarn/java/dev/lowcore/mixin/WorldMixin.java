@@ -13,6 +13,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public class WorldMixin {
     @Inject(method = "getTimeOfDay()J", at = @At("RETURN"), cancellable = true, require = 0)
     private void lowcore$timeOfDay(CallbackInfoReturnable<Long> info) {
+        if (!((Object) this instanceof net.minecraft.client.world.ClientWorld)) return;
         Module time = ModuleManager.get("time_changer");
         if (time == null || !time.enabled) return;
         int mode = time.setting("mode").getInt();
@@ -29,12 +30,14 @@ public class WorldMixin {
 
     @Inject(method = "getRainGradient(F)F", at = @At("HEAD"), cancellable = true, require = 0)
     private void lowcore$rainGradient(float delta, CallbackInfoReturnable<Float> info) {
+        if (!((Object) this instanceof net.minecraft.client.world.ClientWorld)) return;
         float override = OptimizationEngine.weatherOverrideRain();
         if (override >= 0f) info.setReturnValue(override);
     }
 
     @Inject(method = "getThunderGradient(F)F", at = @At("HEAD"), cancellable = true, require = 0)
     private void lowcore$thunderGradient(float delta, CallbackInfoReturnable<Float> info) {
+        if (!((Object) this instanceof net.minecraft.client.world.ClientWorld)) return;
         float override = OptimizationEngine.weatherOverrideThunder();
         if (override >= 0f) info.setReturnValue(override);
     }

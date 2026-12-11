@@ -111,7 +111,7 @@ public final class VersionMenuBridge {
 
     public static RecentServer recentServer() {
         long now = System.currentTimeMillis();
-        if (now - lastRecentCheckMs < 3000L) {
+        if (now - lastRecentCheckMs < 1000L) {
             return cachedRecentServer;
         }
         lastRecentCheckMs = now;

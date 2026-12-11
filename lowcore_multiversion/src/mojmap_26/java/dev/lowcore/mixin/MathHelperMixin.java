@@ -11,28 +11,28 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public class MathHelperMixin {
     @Inject(method = "sin(D)F", at = @At("HEAD"), cancellable = true, require = 0)
     private static void lowcore$fastSinDouble(double value, CallbackInfoReturnable<Float> cir) {
-        if (OptimizationEngine.useFastMath()) {
-            cir.setReturnValue(OptimizationEngine.fastSin((float) value));
+        if (OptimizationEngine.useFastMath() && !Thread.currentThread().getName().contains("Server")) {
+            cir.setReturnValue(OptimizationEngine.fastSin(value));
         }
     }
 
     @Inject(method = "cos(D)F", at = @At("HEAD"), cancellable = true, require = 0)
     private static void lowcore$fastCosDouble(double value, CallbackInfoReturnable<Float> cir) {
-        if (OptimizationEngine.useFastMath()) {
-            cir.setReturnValue(OptimizationEngine.fastCos((float) value));
+        if (OptimizationEngine.useFastMath() && !Thread.currentThread().getName().contains("Server")) {
+            cir.setReturnValue(OptimizationEngine.fastCos(value));
         }
     }
 
     @Inject(method = "sin(F)F", at = @At("HEAD"), cancellable = true, require = 0)
     private static void lowcore$fastSinFloat(float value, CallbackInfoReturnable<Float> cir) {
-        if (OptimizationEngine.useFastMath()) {
+        if (OptimizationEngine.useFastMath() && !Thread.currentThread().getName().contains("Server")) {
             cir.setReturnValue(OptimizationEngine.fastSin(value));
         }
     }
 
     @Inject(method = "cos(F)F", at = @At("HEAD"), cancellable = true, require = 0)
     private static void lowcore$fastCosFloat(float value, CallbackInfoReturnable<Float> cir) {
-        if (OptimizationEngine.useFastMath()) {
+        if (OptimizationEngine.useFastMath() && !Thread.currentThread().getName().contains("Server")) {
             cir.setReturnValue(OptimizationEngine.fastCos(value));
         }
     }

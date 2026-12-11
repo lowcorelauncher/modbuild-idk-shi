@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Zero-overhead client optimization engine:
  * - O(1) volatile primitive caches refreshed once per tick
- * - Compact L1-cache-friendly 4096-entry FastMath sin/cos lookup table
+ * - Compact L1-cache-friendly 65536-entry FastMath sin/cos lookup table
  * - Zero-allocation 3D DDA Wall-Occlusion culling (Entities + Block Entities) with primitive ring cache
  * - Entity, Dropped-Item render cap, Sign culling, Behind-Camera cone, and Frustum culling
  * - Pre-allocation particle distance culling + ambient particle culling + per-tick burst cap
@@ -42,9 +42,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class OptimizationEngine {
     public static final boolean SODIUM_LOADED = FabricLoader.getInstance().isModLoaded("sodium");
 
-    private static final int LUT_SIZE = 4096;
+    private static final int LUT_SIZE = 65536;
     private static final int LUT_MASK = LUT_SIZE - 1;
     private static final float RAD_TO_INDEX = LUT_SIZE / (float) (Math.PI * 2.0);
+    private static final double RAD_TO_INDEX_D = LUT_SIZE / (Math.PI * 2.0);
     private static final float[] SIN_LUT = new float[LUT_SIZE];
 
     // Zero-allocation open-addressed occlusion cache (power-of-two size)
@@ -182,11 +183,19 @@ public final class OptimizationEngine {
     }
 
     public static float fastSin(float rad) {
-        return SIN_LUT[(int) (rad * RAD_TO_INDEX) & LUT_MASK];
+        return SIN_LUT[(int) Math.floor(rad * RAD_TO_INDEX) & LUT_MASK];
     }
 
     public static float fastCos(float rad) {
-        return SIN_LUT[(int) (rad * RAD_TO_INDEX + (LUT_SIZE >> 2)) & LUT_MASK];
+        return SIN_LUT[(int) Math.floor(rad * RAD_TO_INDEX + (LUT_SIZE >> 2)) & LUT_MASK];
+    }
+
+    public static float fastSin(double rad) {
+        return SIN_LUT[(int) ((long) Math.floor(rad * RAD_TO_INDEX_D) & LUT_MASK)];
+    }
+
+    public static float fastCos(double rad) {
+        return SIN_LUT[(int) (((long) Math.floor(rad * RAD_TO_INDEX_D) + (LUT_SIZE >> 2)) & LUT_MASK)];
     }
 
     // ---- O(1) Zero-Allocation Hot-Path Queries ----
