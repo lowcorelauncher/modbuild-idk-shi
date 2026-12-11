@@ -3,7 +3,7 @@ package dev.lowcore.client;
 import dev.lowcore.core.ConfigManager;
 import dev.lowcore.core.LauncherGuard;
 import dev.lowcore.cosmetic.LowCoreCosmeticGeometry;
-import dev.lowcore.mixin.LowCorePlayerState;
+import dev.lowcore.cosmetic.LowCorePlayerState;
 import net.minecraft.client.render.OverlayTexture;
 import net.minecraft.client.render.RenderLayers;
 import net.minecraft.client.render.command.OrderedRenderCommandQueue;

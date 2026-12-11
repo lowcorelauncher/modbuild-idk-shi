@@ -2,6 +2,7 @@ package dev.lowcore.mixin;
 
 import dev.lowcore.client.LowCore3dCosmeticFeature;
 import dev.lowcore.cosmetic.CapeManager;
+import dev.lowcore.cosmetic.LowCorePlayerState;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.AbstractClientPlayerEntity;
 import net.minecraft.client.render.entity.EntityRendererFactory;

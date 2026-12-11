@@ -5,7 +5,7 @@ import com.mojang.math.Axis;
 import dev.lowcore.core.ConfigManager;
 import dev.lowcore.core.LauncherGuard;
 import dev.lowcore.cosmetic.LowCoreCosmeticGeometry;
-import dev.lowcore.mixin.LowCorePlayerState;
+import dev.lowcore.cosmetic.LowCorePlayerState;
 import net.minecraft.client.model.player.PlayerModel;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.RenderLayerParent;

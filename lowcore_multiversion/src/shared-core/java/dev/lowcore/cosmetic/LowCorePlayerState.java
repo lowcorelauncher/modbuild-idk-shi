@@ -1,4 +1,4 @@
-package dev.lowcore.mixin;
+package dev.lowcore.cosmetic;
 
 /** Duck interface attached to PlayerEntityRenderState / AvatarRenderState to identify the local player cleanly. */
 public interface LowCorePlayerState {

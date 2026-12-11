@@ -1,5 +1,6 @@
 package dev.lowcore.mixin;
 
+import dev.lowcore.cosmetic.LowCorePlayerState;
 import net.minecraft.client.render.entity.state.PlayerEntityRenderState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
