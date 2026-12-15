@@ -292,8 +292,9 @@ class ChristmasLightsOverlay(QWidget):
         if par is None:
             return
         w = max(0, par.width())
-        if self.x() != 0 or self.y() != 0 or self.width() != w or self.height() != self._band_h:
-            self.setGeometry(0, 0, w, self._band_h)
+        h = min(self._band_h, max(0, par.height()))
+        if self.x() != 0 or self.y() != 0 or self.width() != w or self.height() != h:
+            self.setGeometry(0, 0, w, h)
         self.raise_()
 
     def showEvent(self, event) -> None:
@@ -814,12 +815,19 @@ class _AnimatedDropdownPopup(QFrame):
         self._clear_host_resize_drag()
         super().hideEvent(event)
 
+    def showEvent(self, event) -> None:
+        self._clear_host_resize_drag()
+        super().showEvent(event)
+
     def closeEvent(self, event) -> None:
         if self._owner is not None:
             self._owner._last_close_ts = time.monotonic()
         self._clear_host_resize_drag()
         self.closed.emit()
         super().closeEvent(event)
+
+
+AnimatedDropdownPopup = _AnimatedDropdownPopup
 
 
 class AnimatedDropdown(QPushButton):

@@ -96,6 +96,7 @@ from PyQt6.QtWidgets import (
 
 from ui.shell_overlays import (
     AnimatedDropdown,
+    AnimatedDropdownPopup,
     ChristmasLightsOverlay,
     InAppModalOverlay,
     InAppToast,
@@ -2115,12 +2116,15 @@ class SmoothNavTab(QPushButton):
         accent: str,
         icon_kind: str = "",
         hover_accent: Optional[str] = None,
+        has_arrow: bool = False,
         parent: Optional[QWidget] = None,
     ):
         super().__init__(text, parent)
         self._accent = accent
         self._hover_accent = hover_accent
         self._icon_kind = icon_kind
+        self._has_arrow = has_arrow
+        self._popup_open = False
         self._icon_px = 13
         self._text_col = "#F8FAFC"
         self._sub_col = "#8B98A9"
@@ -2141,10 +2145,11 @@ class SmoothNavTab(QPushButton):
         multi = len(lines) > 1
         fm = QFontMetrics(_make_font(8 if multi else 9, 700))
         tw = max(fm.horizontalAdvance(ln) for ln in lines)
+        arrow_w = 13 if self._has_arrow else 0
         if self._icon_kind:
-            w = self._icon_px + 5 + tw + 14
+            w = self._icon_px + 5 + tw + arrow_w + 16
         else:
-            w = tw + 18
+            w = tw + arrow_w + 18
         return QSize(max(48, w), 38)
 
     def minimumSizeHint(self) -> QSize:
@@ -2154,6 +2159,10 @@ class SmoothNavTab(QPushButton):
         self._accent = accent
         self._text_col = text_col
         self._sub_col = sub_col
+        self.update()
+
+    def set_popup_open(self, opened: bool) -> None:
+        self._popup_open = bool(opened)
         self.update()
 
     def set_active(self, active: bool) -> None:
@@ -2196,21 +2205,33 @@ class SmoothNavTab(QPushButton):
 
         lines = [ln for ln in self.text().split("\n") if ln] or [self.text()]
         multi = len(lines) > 1
-        font = _make_font(8 if multi else 9, 700 if self._active else 600)
+        font = _make_font(8 if multi else 9, 700 if (self._active or self._popup_open) else 600)
         p.setFont(font)
         p.setPen(QColor(txt_col_str))
 
+        arrow_w = 11 if self._has_arrow else 0
         if self._icon_kind:
             fm = QFontMetrics(font)
             tw = max(fm.horizontalAdvance(ln) for ln in lines)
             gap = 5
-            total_w = self._icon_px + gap + tw
+            total_w = self._icon_px + gap + tw + (4 + arrow_w if arrow_w else 0)
             start_x = (r.width() - total_w) / 2.0
             ico_y = (r.height() - self._icon_px) / 2.0
             pm = make_vector_pixmap(self._icon_kind, ico_col_str, self._icon_px)
             p.drawPixmap(QRectF(start_x, ico_y, self._icon_px, self._icon_px), pm, QRectF(pm.rect()))
             txt_rect = QRectF(start_x + self._icon_px + gap, 1.0 if multi else 0.0, tw + 4.0, float(r.height()) - (3.0 if multi else 0.0))
             p.drawText(txt_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
+            if self._has_arrow:
+                ax = start_x + self._icon_px + gap + tw + 6.0
+                ay = r.height() / 2.0 + (-1.5 if not self._popup_open else 1.5)
+                dy = 3.2 if not self._popup_open else -3.2
+                ap = QPainterPath()
+                ap.moveTo(ax - 3.2, ay)
+                ap.lineTo(ax, ay + dy)
+                ap.lineTo(ax + 3.2, ay)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(QColor(ico_col_str), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                p.drawPath(ap)
         else:
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.text())
 
@@ -6266,6 +6287,7 @@ class LowCoreShellWindow(QMainWindow):
         self.logo_lbl = QLabel()
         self.logo_lbl.setFixedSize(36, 36)
         self.logo_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.logo_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.logo_lbl.setPixmap(
             load_lowcore_logo(36, christmas=ThemeManager.should_use_christmas_logo(self._active_theme_name))
         )
@@ -6274,6 +6296,7 @@ class LowCoreShellWindow(QMainWindow):
         self.wordmark_lbl = QLabel("LOWCORE")
         self.wordmark_lbl.setFont(_make_font(15, 800, letter_spacing=2.4))
         self.wordmark_lbl.setStyleSheet("color: #F8FAFC; background: transparent;")
+        self.wordmark_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         brand_l.addWidget(self.wordmark_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.holiday_pill = QLabel("❄ Holiday")
@@ -6281,6 +6304,7 @@ class LowCoreShellWindow(QMainWindow):
         self.holiday_pill.setFixedHeight(22)
         self.holiday_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.holiday_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.holiday_pill.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.holiday_pill.setStyleSheet(
             "background: rgba(225, 29, 72, 0.22); color: #FDE68A; "
             "border: 1px solid rgba(225, 29, 72, 0.52); border-radius: 7px; padding: 0px 9px;"
@@ -6297,36 +6321,42 @@ class LowCoreShellWindow(QMainWindow):
         nav_wrap.setStyleSheet("QWidget#navWrap { background: transparent; }")
         nav_l = QHBoxLayout(nav_wrap)
         nav_l.setContentsMargins(0, 0, 0, 0)
-        nav_l.setSpacing(2)
+        nav_l.setSpacing(6)
 
         self.nav_tabs: List[SmoothNavTab] = []
-        nav_items = (
-            ("Home", "home"),
-            ("Instances", "instances"),
-            ("Mod Hub", "modhub"),
-            ("Wardrobe", "wardrobe"),
-            ("Stats", "stats"),
-            ("Replays", "replays"),
-            ("Console", "terminal"),
-            ("Premium\n& Donations", "crown"),
+        primary_before = (
+            ("Home", "home", 0),
+            ("Instances", "instances", 1),
+            ("Mod Hub", "modhub", 2),
+            ("Wardrobe", "wardrobe", 3),
         )
-        self._nav_stack_indices = [0, 1, 2, 3, 4, 8, 5, 6]
-        for idx, (label, icon_kind) in enumerate(nav_items):
-            stack_idx = self._nav_stack_indices[idx]
+        self._nav_stack_indices = [0, 1, 2, 3, 6]
+        for label, icon_kind, stack_idx in primary_before:
             tab = SmoothNavTab(label, self._accent, icon_kind=icon_kind)
             tab.clicked.connect(lambda _chk=False, i=stack_idx: self._switch_tab(i))
             self.nav_tabs.append(tab)
             nav_l.addWidget(tab)
 
-        self.discord_nav_btn = SmoothNavTab(
-            "Discord",
-            "#5865F2",
-            icon_kind="discord",
-            hover_accent="#5865F2",
+        self._tools_popup: Optional[AnimatedDropdownPopup] = None
+        self._tools_suppress_until: float = 0.0
+        self.tools_nav_btn = SmoothNavTab(
+            "Tools",
+            self._accent,
+            icon_kind="grid",
+            has_arrow=True,
         )
-        self.discord_nav_btn.setToolTip("Join the official LowCore Discord community")
-        self.discord_nav_btn.clicked.connect(self._open_discord_community)
-        nav_l.addWidget(self.discord_nav_btn)
+        self.tools_nav_btn.setToolTip("Stats, Replay Vault & Live Console")
+        self.tools_nav_btn.clicked.connect(self._open_tools_menu)
+        nav_l.addWidget(self.tools_nav_btn)
+
+        prem_tab = SmoothNavTab("Premium\n& Donations", self._accent, icon_kind="crown")
+        prem_tab.clicked.connect(lambda _chk=False: self._switch_tab(6))
+        self.nav_tabs.append(prem_tab)
+        nav_l.addWidget(prem_tab)
+
+        lay.addWidget(nav_wrap)
+
+        lay.addStretch(1)
 
         self.contact_btn = SmoothNavTab(
             "Contact Us",
@@ -6335,11 +6365,17 @@ class LowCoreShellWindow(QMainWindow):
         )
         self.contact_btn.setToolTip("Contact LowCore Support")
         self.contact_btn.clicked.connect(self._open_contact_modal)
-        nav_l.addWidget(self.contact_btn)
+        lay.addWidget(self.contact_btn)
 
-        lay.addWidget(nav_wrap)
-
-        lay.addStretch(1)
+        self.discord_nav_btn = IconTileButton(
+            "discord",
+            "Join the official LowCore Discord community",
+            size=34,
+            icon_px=16,
+        )
+        self.discord_nav_btn.set_accent("#5865F2")
+        self.discord_nav_btn.clicked.connect(self._open_discord_community)
+        lay.addWidget(self.discord_nav_btn)
 
         self.btn_alerts = IconTileButton("bell", "Notifications & Changelog", size=34, icon_px=16)
         self.btn_alerts.set_dot(True)
@@ -6993,7 +7029,7 @@ class LowCoreShellWindow(QMainWindow):
         root.setSpacing(14)
 
         ctrl = QHBoxLayout()
-        ctrl.setSpacing(8)
+        ctrl.setSpacing(10)
 
         title = QLabel("Mod Hub")
         title.setFont(_make_font(20, 800))
@@ -7024,28 +7060,7 @@ class LowCoreShellWindow(QMainWindow):
         miw_l.addWidget(self.mod_inst_cb)
         ctrl.addWidget(self.mod_inst_wrap)
 
-        # Content type selector (Mods / Shaders / Resource Packs)
-        self._type_btns: Dict[str, QPushButton] = {}
-        for ptype, label in (("mod", "Mods"), ("shader", "Shaders"), ("resourcepack", "Packs")):
-            b = QPushButton(label)
-            b.setObjectName("segBtnActive" if ptype == self._mod_type else "segBtn")
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda _c=False, pt=ptype: self._set_mod_type(pt))
-            self._type_btns[ptype] = b
-            ctrl.addWidget(b)
-
         ctrl.addStretch()
-
-        self.mod_search_in = QLineEdit()
-        self.mod_search_in.setPlaceholderText("Search optimization, PvP, shaders...")
-        self.mod_search_in.setFixedWidth(230)
-        self.mod_search_in.returnPressed.connect(lambda: self._fetch_mods(reset=True))
-        ctrl.addWidget(self.mod_search_in)
-
-        btn_go = IconTileButton("search", "Search Modrinth", size=34, icon_px=16)
-        btn_go.clicked.connect(lambda: self._fetch_mods(reset=True))
-        self.btn_mod_search = btn_go
-        ctrl.addWidget(btn_go)
 
         self.btn_src_modrinth = QPushButton("Modrinth")
         self.btn_src_modrinth.setObjectName("segBtnActive")
@@ -7066,6 +7081,34 @@ class LowCoreShellWindow(QMainWindow):
         ctrl.addWidget(self.btn_view_grid)
         ctrl.addWidget(self.btn_view_list)
         root.addLayout(ctrl)
+
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(8)
+
+        # Content type selector (Mods / Shaders / Resource Packs)
+        self._type_btns: Dict[str, QPushButton] = {}
+        for ptype, label in (("mod", "Mods"), ("shader", "Shaders"), ("resourcepack", "Packs")):
+            b = QPushButton(label)
+            b.setObjectName("segBtnActive" if ptype == self._mod_type else "segBtn")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _c=False, pt=ptype: self._set_mod_type(pt))
+            self._type_btns[ptype] = b
+            toolbar.addWidget(b)
+
+        toolbar.addStretch()
+
+        self.mod_search_in = QLineEdit()
+        self.mod_search_in.setPlaceholderText("Search optimization, PvP, shaders...")
+        self.mod_search_in.setMinimumWidth(250)
+        self.mod_search_in.setMaximumWidth(360)
+        self.mod_search_in.returnPressed.connect(lambda: self._fetch_mods(reset=True))
+        toolbar.addWidget(self.mod_search_in)
+
+        btn_go = IconTileButton("search", "Search Modrinth", size=34, icon_px=16)
+        btn_go.clicked.connect(lambda: self._fetch_mods(reset=True))
+        self.btn_mod_search = btn_go
+        toolbar.addWidget(btn_go)
+        root.addLayout(toolbar)
 
         body = QHBoxLayout()
         body.setSpacing(18)
@@ -7666,8 +7709,10 @@ class LowCoreShellWindow(QMainWindow):
 
         for tab in self.nav_tabs:
             tab.set_theme_accent(self._accent, text, text_sub)
+        if hasattr(self, "tools_nav_btn"):
+            self.tools_nav_btn.set_theme_accent(self._accent, text, text_sub)
         if hasattr(self, "discord_nav_btn"):
-            self.discord_nav_btn.set_theme_accent("#5865F2", text, text_sub)
+            self.discord_nav_btn.set_accent("#5865F2")
         if hasattr(self, "contact_btn"):
             self.contact_btn.set_theme_accent(self._accent, text, text_sub)
         for btn in (
@@ -7998,6 +8043,38 @@ class LowCoreShellWindow(QMainWindow):
     def _show_toast(self, msg: str) -> None:
         self.toast.show_toast(msg, accent=self._accent)
 
+    def _open_tools_menu(self) -> None:
+        self._cancel_window_resize_drag()
+        now = time.monotonic()
+        if self._tools_popup is not None and self._tools_popup.isVisible():
+            self._tools_suppress_until = now + 0.30
+            self._tools_popup.close()
+            return
+        if now < self._tools_suppress_until:
+            self._tools_suppress_until = 0.0
+            return
+
+        pop = AnimatedDropdownPopup(self._theme, self.tools_nav_btn)
+        tool_entries = [
+            (self._tr("ui_nav_stats", "Stats"), 4, make_vector_pixmap("stats", self._accent, 16)),
+            (self._tr("ui_nav_replays", "Replays"), 8, make_vector_pixmap("replays", self._accent, 16)),
+            (self._tr("ui_nav_console", "Console"), 5, make_vector_pixmap("terminal", self._accent, 16)),
+        ]
+        cur_stack = self.stack.currentIndex() if hasattr(self, "stack") else -1
+        cur_idx = next((i for i, (_lbl, s_idx, _pm) in enumerate(tool_entries) if s_idx == cur_stack), -1)
+        target_h = pop.populate(tool_entries, cur_idx, self._theme)
+
+        def _on_pick(row_idx: int) -> None:
+            if 0 <= row_idx < len(tool_entries):
+                self._switch_tab(tool_entries[row_idx][1])
+
+        pop.item_selected.connect(_on_pick)
+        pop.closed.connect(lambda: self.tools_nav_btn.set_popup_open(False))
+        self._tools_popup = pop
+        self.tools_nav_btn.set_popup_open(True)
+        anchor = self.tools_nav_btn.mapToGlobal(QPoint(0, self.tools_nav_btn.height()))
+        pop.open_animated(anchor, max(168, self.tools_nav_btn.width() + 44), target_h)
+
     def _open_discord_community(self) -> None:
         webbrowser.open(DISCORD_INVITE_URL)
         self._show_toast("Opened LowCore Discord Community!")
@@ -8112,11 +8189,13 @@ class LowCoreShellWindow(QMainWindow):
             self._ensure_replay_page()
 
         nav_map = getattr(self, "_nav_stack_indices", list(range(len(self.nav_tabs))))
-        if index in nav_map:
+        if index in nav_map or index in (4, 8, 5):
             self._prev_tab_before_settings = index
         for i, tab in enumerate(self.nav_tabs):
             tab_stack_idx = nav_map[i] if i < len(nav_map) else i
             tab.set_active(tab_stack_idx == index)
+        if hasattr(self, "tools_nav_btn"):
+            self.tools_nav_btn.set_active(index in (4, 8, 5))
 
         self.stack.setCurrentIndex(index, animate=animate)
         win_live = self.isActiveWindow() and not self.isMinimized()
@@ -8305,11 +8384,13 @@ class LowCoreShellWindow(QMainWindow):
             self.det_launch_btn.set_colors(c1, c2)
 
         nav_map = getattr(self, "_nav_stack_indices", list(range(len(self.nav_tabs))))
+        t = self._theme
         if cur in nav_map:
             nav_i = nav_map.index(cur)
             if 0 <= nav_i < len(self.nav_tabs):
-                t = self._theme
                 self.nav_tabs[nav_i].set_theme_accent(c1, t.get("text", "#F8FAFC"), t.get("text_sub", "#94A3B8"))
+        elif cur in (4, 8, 5) and hasattr(self, "tools_nav_btn"):
+            self.tools_nav_btn.set_theme_accent(c1, t.get("text", "#F8FAFC"), t.get("text_sub", "#94A3B8"))
 
     def _effective_ram_mb(self, inst: Dict[str, Any]) -> int:
         raw = int(inst.get("ram_mb") or self.cfg.data.get("allocated_ram_mb") or self.cfg.data.get("ram_mb") or 0)
@@ -10464,19 +10545,18 @@ class LowCoreShellWindow(QMainWindow):
                 self._tr("ui_nav_instances", "Instances"),
                 self._tr("ui_nav_modhub", "Mod Hub"),
                 self._tr("ui_nav_wardrobe", "Wardrobe"),
-                self._tr("ui_nav_stats", "Stats"),
-                self._tr("ui_nav_replays", "Replays"),
-                self._tr("ui_nav_console", "Console"),
                 prem_lbl,
             ]
             for i, lbl in enumerate(tab_labels):
                 if i < len(self.nav_tabs) and lbl:
                     self.nav_tabs[i].setText(lbl)
                     self.nav_tabs[i].updateGeometry()
+            if hasattr(self, "tools_nav_btn"):
+                self.tools_nav_btn.setText(self._tr("ui_nav_tools", "Tools"))
+                self.tools_nav_btn.setToolTip(self._tr("ui_tip_tools", "Stats, Replay Vault & Live Console"))
+                self.tools_nav_btn.updateGeometry()
             if hasattr(self, "discord_nav_btn"):
-                self.discord_nav_btn.setText(self._tr("ui_nav_discord", "Discord"))
                 self.discord_nav_btn.setToolTip(self._tr("ui_tip_discord", "Join the official LowCore Discord community"))
-                self.discord_nav_btn.updateGeometry()
             if hasattr(self, "contact_btn"):
                 self.contact_btn.setText(self._tr("ui_nav_contact", "Contact Us"))
                 self.contact_btn.setToolTip(self._tr("ui_tip_contact", "Contact LowCore Support"))
@@ -10592,7 +10672,9 @@ class LowCoreShellWindow(QMainWindow):
             edges |= Qt.Edge.LeftEdge
         elif x >= w - m:
             edges |= Qt.Edge.RightEdge
-        if y <= m:
+        # Keep top edge ultra-thin (2px, or 4px at outer corners) so dragging the top title bar NEVER grabs resize!
+        top_m = 4 if (x <= 10 or x >= w - 10) else 2
+        if y <= top_m:
             edges |= Qt.Edge.TopEdge
         elif y >= h - m:
             edges |= Qt.Edge.BottomEdge
@@ -10612,6 +10694,25 @@ class LowCoreShellWindow(QMainWindow):
         if top or bottom:
             return Qt.CursorShape.SizeVerCursor
         return Qt.CursorShape.ArrowCursor
+
+    @staticmethod
+    def _is_left_mouse_physically_down(event: Any = None) -> bool:
+        if event is not None:
+            try:
+                if not (event.buttons() & Qt.MouseButton.LeftButton):
+                    return False
+            except Exception:
+                pass
+        if not (QApplication.mouseButtons() & Qt.MouseButton.LeftButton):
+            return False
+        if sys.platform == "win32":
+            try:
+                # 0x01 = VK_LBUTTON; high bit 0x8000 indicates key/button currently down
+                if not (ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000):
+                    return False
+            except Exception:
+                pass
+        return True
 
     def _cancel_window_resize_drag(self) -> None:
         had_state = (
@@ -10650,7 +10751,7 @@ class LowCoreShellWindow(QMainWindow):
                 return True
             try:
                 on = cur.objectName()
-                if on in ("profileChip", "biomePickerPill", "navWrap"):
+                if on in ("profileChip", "biomePickerPill"):
                     return True
                 if cur.cursor().shape() == Qt.CursorShape.PointingHandCursor:
                     return True
@@ -10660,16 +10761,49 @@ class LowCoreShellWindow(QMainWindow):
             depth += 1
         return False
 
+    def _is_title_bar_draggable_target(self, watched: Any, lpos: QPoint) -> bool:
+        tb_h = self.title_bar.height() if hasattr(self, "title_bar") else 60
+        if not (0 <= lpos.y() <= tb_h):
+            return False
+        if self._detect_resize_edges(lpos) != Qt.Edge(0):
+            return False
+        if self._is_interactive_target(watched) or self._is_interactive_target(self.childAt(lpos)):
+            return False
+        return True
+
+    def _apply_manual_resize(self, global_pos: QPoint) -> None:
+        if self._resize_edges == Qt.Edge(0) or self._resize_start_pos is None or self._resize_start_geom is None:
+            return
+        now = time.monotonic()
+        if (now - self._last_manual_resize_ts) < 0.014:
+            return
+        self._last_manual_resize_ts = now
+        delta = global_pos - self._resize_start_pos
+        g = QRect(self._resize_start_geom)
+        min_w = max(640, self.minimumWidth())
+        min_h = max(420, self.minimumHeight())
+        if self._resize_edges & Qt.Edge.LeftEdge:
+            new_l = min(g.right() - min_w, g.left() + delta.x())
+            g.setLeft(new_l)
+        if self._resize_edges & Qt.Edge.RightEdge:
+            g.setRight(max(g.left() + min_w, g.right() + delta.x()))
+        if self._resize_edges & Qt.Edge.TopEdge:
+            new_t = min(g.bottom() - min_h, g.top() + delta.y())
+            g.setTop(new_t)
+        if self._resize_edges & Qt.Edge.BottomEdge:
+            g.setBottom(max(g.top() + min_h, g.bottom() + delta.y()))
+        self.setGeometry(g)
+
     def eventFilter(self, watched: Any, event: Any) -> bool:
         et = event.type()
         if et in (QEvent.Type.MouseButtonRelease, QEvent.Type.WindowDeactivate, QEvent.Type.Hide):
             if self._resize_edges != Qt.Edge(0) or self._drag_pos is not None:
                 self._cancel_window_resize_drag()
             return False
-        if et != QEvent.Type.MouseMove and et != QEvent.Type.MouseButtonPress:
+        if et not in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
             return False
         try:
-            if not self.isVisible() or self.isMaximized():
+            if not self.isVisible():
                 return False
             if (
                 QApplication.activePopupWidget() is not None
@@ -10679,13 +10813,33 @@ class LowCoreShellWindow(QMainWindow):
                 if self._resize_edges != Qt.Edge(0) or self._drag_pos is not None or self._last_cursor_edges != Qt.Edge(0):
                     self._cancel_window_resize_drag()
                 return False
+            if not (isinstance(watched, QWidget) and watched.window() is self):
+                return False
+
             if et == QEvent.Type.MouseMove:
-                if not (event.buttons() & Qt.MouseButton.LeftButton) and (
-                    self._resize_edges != Qt.Edge(0) or self._drag_pos is not None
-                ):
-                    self._cancel_window_resize_drag()
-                if self._resize_edges != Qt.Edge(0) or (event.buttons() & Qt.MouseButton.LeftButton):
+                if self._resize_edges != Qt.Edge(0) or self._drag_pos is not None:
+                    if not self._is_left_mouse_physically_down(event):
+                        self._cancel_window_resize_drag()
+                        return False
+                    gpos = event.globalPosition().toPoint()
+                    if self._resize_edges != Qt.Edge(0):
+                        self._apply_manual_resize(gpos)
+                        return True
+                    if self._drag_pos is not None:
+                        if self.isMaximized():
+                            lpos = self.mapFromGlobal(gpos)
+                            ratio = max(0.1, min(0.9, lpos.x() / max(1, self.width())))
+                            self.showNormal()
+                            self._drag_pos = QPoint(int(self.width() * ratio), min(28, max(12, lpos.y())))
+                        self.move(gpos - self._drag_pos)
+                        return True
+
+                if self.isMaximized() or (event.buttons() & Qt.MouseButton.LeftButton):
+                    if self._last_cursor_edges != Qt.Edge(0):
+                        self._last_cursor_edges = Qt.Edge(0)
+                        self.unsetCursor()
                     return False
+
                 if self._is_interactive_target(watched):
                     if self._last_cursor_edges != Qt.Edge(0):
                         self._last_cursor_edges = Qt.Edge(0)
@@ -10697,41 +10851,49 @@ class LowCoreShellWindow(QMainWindow):
                 if (
                     self._last_cursor_edges == Qt.Edge(0)
                     and (geom.left() + m) < gpos.x() < (geom.right() - m)
-                    and (geom.top() + m) < gpos.y() < (geom.bottom() - m)
+                    and (geom.top() + 4) < gpos.y() < (geom.bottom() - m)
                 ):
                     return False
-                if isinstance(watched, QWidget) and watched.window() is self:
-                    lpos = self.mapFromGlobal(gpos)
-                    edges = self._detect_resize_edges(lpos)
-                    if edges != Qt.Edge(0) and self._is_interactive_target(self.childAt(lpos)):
-                        edges = Qt.Edge(0)
-                    if edges != self._last_cursor_edges:
-                        self._last_cursor_edges = edges
-                        if edges != Qt.Edge(0):
-                            self.setCursor(self._cursor_for_edges(edges))
-                        else:
-                            self.unsetCursor()
-            elif isinstance(watched, QWidget) and watched.window() is self:
-                if event.button() == Qt.MouseButton.LeftButton:
-                    if self._is_interactive_target(watched):
-                        self._cancel_window_resize_drag()
-                        return False
-                    gpos = event.globalPosition().toPoint()
-                    lpos = self.mapFromGlobal(gpos)
-                    if self._is_interactive_target(self.childAt(lpos)):
-                        self._cancel_window_resize_drag()
-                        return False
-                    edges = self._detect_resize_edges(lpos)
+                lpos = self.mapFromGlobal(gpos)
+                edges = self._detect_resize_edges(lpos)
+                if edges != Qt.Edge(0) and self._is_interactive_target(self.childAt(lpos)):
+                    edges = Qt.Edge(0)
+                if edges != self._last_cursor_edges:
+                    self._last_cursor_edges = edges
                     if edges != Qt.Edge(0):
-                        self._drag_pos = None
-                        self._begin_resize_guard()
-                        wh = self.windowHandle()
-                        if wh is not None and wh.startSystemResize(edges):
-                            return True
-                        self._resize_edges = edges
-                        self._resize_start_pos = gpos
-                        self._resize_start_geom = self.geometry()
+                        self.setCursor(self._cursor_for_edges(edges))
+                    else:
+                        self.unsetCursor()
+
+            elif et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                gpos = event.globalPosition().toPoint()
+                lpos = self.mapFromGlobal(gpos)
+                if self._is_interactive_target(watched) or self._is_interactive_target(self.childAt(lpos)):
+                    self._cancel_window_resize_drag()
+                    return False
+                edges = self._detect_resize_edges(lpos)
+                if edges != Qt.Edge(0):
+                    self._drag_pos = None
+                    self._begin_resize_guard()
+                    self._resize_edges = edges
+                    self._resize_start_pos = gpos
+                    self._resize_start_geom = self.geometry()
+                    return True
+                if self._is_title_bar_draggable_target(watched, lpos):
+                    self._cancel_window_resize_drag()
+                    wh = self.windowHandle()
+                    if not self.isMaximized() and wh is not None and wh.startSystemMove():
                         return True
+                    self._drag_pos = gpos - self.frameGeometry().topLeft()
+                    return True
+
+            elif et == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
+                gpos = event.globalPosition().toPoint()
+                lpos = self.mapFromGlobal(gpos)
+                if self._is_title_bar_draggable_target(watched, lpos):
+                    self._cancel_window_resize_drag()
+                    self._toggle_maximize()
+                    return True
         except Exception:
             pass
         return False
@@ -11008,14 +11170,12 @@ class LowCoreShellWindow(QMainWindow):
             if edges != Qt.Edge(0):
                 self._drag_pos = None
                 self._begin_resize_guard()
-                wh = self.windowHandle()
-                if wh is not None and wh.startSystemResize(edges):
-                    return
                 self._resize_edges = edges
                 self._resize_start_pos = event.globalPosition().toPoint()
                 self._resize_start_geom = self.geometry()
                 return
             if pos.y() <= 60:
+                self._cancel_window_resize_drag()
                 wh = self.windowHandle()
                 if not self.isMaximized() and wh is not None and wh.startSystemMove():
                     return
@@ -11023,36 +11183,19 @@ class LowCoreShellWindow(QMainWindow):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
-        if not (event.buttons() & Qt.MouseButton.LeftButton):
+        if not self._is_left_mouse_physically_down(event):
             if self._resize_edges != Qt.Edge(0) or self._drag_pos is not None:
                 self._cancel_window_resize_drag()
             super().mouseMoveEvent(event)
             return
 
         if self._resize_edges != Qt.Edge(0) and self._resize_start_pos is not None and self._resize_start_geom is not None:
-            now = time.monotonic()
-            if (now - self._last_manual_resize_ts) < 0.014:
-                return
-            self._last_manual_resize_ts = now
-            delta = event.globalPosition().toPoint() - self._resize_start_pos
-            g = QRect(self._resize_start_geom)
-            min_w, min_h = self.minimumWidth(), self.minimumHeight()
-            if self._resize_edges & Qt.Edge.LeftEdge:
-                new_l = min(g.right() - min_w, g.left() + delta.x())
-                g.setLeft(new_l)
-            if self._resize_edges & Qt.Edge.RightEdge:
-                g.setRight(max(g.left() + min_w, g.right() + delta.x()))
-            if self._resize_edges & Qt.Edge.TopEdge:
-                new_t = min(g.bottom() - min_h, g.top() + delta.y())
-                g.setTop(new_t)
-            if self._resize_edges & Qt.Edge.BottomEdge:
-                g.setBottom(max(g.top() + min_h, g.bottom() + delta.y()))
-            self.setGeometry(g)
+            self._apply_manual_resize(event.globalPosition().toPoint())
             return
 
         if self._drag_pos is not None:
             if self.isMaximized():
-                ratio = event.position().x() / max(1, self.width())
+                ratio = max(0.1, min(0.9, event.position().x() / max(1, self.width())))
                 self.showNormal()
                 self._drag_pos = QPoint(int(self.width() * ratio), 24)
             self.move(event.globalPosition().toPoint() - self._drag_pos)
@@ -11063,7 +11206,8 @@ class LowCoreShellWindow(QMainWindow):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
-        if event.position().y() <= 60:
+        if event.position().y() <= 60 and not self._is_interactive_target(self.childAt(event.position().toPoint())):
+            self._cancel_window_resize_drag()
             self._toggle_maximize()
         super().mouseDoubleClickEvent(event)
 
