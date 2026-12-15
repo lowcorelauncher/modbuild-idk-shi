@@ -70,6 +70,9 @@ from PyQt6.QtGui import (
     QRegion,
 )
 from PyQt6.QtWidgets import (
+    QAbstractButton,
+    QAbstractSlider,
+    QAbstractSpinBox,
     QApplication,
     QFileDialog,
     QFrame,
@@ -83,6 +86,7 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QScrollBar,
     QSizePolicy,
     QStackedWidget,
     QSystemTrayIcon,
@@ -868,6 +872,24 @@ def make_vector_pixmap(kind: str, color: str = "#E2E8F0", size: int = 18) -> QPi
         p.setBrush(c)
         p.drawPath(clyde)
 
+    elif kind == "lock":
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(c, 1.65 * m, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawArc(QRectF(5.5 * m, 2.4 * m, 7.0 * m, 6.8 * m), 0 * 16, 180 * 16)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        p.drawRoundedRect(QRectF(3.6 * m, 7.6 * m, 10.8 * m, 8.2 * m), 2.0 * m, 2.0 * m)
+
+    elif kind == "mail":
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(pen)
+        p.drawRoundedRect(QRectF(2.4 * m, 4.0 * m, 13.2 * m, 10.0 * m), 2.0 * m, 2.0 * m)
+        mail_path = QPainterPath()
+        mail_path.moveTo(2.8 * m, 4.8 * m)
+        mail_path.lineTo(9.0 * m, 9.6 * m)
+        mail_path.lineTo(15.2 * m, 4.8 * m)
+        p.drawPath(mail_path)
+
     elif kind == "logo_fallback":
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor("#D14D52"))
@@ -952,10 +974,9 @@ def _load_trimmed_logo_image(use_xmas: bool) -> QImage:
     if iw > 0 and ih > 0:
         min_x, min_y = iw, ih
         max_x, max_y = -1, -1
-        step = 2 if max(iw, ih) >= 256 else 1
-        for yy in range(0, ih, step):
-            for xx in range(0, iw, step):
-                if ((argb.pixel(xx, yy) >> 24) & 0xFF) > 8:
+        for yy in range(ih):
+            for xx in range(iw):
+                if ((argb.pixel(xx, yy) >> 24) & 0xFF) > 18:
                     if xx < min_x:
                         min_x = xx
                     if xx > max_x:
@@ -965,18 +986,17 @@ def _load_trimmed_logo_image(use_xmas: bool) -> QImage:
                     if yy > max_y:
                         max_y = yy
         if max_x >= min_x and max_y >= min_y:
-            bw = (max_x - min_x + 1) + step * 2
-            bh = (max_y - min_y + 1) + step * 2
-            side = int(round(max(bw, bh) * 1.04))
-            if 0 < side < max(iw, ih) * 0.94:
-                cx = (min_x + max_x) * 0.5
-                cy = (min_y + max_y) * 0.5
-                sx = max(0, min(iw - side, int(round(cx - side * 0.5))))
-                sy = max(0, min(ih - side, int(round(cy - side * 0.5))))
-                sw = min(side, iw - sx)
-                sh = min(side, ih - sy)
-                if sw > 16 and sh > 16:
-                    argb = argb.copy(sx, sy, sw, sh)
+            bw = max_x - min_x + 1
+            bh = max_y - min_y + 1
+            if bw > 12 and bh > 12:
+                cropped = argb.copy(min_x, min_y, bw, bh)
+                side = max(bw, bh)
+                sq = QImage(side, side, QImage.Format.Format_ARGB32)
+                sq.fill(0)
+                p = QPainter(sq)
+                p.drawImage((side - bw) // 2, (side - bh) // 2, cropped)
+                p.end()
+                argb = sq
     _LOGO_IMG_CACHE[use_xmas] = argb
     return argb
 
@@ -1019,7 +1039,7 @@ def load_lowcore_icon(christmas: Optional[bool] = None) -> QIcon:
     ico = QIcon()
     if not img.isNull():
         for sz in (16, 20, 24, 32, 40, 48, 64, 128, 256):
-            sc = img.scaled(sz, sz, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            sc = img.scaled(sz, sz, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
             ico.addPixmap(QPixmap.fromImage(sc))
     else:
         ico.addPixmap(make_vector_pixmap("logo_fallback", "#D14D52", 32))
@@ -1039,7 +1059,7 @@ _PROCEDURAL_PALETTES = [
 ]
 
 
-def render_procedural_backdrop(variant_idx: int, width: int, height: int) -> QPixmap:
+def render_procedural_backdrop_qimage(variant_idx: int, width: int, height: int) -> QImage:
     w = max(64, int(width))
     h = max(48, int(height))
     sky_top, sky_mid, glow_a, glow_b, hill_far, hill_near = _PROCEDURAL_PALETTES[
@@ -1147,7 +1167,11 @@ def render_procedural_backdrop(variant_idx: int, width: int, height: int) -> QPi
         p.drawEllipse(QPointF(w * px_f, h * py_f), r, r)
 
     p.end()
-    return QPixmap.fromImage(img)
+    return img
+
+
+def render_procedural_backdrop(variant_idx: int, width: int, height: int) -> QPixmap:
+    return QPixmap.fromImage(render_procedural_backdrop_qimage(variant_idx, width, height))
 
 
 # ---------------------------------------------------------------------------
@@ -1291,8 +1315,61 @@ def _trim_process_memory(empty_working_set: bool = True) -> None:
     trim_process_memory(empty_working_set=empty_working_set)
 
 
+def _resolve_artwork_source(
+    variant_idx: int,
+    custom_path: str = "",
+    mc_version: str = "",
+) -> Tuple[Optional[str], str]:
+    if custom_path and os.path.isfile(custom_path):
+        try:
+            mt = int(os.path.getmtime(custom_path))
+        except OSError:
+            mt = 0
+        return custom_path, f"custom:{custom_path}:{mt}"
+    if mc_version:
+        vp = _find_version_art_path(mc_version)
+        if vp:
+            return vp, f"ver:{vp}"
+    fname = ART_FILENAMES[variant_idx % len(ART_FILENAMES)]
+    return find_asset_file("assets", "art", fname), f"art:{fname}"
+
+
+def _decode_artwork_qimage(
+    disk_path: Optional[str],
+    variant_idx: int,
+    pw: int,
+    ph: int,
+) -> QImage:
+    if disk_path:
+        try:
+            reader = QImageReader(disk_path)
+            reader.setAutoTransform(True)
+            orig_sz = reader.size()
+            if orig_sz.isValid() and orig_sz.width() > 0 and orig_sz.height() > 0:
+                scaled_sz = orig_sz.scaled(pw, ph, Qt.AspectRatioMode.KeepAspectRatioByExpanding)
+                if scaled_sz.width() < orig_sz.width() or scaled_sz.height() < orig_sz.height():
+                    reader.setScaledSize(scaled_sz)
+            img = reader.read()
+            if not img.isNull():
+                if img.width() != pw or img.height() != ph:
+                    img = img.scaled(
+                        pw,
+                        ph,
+                        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                    if img.width() > pw or img.height() > ph:
+                        cx = max(0, (img.width() - pw) // 2)
+                        cy = max(0, (img.height() - ph) // 2)
+                        img = img.copy(cx, cy, pw, ph)
+                return img
+        except Exception:
+            pass
+    return render_procedural_backdrop_qimage(variant_idx, pw, ph)
+
+
 class LeanPixmapCache:
-    def __init__(self, max_entries: int = 10):
+    def __init__(self, max_entries: int = 48):
         self._max = max_entries
         self._store: "OrderedDict[Tuple[str, str, int, int], QPixmap]" = OrderedDict()
 
@@ -1323,66 +1400,17 @@ class LeanPixmapCache:
         dpr = max(1.0, min(1.25, float(dpr)))
         w = max(64, int(w))
         h = max(48, int(h))
-        # Quantize sizes to 16px buckets so window resize never thrashes cache keys!
         pw = max(64, ((int(round(w * dpr)) + 15) // 16) * 16)
         ph = max(48, ((int(round(h * dpr)) + 15) // 16) * 16)
 
-        disk_path: Optional[str] = None
-        cache_key = ""
-        if custom_path and os.path.isfile(custom_path):
-            disk_path = custom_path
-            try:
-                mt = int(os.path.getmtime(custom_path))
-            except OSError:
-                mt = 0
-            cache_key = f"custom:{custom_path}:{mt}"
-        if disk_path is None and mc_version:
-            vp = _find_version_art_path(mc_version)
-            if vp:
-                disk_path = vp
-                cache_key = f"ver:{vp}"
-        if disk_path is None:
-            fname = ART_FILENAMES[variant_idx % len(ART_FILENAMES)]
-            disk_path = find_asset_file("assets", "art", fname)
-            cache_key = f"art:{fname}"
-
+        disk_path, cache_key = _resolve_artwork_source(variant_idx, custom_path=custom_path, mc_version=mc_version)
         cached = self.get(scope, cache_key, pw, ph)
         if cached is not None and not cached.isNull():
             return cached
 
-        pm: Optional[QPixmap] = None
-        if disk_path:
-            # Decode directly at target size via QImageReader -> 10x less peak RAM than loading full 4K/1600px PNGs!
-            try:
-                reader = QImageReader(disk_path)
-                reader.setAutoTransform(True)
-                orig_sz = reader.size()
-                if orig_sz.isValid() and orig_sz.width() > 0 and orig_sz.height() > 0:
-                    scaled_sz = orig_sz.scaled(pw, ph, Qt.AspectRatioMode.KeepAspectRatioByExpanding)
-                    if scaled_sz.width() < orig_sz.width() or scaled_sz.height() < orig_sz.height():
-                        reader.setScaledSize(scaled_sz)
-                img = reader.read()
-                if not img.isNull():
-                    if img.width() != pw or img.height() != ph:
-                        img = img.scaled(
-                            pw,
-                            ph,
-                            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                            Qt.TransformationMode.SmoothTransformation,
-                        )
-                        if img.width() > pw or img.height() > ph:
-                            cx = max(0, (img.width() - pw) // 2)
-                            cy = max(0, (img.height() - ph) // 2)
-                            img = img.copy(cx, cy, pw, ph)
-                    pm = QPixmap.fromImage(img)
-                    pm.setDevicePixelRatio(dpr)
-            except Exception:
-                pm = None
-
-        if pm is None or pm.isNull():
-            pm = render_procedural_backdrop(variant_idx, pw, ph)
-            pm.setDevicePixelRatio(dpr)
-
+        img = _decode_artwork_qimage(disk_path, variant_idx, pw, ph)
+        pm = QPixmap.fromImage(img)
+        pm.setDevicePixelRatio(dpr)
         self.put(scope, cache_key, pw, ph, pm)
         return pm
 
@@ -2109,8 +2137,10 @@ class SmoothNavTab(QPushButton):
         self.setStyleSheet("background: transparent; border: none;")
 
     def sizeHint(self) -> QSize:
-        fm = QFontMetrics(_make_font(9, 700))
-        tw = fm.horizontalAdvance(self.text())
+        lines = [ln for ln in self.text().split("\n") if ln] or [self.text()]
+        multi = len(lines) > 1
+        fm = QFontMetrics(_make_font(8 if multi else 9, 700))
+        tw = max(fm.horizontalAdvance(ln) for ln in lines)
         if self._icon_kind:
             w = self._icon_px + 5 + tw + 14
         else:
@@ -2164,20 +2194,22 @@ class SmoothNavTab(QPushButton):
             txt_col_str = self._sub_col
             ico_col_str = self._hover_accent if (self._hover_accent and self._icon_kind == "discord") else self._sub_col
 
-        font = _make_font(9, 700 if self._active else 600)
+        lines = [ln for ln in self.text().split("\n") if ln] or [self.text()]
+        multi = len(lines) > 1
+        font = _make_font(8 if multi else 9, 700 if self._active else 600)
         p.setFont(font)
         p.setPen(QColor(txt_col_str))
 
         if self._icon_kind:
             fm = QFontMetrics(font)
-            tw = fm.horizontalAdvance(self.text())
+            tw = max(fm.horizontalAdvance(ln) for ln in lines)
             gap = 5
             total_w = self._icon_px + gap + tw
             start_x = (r.width() - total_w) / 2.0
             ico_y = (r.height() - self._icon_px) / 2.0
             pm = make_vector_pixmap(self._icon_kind, ico_col_str, self._icon_px)
             p.drawPixmap(QRectF(start_x, ico_y, self._icon_px, self._icon_px), pm, QRectF(pm.rect()))
-            txt_rect = QRectF(start_x + self._icon_px + gap, 0.0, tw + 2.0, float(r.height()))
+            txt_rect = QRectF(start_x + self._icon_px + gap, 1.0 if multi else 0.0, tw + 4.0, float(r.height()) - (3.0 if multi else 0.0))
             p.drawText(txt_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
         else:
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.text())
@@ -3446,6 +3478,111 @@ class _VillageBakeWorker(QThread):
             pass
 
 
+def _bake_hero_qimage(
+    disk_path: Optional[str],
+    variant_idx: int,
+    w: int,
+    h: int,
+    bg_hex: str,
+    accent: str,
+    companion: str,
+) -> QImage:
+    pw = max(640, int(round(w)))
+    ph = max(360, int(round(h)))
+    base_img = _decode_artwork_qimage(disk_path, variant_idx, pw, ph)
+    baked = QImage(pw, ph, QImage.Format.Format_RGB32)
+    bg = _hex_to_qcolor(bg_hex)
+    baked.fill(bg)
+    p = QPainter(baked)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    p.drawImage(QRectF(0.0, 0.0, float(w), float(h)), base_img, QRectF(base_img.rect()))
+
+    right_scrim = QLinearGradient(w * 0.56, 0, w, 0)
+    right_scrim.setColorAt(0.0, QColor(bg.red(), bg.green(), bg.blue(), 24))
+    right_scrim.setColorAt(0.45, QColor(bg.red(), bg.green(), bg.blue(), 110))
+    right_scrim.setColorAt(1.0, QColor(bg.red(), bg.green(), bg.blue(), 220))
+    p.fillRect(0, 0, w, h, right_scrim)
+
+    center_scrim = QRadialGradient(QPointF(w * 0.42, h * 0.50), max(w, h) * 0.44)
+    center_scrim.setColorAt(0.0, QColor(bg.red(), bg.green(), bg.blue(), 145))
+    center_scrim.setColorAt(0.55, QColor(bg.red(), bg.green(), bg.blue(), 75))
+    center_scrim.setColorAt(1.0, QColor(bg.red(), bg.green(), bg.blue(), 18))
+    p.fillRect(0, 0, w, h, center_scrim)
+
+    vert_scrim = QLinearGradient(0, 0, 0, h)
+    vert_scrim.setColorAt(0.0, QColor(bg.red(), bg.green(), bg.blue(), 120))
+    vert_scrim.setColorAt(0.28, QColor(bg.red(), bg.green(), bg.blue(), 18))
+    vert_scrim.setColorAt(0.75, QColor(bg.red(), bg.green(), bg.blue(), 100))
+    vert_scrim.setColorAt(1.0, QColor(bg.red(), bg.green(), bg.blue(), 215))
+    p.fillRect(0, 0, w, h, vert_scrim)
+
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+    b1 = QRadialGradient(QPointF(w * 0.42, h * 0.48), max(w, h) * 0.40)
+    b1.setColorAt(0.0, _hex_to_qcolor(accent, 74))
+    b1.setColorAt(0.45, _hex_to_qcolor(accent, 26))
+    b1.setColorAt(1.0, _hex_to_qcolor(accent, 0))
+    p.fillRect(0, 0, w, h, b1)
+
+    b2 = QRadialGradient(QPointF(w * 0.16, h * 0.22), max(w, h) * 0.34)
+    b2.setColorAt(0.0, _hex_to_qcolor(companion, 58))
+    b2.setColorAt(0.5, _hex_to_qcolor(companion, 18))
+    b2.setColorAt(1.0, _hex_to_qcolor(companion, 0))
+    p.fillRect(0, 0, w, h, b2)
+    p.end()
+    return baked
+
+
+class _HeroArtBakeWorker(QThread):
+    """Off-thread hero cover art decoder + scrim compositor so switching instances never lags the UI."""
+
+    ready = pyqtSignal(int, tuple, QImage, bool)
+
+    def __init__(
+        self,
+        seq: int,
+        ckey: tuple,
+        disk_path: Optional[str],
+        variant_idx: int,
+        w: int,
+        h: int,
+        bg_hex: str,
+        accent: str,
+        companion: str,
+        animate: bool,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._seq = seq
+        self._ckey = ckey
+        self._disk_path = disk_path
+        self._variant_idx = variant_idx
+        self._w = w
+        self._h = h
+        self._bg_hex = bg_hex
+        self._accent = accent
+        self._companion = companion
+        self._animate = animate
+
+    def run(self) -> None:
+        try:
+            if self.isInterruptionRequested():
+                return
+            img = _bake_hero_qimage(
+                self._disk_path,
+                self._variant_idx,
+                self._w,
+                self._h,
+                self._bg_hex,
+                self._accent,
+                self._companion,
+            )
+            if not self.isInterruptionRequested():
+                self.ready.emit(self._seq, self._ckey, img, self._animate)
+        except Exception:
+            pass
+
+
 class HeroBackdropCanvas(QWidget):
     """3D Voxel Minecraft Village Diorama (Premium) + Instance Cover Art (Free & Premium)."""
 
@@ -3486,14 +3623,15 @@ class HeroBackdropCanvas(QWidget):
         self._dragging_char = False
         self._last_drag_x = 0.0
         self._village_cache: OrderedDict[tuple, QPixmap] = OrderedDict()
+        self._baked_hero_cache: OrderedDict[tuple, QPixmap] = OrderedDict()
         self._last_cursor_gpos: Optional[QPoint] = None
         self._last_cursor_move_ts: float = time.monotonic()
         self.setMouseTracking(True)
 
-        # Async village bake state (zero GUI blocking on startup!)
+        # Async village & hero art bake state (zero GUI blocking on startup & instance switch!)
         self._bake_seq = 0
         self._inflight_key: Optional[tuple] = None
-        self._bake_workers: List[_VillageBakeWorker] = []
+        self._bake_workers: List[QThread] = []
 
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
@@ -3552,6 +3690,7 @@ class HeroBackdropCanvas(QWidget):
     def release_buffers(self) -> None:
         """Frees cached village/hero pixmaps while hidden in background tray to minimize idle RAM."""
         self._village_cache.clear()
+        self._baked_hero_cache.clear()
         self._prev_pm = None
         if not self.isVisible():
             self._curr_pm = None
@@ -3954,7 +4093,6 @@ class HeroBackdropCanvas(QWidget):
     def _reload_pixmap(self, animate: bool = False) -> None:
         raw_w = max(640, min(1920, self.width() or 1260))
         raw_h = max(360, min(1080, self.height() or 704))
-        dpr = 1.0
 
         if self._biome_mode != "instance_art":
             # Snap dimensions to 32px increments so minor layout adjustments always hit cache!
@@ -3979,16 +4117,42 @@ class HeroBackdropCanvas(QWidget):
             worker.start()
             return
 
-        raw = self._cache.load_artwork(
-            "hero",
-            self._variant,
-            raw_w,
-            raw_h,
-            custom_path=self._custom_image,
-            mc_version=self._mc_version,
-            dpr=dpr,
+        rw = max(640, ((raw_w + 15) // 16) * 16)
+        rh = max(360, ((raw_h + 15) // 16) * 16)
+        disk_path, art_key = _resolve_artwork_source(
+            self._variant, custom_path=self._custom_image, mc_version=self._mc_version
         )
-        pm = self._bake_hero_pixmap(raw, raw_w, raw_h, dpr=dpr)
+        ckey = ("hero_baked", art_key, rw, rh, self._bg_hex, self._accent, self._companion)
+        cached = self._baked_hero_cache.get(ckey)
+        if cached is not None and not cached.isNull():
+            self._baked_hero_cache.move_to_end(ckey)
+            self._apply_new_pixmap(cached, animate=animate)
+            return
+        if self._inflight_key == ckey:
+            return
+        self._bake_seq += 1
+        seq = self._bake_seq
+        self._inflight_key = ckey
+        worker = _HeroArtBakeWorker(
+            seq, ckey, disk_path, self._variant, rw, rh, self._bg_hex, self._accent, self._companion, animate, self
+        )
+        worker.ready.connect(self._on_hero_art_baked)
+        worker.finished.connect(lambda w=worker: self._cleanup_bake_worker(w))
+        self._bake_workers.append(worker)
+        worker.start()
+
+    def _on_hero_art_baked(self, seq: int, ckey: tuple, img: QImage, animate: bool) -> None:
+        if self._inflight_key == ckey:
+            self._inflight_key = None
+        if img.isNull():
+            return
+        pm = QPixmap.fromImage(img)
+        self._baked_hero_cache[ckey] = pm
+        self._baked_hero_cache.move_to_end(ckey)
+        while len(self._baked_hero_cache) > 12:
+            self._baked_hero_cache.popitem(last=False)
+        if seq != self._bake_seq or self._biome_mode != "instance_art":
+            return
         self._apply_new_pixmap(pm, animate=animate)
 
     def _on_village_baked(self, seq: int, ckey: tuple, img: QImage, animate: bool) -> None:
@@ -4003,7 +4167,7 @@ class HeroBackdropCanvas(QWidget):
             return
         self._apply_new_pixmap(pm, animate=animate)
 
-    def _cleanup_bake_worker(self, worker: _VillageBakeWorker) -> None:
+    def _cleanup_bake_worker(self, worker: QThread) -> None:
         try:
             self._bake_workers.remove(worker)
         except ValueError:
@@ -4788,7 +4952,11 @@ class LowCoreShellWindow(QMainWindow):
         self._stats_mgr: Optional[StatsTracker] = None
         self._premium_cache: Optional[Tuple[Tuple[Any, Any], bool]] = None
         self.tray: Optional[QSystemTrayIcon] = None
-        self.pix_cache = LeanPixmapCache(max_entries=32)
+        self.pix_cache = LeanPixmapCache(max_entries=48)
+        self._save_instance_timer = QTimer(self)
+        self._save_instance_timer.setSingleShot(True)
+        self._save_instance_timer.setInterval(250)
+        self._save_instance_timer.timeout.connect(self._flush_selected_instance)
         self._dir_count_cache: Dict[Tuple[str, str, bool], Tuple[float, int]] = {}
         self._inst_grid_cards: List[ArtworkInstanceCard] = []
         self._insp_tag_labels: List[QLabel] = []
@@ -5020,7 +5188,7 @@ class LowCoreShellWindow(QMainWindow):
         _win_ico = load_lowcore_icon(christmas=ThemeManager.should_use_christmas_logo(self._active_theme_name))
         if not _win_ico.isNull():
             self.setWindowIcon(_win_ico)
-        self._resize_margin = 9
+        self._resize_margin = 6
         self._resize_edges = Qt.Edge(0)
         self._last_cursor_edges = Qt.Edge(0)
         self._resize_start_pos: Optional[QPoint] = None
@@ -5195,6 +5363,14 @@ class LowCoreShellWindow(QMainWindow):
         inst = self._instances[idx]
         self.cfg.data["selected_instance_path"] = str(inst.get("path") or "")
         self.cfg.data["selected_instance_name"] = str(inst.get("name") or "")
+        if hasattr(self, "_save_instance_timer"):
+            self._save_instance_timer.start()
+        else:
+            _cfg_save(self.cfg)
+
+    def _flush_selected_instance(self) -> None:
+        if getattr(self, "_save_instance_timer", None) is not None and self._save_instance_timer.isActive():
+            self._save_instance_timer.stop()
         _cfg_save(self.cfg)
 
     def _restore_selected_instance(self) -> None:
@@ -5961,6 +6137,8 @@ class LowCoreShellWindow(QMainWindow):
                 page.cosmetics_changed.connect(self._on_cosmetics_changed)
             if hasattr(page, "skin_changed"):
                 page.skin_changed.connect(self._on_wardrobe_skin_changed)
+            if hasattr(page, "pro_feature_requested"):
+                page.pro_feature_requested.connect(self.prompt_pro_required)
             page.set_theme(self._theme)
             self._wardrobe_slot.layout().addWidget(page)
             self.wardrobe_page = page
@@ -5998,6 +6176,8 @@ class LowCoreShellWindow(QMainWindow):
             page.settings_saved.connect(self._on_settings_saved)
             page.toast_requested.connect(self._show_toast)
             page.open_wardrobe_requested.connect(lambda: self._switch_tab(3))
+            if hasattr(page, "pro_feature_requested"):
+                page.pro_feature_requested.connect(self.prompt_pro_required)
             self._premium_slot.layout().addWidget(page)
             self.premium_page = page
             page.apply_language()
@@ -6033,7 +6213,9 @@ class LowCoreShellWindow(QMainWindow):
             page.toast_requested.connect(self._show_toast)
             page.theme_preview_requested.connect(self._preview_theme)
             page.language_preview_requested.connect(self._preview_language)
-            page.open_premium_requested.connect(lambda: self._switch_tab(6))
+            page.open_premium_requested.connect(self._open_premium_duration_picker)
+            if hasattr(page, "pro_feature_requested"):
+                page.pro_feature_requested.connect(self.prompt_pro_required)
             page.check_updates_requested.connect(lambda: self._run_update_check(manual=True))
             page.apply_update_requested.connect(self._start_update_now)
             page.review_tos_requested.connect(lambda: self._open_tos_modal(require_acceptance=False))
@@ -6126,7 +6308,7 @@ class LowCoreShellWindow(QMainWindow):
             ("Stats", "stats"),
             ("Replays", "replays"),
             ("Console", "terminal"),
-            ("Premium & Donations", "crown"),
+            ("Premium\n& Donations", "crown"),
         )
         self._nav_stack_indices = [0, 1, 2, 3, 4, 8, 5, 6]
         for idx, (label, icon_kind) in enumerate(nav_items):
@@ -6145,6 +6327,15 @@ class LowCoreShellWindow(QMainWindow):
         self.discord_nav_btn.setToolTip("Join the official LowCore Discord community")
         self.discord_nav_btn.clicked.connect(self._open_discord_community)
         nav_l.addWidget(self.discord_nav_btn)
+
+        self.contact_btn = SmoothNavTab(
+            "Contact Us",
+            self._accent,
+            icon_kind="mail",
+        )
+        self.contact_btn.setToolTip("Contact LowCore Support")
+        self.contact_btn.clicked.connect(self._open_contact_modal)
+        nav_l.addWidget(self.contact_btn)
 
         lay.addWidget(nav_wrap)
 
@@ -6443,6 +6634,7 @@ class LowCoreShellWindow(QMainWindow):
         try:
             self.home_biome_cb.clear()
             prem_lbl = self._tr("nav_experimental", "Premium")
+            lock_pm = make_vector_pixmap("lock", "#F59E0B", 15)
             if is_pro:
                 for lbl, key in BIOME_OPTIONS:
                     self.home_biome_cb.addItem(self._biome_display_label(key, lbl), key)
@@ -6452,7 +6644,7 @@ class LowCoreShellWindow(QMainWindow):
                 for lbl, key in BIOME_OPTIONS:
                     if key != "instance_art":
                         dlbl = self._biome_display_label(key, lbl)
-                        self.home_biome_cb.addItem(f"{dlbl}  ★ {prem_lbl}", key)
+                        self.home_biome_cb.addItem(f"{dlbl}  •  {prem_lbl}", key, icon=lock_pm)
                 target = "instance_art"
             bi = self.home_biome_cb.findData(target)
             self.home_biome_cb.setCurrentIndex(bi if bi >= 0 else 0)
@@ -6487,21 +6679,9 @@ class LowCoreShellWindow(QMainWindow):
                 self.home_biome_cb.setCurrentIndex(ci if ci >= 0 else 0)
             finally:
                 self._syncing_biome_cb = False
-            self.modal.show_message(
-                title="3D Village Backdrops — LowCore Premium",
-                body=(
-                    "Interactive 3D Minecraft Village backdrops (Plains, Snowy, Desert, Taiga, Savanna, "
-                    "and Cherry Grove) with your live standing 3D character are exclusive to LowCore Premium.\n\n"
-                    "Free users get crisp official Instance Cover Art. Unlock LowCore Premium in the "
-                    "Premium & Donations tab to enable all 3D villages!"
-                ),
-                icon_kind="crown",
-                tone="accent",
-                width=500,
-                buttons=[
-                    ("Stay on Cover Art", "secondary", lambda: None),
-                    ("View Premium", "primary", lambda: self._switch_tab(6)),
-                ],
+            self.prompt_pro_required(
+                "Interactive 3D Minecraft Villages",
+                "Interactive 3D Minecraft Village backdrops (Plains, Snowy, Desert, Taiga, Savanna, and Cherry Grove) with your live standing 3D character require LowCore Pro.",
             )
             return
         self.cfg.data["home_biome"] = key
@@ -7488,6 +7668,8 @@ class LowCoreShellWindow(QMainWindow):
             tab.set_theme_accent(self._accent, text, text_sub)
         if hasattr(self, "discord_nav_btn"):
             self.discord_nav_btn.set_theme_accent("#5865F2", text, text_sub)
+        if hasattr(self, "contact_btn"):
+            self.contact_btn.set_theme_accent(self._accent, text, text_sub)
         for btn in (
             self.btn_alerts,
             self.btn_settings,
@@ -7819,6 +8001,58 @@ class LowCoreShellWindow(QMainWindow):
     def _open_discord_community(self) -> None:
         webbrowser.open(DISCORD_INVITE_URL)
         self._show_toast("Opened LowCore Discord Community!")
+
+    def _open_contact_modal(self) -> None:
+        support_email = "lowcoreclient@gmail.com"
+
+        def _copy_email() -> None:
+            try:
+                cb = QApplication.clipboard()
+                if cb is not None:
+                    cb.setText(support_email)
+                self._show_toast(f"Copied {support_email} to clipboard!")
+            except Exception:
+                pass
+
+        self.modal.show_message(
+            title="Contact LowCore Support",
+            body=(
+                "Need help, bug assistance, or business/creator inquiries?\n\n"
+                f"Official Support Email:\n{support_email}"
+            ),
+            icon_kind="mail",
+            tone="accent",
+            width=460,
+            buttons=[
+                ("Close", "secondary", lambda: None),
+                ("Copy Email", "primary", _copy_email),
+            ],
+        )
+
+    def _open_premium_duration_picker(self) -> None:
+        self._switch_tab(6)
+        page = self._ensure_premium_page()
+        if hasattr(page, "focus_pro_durations"):
+            QTimer.singleShot(80, page.focus_pro_durations)
+
+    def prompt_pro_required(self, feature_name: str, detail: str = "") -> None:
+        desc = f"{detail}\n\n" if detail else ""
+        self.modal.show_message(
+            title="This Requires LowCore Pro",
+            body=(
+                f"This requires LowCore Pro ({feature_name}).\n\n"
+                f"{desc}"
+                "Reminder: If you want LowCore Pro features, select a Pro duration "
+                "(1 Month, 3 Months, 6 Months, or Lifetime) in the Premium & Donations tab."
+            ),
+            icon_kind="lock",
+            tone="warn",
+            width=500,
+            buttons=[
+                ("No Thanks", "secondary", lambda: None),
+                ("Buy LowCore Pro", "primary", self._open_premium_duration_picker),
+            ],
+        )
 
     def _switch_tab(self, index: int, animate: bool = True, _force_leave_settings: bool = False) -> None:
         self.notif_drawer.close_drawer()
@@ -10216,6 +10450,15 @@ class LowCoreShellWindow(QMainWindow):
         try:
             lang = self._current_lang_code()
             i18n_mod.I18n.set_language(lang)
+            raw_prem = self._tr("ui_nav_premium", "Premium\n& Donations")
+            if "\n" not in raw_prem and "&" in raw_prem:
+                head, tail = raw_prem.split("&", 1)
+                prem_lbl = f"{head.strip()}\n& {tail.strip()}"
+            elif "\n" not in raw_prem and len(raw_prem) > 14 and " " in raw_prem:
+                head, tail = raw_prem.split(" ", 1)
+                prem_lbl = f"{head.strip()}\n{tail.strip()}"
+            else:
+                prem_lbl = raw_prem
             tab_labels = [
                 self._tr("ui_nav_home", "Home"),
                 self._tr("ui_nav_instances", "Instances"),
@@ -10224,7 +10467,7 @@ class LowCoreShellWindow(QMainWindow):
                 self._tr("ui_nav_stats", "Stats"),
                 self._tr("ui_nav_replays", "Replays"),
                 self._tr("ui_nav_console", "Console"),
-                self._tr("ui_nav_premium", "Premium & Donations"),
+                prem_lbl,
             ]
             for i, lbl in enumerate(tab_labels):
                 if i < len(self.nav_tabs) and lbl:
@@ -10234,6 +10477,10 @@ class LowCoreShellWindow(QMainWindow):
                 self.discord_nav_btn.setText(self._tr("ui_nav_discord", "Discord"))
                 self.discord_nav_btn.setToolTip(self._tr("ui_tip_discord", "Join the official LowCore Discord community"))
                 self.discord_nav_btn.updateGeometry()
+            if hasattr(self, "contact_btn"):
+                self.contact_btn.setText(self._tr("ui_nav_contact", "Contact Us"))
+                self.contact_btn.setToolTip(self._tr("ui_tip_contact", "Contact LowCore Support"))
+                self.contact_btn.updateGeometry()
             if hasattr(self, "btn_alerts"):
                 self.btn_alerts.setToolTip(self._tr("ui_tip_notifications", "Notifications & Changelog"))
             if hasattr(self, "btn_settings"):
@@ -10366,16 +10613,83 @@ class LowCoreShellWindow(QMainWindow):
             return Qt.CursorShape.SizeVerCursor
         return Qt.CursorShape.ArrowCursor
 
+    def _cancel_window_resize_drag(self) -> None:
+        had_state = (
+            self._resize_edges != Qt.Edge(0)
+            or self._drag_pos is not None
+            or self._resize_start_pos is not None
+            or self._resize_start_geom is not None
+        )
+        self._drag_pos = None
+        self._resize_edges = Qt.Edge(0)
+        self._resize_start_pos = None
+        self._resize_start_geom = None
+        if self._last_cursor_edges != Qt.Edge(0):
+            self._last_cursor_edges = Qt.Edge(0)
+            self.unsetCursor()
+        if had_state and self._is_resizing:
+            self._resize_settle_timer.start()
+
+    def _is_interactive_target(self, w: Any) -> bool:
+        cur = w
+        depth = 0
+        while cur is not None and cur is not self and depth < 12:
+            if isinstance(
+                cur,
+                (
+                    QAbstractButton,
+                    QLineEdit,
+                    QPlainTextEdit,
+                    QAbstractSpinBox,
+                    QAbstractSlider,
+                    QScrollBar,
+                    ArtworkInstanceCard,
+                    SpotifyNowPlayingBar,
+                ),
+            ):
+                return True
+            try:
+                on = cur.objectName()
+                if on in ("profileChip", "biomePickerPill", "navWrap"):
+                    return True
+                if cur.cursor().shape() == Qt.CursorShape.PointingHandCursor:
+                    return True
+            except Exception:
+                pass
+            cur = cur.parentWidget()
+            depth += 1
+        return False
+
     def eventFilter(self, watched: Any, event: Any) -> bool:
-        # Ultra-fast exit for >99% of Qt events so long sessions stay 100% lag-free
         et = event.type()
+        if et in (QEvent.Type.MouseButtonRelease, QEvent.Type.WindowDeactivate, QEvent.Type.Hide):
+            if self._resize_edges != Qt.Edge(0) or self._drag_pos is not None:
+                self._cancel_window_resize_drag()
+            return False
         if et != QEvent.Type.MouseMove and et != QEvent.Type.MouseButtonPress:
             return False
         try:
             if not self.isVisible() or self.isMaximized():
                 return False
+            if (
+                QApplication.activePopupWidget() is not None
+                or (hasattr(self, "modal") and self.modal.isVisible())
+                or (hasattr(self, "notif_drawer") and self.notif_drawer.isVisible())
+            ):
+                if self._resize_edges != Qt.Edge(0) or self._drag_pos is not None or self._last_cursor_edges != Qt.Edge(0):
+                    self._cancel_window_resize_drag()
+                return False
             if et == QEvent.Type.MouseMove:
+                if not (event.buttons() & Qt.MouseButton.LeftButton) and (
+                    self._resize_edges != Qt.Edge(0) or self._drag_pos is not None
+                ):
+                    self._cancel_window_resize_drag()
                 if self._resize_edges != Qt.Edge(0) or (event.buttons() & Qt.MouseButton.LeftButton):
+                    return False
+                if self._is_interactive_target(watched):
+                    if self._last_cursor_edges != Qt.Edge(0):
+                        self._last_cursor_edges = Qt.Edge(0)
+                        self.unsetCursor()
                     return False
                 gpos = event.globalPosition().toPoint()
                 geom = self.geometry()
@@ -10389,6 +10703,8 @@ class LowCoreShellWindow(QMainWindow):
                 if isinstance(watched, QWidget) and watched.window() is self:
                     lpos = self.mapFromGlobal(gpos)
                     edges = self._detect_resize_edges(lpos)
+                    if edges != Qt.Edge(0) and self._is_interactive_target(self.childAt(lpos)):
+                        edges = Qt.Edge(0)
                     if edges != self._last_cursor_edges:
                         self._last_cursor_edges = edges
                         if edges != Qt.Edge(0):
@@ -10397,8 +10713,14 @@ class LowCoreShellWindow(QMainWindow):
                             self.unsetCursor()
             elif isinstance(watched, QWidget) and watched.window() is self:
                 if event.button() == Qt.MouseButton.LeftButton:
+                    if self._is_interactive_target(watched):
+                        self._cancel_window_resize_drag()
+                        return False
                     gpos = event.globalPosition().toPoint()
                     lpos = self.mapFromGlobal(gpos)
+                    if self._is_interactive_target(self.childAt(lpos)):
+                        self._cancel_window_resize_drag()
+                        return False
                     edges = self._detect_resize_edges(lpos)
                     if edges != Qt.Edge(0):
                         self._drag_pos = None
@@ -10591,6 +10913,12 @@ class LowCoreShellWindow(QMainWindow):
         if self._pending_update_info and (self._pending_update_info.get("available") or self._pending_update_info.get("update_available")):
             self._on_silent_update_found(self._pending_update_info, force_prompt=True)
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if hasattr(self, "christmas_lights") and (self.christmas_lights.isVisible() or ThemeManager.should_use_christmas_logo(self._active_theme_name)):
+            self.christmas_lights.sync_bounds()
+            QTimer.singleShot(0, self.christmas_lights.sync_bounds)
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._begin_resize_guard()
@@ -10633,6 +10961,7 @@ class LowCoreShellWindow(QMainWindow):
             if self.wardrobe_page is not None:
                 self.wardrobe_page.set_window_active(win_live and self.stack.currentIndex() == 3)
             if not win_live:
+                self._cancel_window_resize_drag()
                 if self._rgb_timer.isActive():
                     self._rgb_timer.stop()
                 if hasattr(self, "_idle_trim_timer"):
@@ -10653,6 +10982,7 @@ class LowCoreShellWindow(QMainWindow):
             if self.wardrobe_page is not None:
                 self.wardrobe_page.set_window_active(win_live and self.stack.currentIndex() == 3)
             if not win_live:
+                self._cancel_window_resize_drag()
                 if self._rgb_timer.isActive():
                     self._rgb_timer.stop()
                 if hasattr(self, "_idle_trim_timer"):
@@ -10664,8 +10994,16 @@ class LowCoreShellWindow(QMainWindow):
                     self._rgb_timer.start()
 
     def mousePressEvent(self, event) -> None:
+        if QApplication.activePopupWidget() is not None:
+            self._cancel_window_resize_drag()
+            super().mousePressEvent(event)
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.position().toPoint()
+            if self._is_interactive_target(self.childAt(pos)):
+                self._cancel_window_resize_drag()
+                super().mousePressEvent(event)
+                return
             edges = self._detect_resize_edges(pos)
             if edges != Qt.Edge(0):
                 self._drag_pos = None
@@ -10685,6 +11023,12 @@ class LowCoreShellWindow(QMainWindow):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
+        if not (event.buttons() & Qt.MouseButton.LeftButton):
+            if self._resize_edges != Qt.Edge(0) or self._drag_pos is not None:
+                self._cancel_window_resize_drag()
+            super().mouseMoveEvent(event)
+            return
+
         if self._resize_edges != Qt.Edge(0) and self._resize_start_pos is not None and self._resize_start_geom is not None:
             now = time.monotonic()
             if (now - self._last_manual_resize_ts) < 0.014:
@@ -10706,7 +11050,7 @@ class LowCoreShellWindow(QMainWindow):
             self.setGeometry(g)
             return
 
-        if self._drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
+        if self._drag_pos is not None:
             if self.isMaximized():
                 ratio = event.position().x() / max(1, self.width())
                 self.showNormal()
@@ -10715,12 +11059,7 @@ class LowCoreShellWindow(QMainWindow):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        self._drag_pos = None
-        if self._resize_edges != Qt.Edge(0):
-            self._resize_edges = Qt.Edge(0)
-            self._resize_start_pos = None
-            self._resize_start_geom = None
-            self._resize_settle_timer.start()
+        self._cancel_window_resize_drag()
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
@@ -10829,6 +11168,8 @@ class LowCoreShellWindow(QMainWindow):
                 pass
 
     def closeEvent(self, event) -> None:
+        if getattr(self, "_save_instance_timer", None) is not None and self._save_instance_timer.isActive():
+            self._flush_selected_instance()
         # Clicking ( X ) hides LowCore into ultra-low-RAM background idle tray mode by default
         close_mode = str(self.cfg.data.get("close_button_behavior") or "tray").lower()
         if (

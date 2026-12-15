@@ -38,6 +38,7 @@ from PyQt6.QtCore import (
     QPointF,
     QRect,
     QRectF,
+    QSize,
     Qt,
     QThread,
     QTimer,
@@ -47,6 +48,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QColor,
     QFont,
+    QIcon,
     QImage,
     QImageReader,
     QLinearGradient,
@@ -959,6 +961,27 @@ class WardrobeCapeActionWorker(QThread):
 # Animated Equip Button (Always Visible, Gloss Sweep, Pulse, Equipped Check)
 # ---------------------------------------------------------------------------
 
+def _build_lock_pixmap(color: str = "#F59E0B", size: int = 15) -> QPixmap:
+    dpr = 2
+    img = QImage(size * dpr, size * dpr, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.scale(dpr, dpr)
+    m = float(size) / 18.0
+    col = QColor(color)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(col, 1.7 * m, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.drawArc(QRectF(5.5 * m, 2.4 * m, 7.0 * m, 6.8 * m), 0 * 16, 180 * 16)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(col)
+    p.drawRoundedRect(QRectF(3.6 * m, 7.6 * m, 10.8 * m, 8.2 * m), 2.0 * m, 2.0 * m)
+    p.end()
+    pm = QPixmap.fromImage(img)
+    pm.setDevicePixelRatio(dpr)
+    return pm
+
+
 class AnimatedEquipButton(QPushButton):
     """Self-painted animated Equip/Equipped button immune to parent stylesheet cascade."""
 
@@ -968,9 +991,11 @@ class AnimatedEquipButton(QPushButton):
         theme: Optional[Dict[str, Any]] = None,
         accent_override: Optional[str] = None,
         parent: Optional[QWidget] = None,
+        locked: bool = False,
     ):
         super().__init__(parent)
         self._equipped = bool(is_equipped)
+        self._locked = bool(locked)
         self._loading = False
         self._theme = dict(theme or {})
         self._accent_override = accent_override
@@ -980,7 +1005,7 @@ class AnimatedEquipButton(QPushButton):
 
         self.setCursor(Qt.CursorShape.ArrowCursor if self._equipped else Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(34)
-        self.setMinimumWidth(96)
+        self.setMinimumWidth(104 if self._locked else 96)
         self.setFont(_wfont(9, 800))
 
         self._h_anim = QVariantAnimation(self)
@@ -1110,6 +1135,25 @@ class AnimatedEquipButton(QPushButton):
         if self._hover > 0.05:
             p.setPen(QPen(QColor(255, 255, 255, int(90 * self._hover)), 1.0))
             p.drawPath(path)
+
+        if self._locked:
+            p.fillPath(path, _hex_col("#F59E0B", 38 if self._hover > 0.2 else 24))
+            p.setPen(QPen(_hex_col("#F59E0B", 180), 1.25))
+            p.drawPath(path)
+            lc = QColor("#F59E0B")
+            cy = r.center().y()
+            lx = r.left() + 12.0
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(lc, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawArc(QRectF(lx + 1.8, cy - 6.0, 6.4, 5.6), 0 * 16, 180 * 16)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(lc)
+            p.drawRoundedRect(QRectF(lx + 0.5, cy - 1.2, 9.0, 6.8), 1.6, 1.6)
+            p.setPen(QColor("#FDE68A"))
+            p.setFont(_wfont(9, 800))
+            p.drawText(r.adjusted(22, 0, -6, 0), Qt.AlignmentFlag.AlignCenter, "PRO Lock")
+            p.end()
+            return
 
         p.setPen(ink_col)
         p.setFont(_wfont(9, 800))
@@ -3200,6 +3244,7 @@ class WardrobeView(QWidget):
     character_visual_changed = pyqtSignal(object, object, str)  # (skin_QImage_or_None, cape_QImage_or_None, variant)
     cosmetics_changed = pyqtSignal(str, int, bool)  # (cosmetic_3d, color_argb, elytra_sync)
     skin_changed = pyqtSignal()
+    pro_feature_requested = pyqtSignal(str, str)
 
     def __init__(
         self,
@@ -3661,7 +3706,7 @@ class WardrobeView(QWidget):
         self.pro_cos3d_cb = AnimatedDropdown(self._theme)
         self.pro_cos3d_cb.addItems(["None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion", "Santa Hat"])
         self.pro_cos3d_cb.setFixedHeight(34)
-        self.pro_cos3d_cb.currentTextChanged.connect(lambda _t: self._on_pro_cosmetic_edited())
+        self.pro_cos3d_cb.currentIndexChanged.connect(lambda _i: self._on_pro_cosmetic_edited())
         cos3d_row.addWidget(self.pro_cos3d_cb, 1)
 
         self.btn_pro_cos_col = QPushButton("Accessory Color...")
@@ -3680,7 +3725,7 @@ class WardrobeView(QWidget):
         self.pro_pop_fx_cb = AnimatedDropdown(self._theme)
         self.pro_pop_fx_cb.addItems(["None", "Lightning Strike", "Firework Burst", "Ember Vortex", "Chroma Confetti"])
         self.pro_pop_fx_cb.setFixedHeight(34)
-        self.pro_pop_fx_cb.currentTextChanged.connect(lambda _t: self._on_pro_cosmetic_edited())
+        self.pro_pop_fx_cb.currentIndexChanged.connect(lambda _i: self._on_pro_cosmetic_edited())
         pop_row.addWidget(self.pro_pop_fx_cb, 1)
         pl.addLayout(pop_row)
 
@@ -3806,12 +3851,40 @@ class WardrobeView(QWidget):
             glint_on = bool(data.get("pro_glint_enabled", False))
             glint_chroma = bool(data.get("pro_glint_chroma", False))
 
+            lock_pm = _build_lock_pixmap("#F59E0B", 15)
+            self.pro_cos3d_cb.clear()
+            for opt in ("None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion", "Santa Hat"):
+                locked_opt = (not is_pro) and (opt != "None") and not (is_xmas_free and opt == "Santa Hat")
+                self.pro_cos3d_cb.addItem(
+                    f"{opt} (PRO Locked)" if locked_opt else opt,
+                    opt,
+                    icon=(lock_pm if locked_opt else None),
+                )
+            self.pro_pop_fx_cb.clear()
+            for fx in ("None", "Lightning Strike", "Firework Burst", "Ember Vortex", "Chroma Confetti"):
+                locked_fx = (not is_pro) and (fx != "None")
+                self.pro_pop_fx_cb.addItem(
+                    f"{fx} (PRO Locked)" if locked_fx else fx,
+                    fx,
+                    icon=(lock_pm if locked_fx else None),
+                )
+
             self.chk_pro_elytra.setChecked(ely if is_pro else False)
-            self.pro_cos3d_cb.setCurrentText(c3d if (is_pro or (is_xmas_free and c3d == "Santa Hat")) else "None")
-            self.pro_pop_fx_cb.setCurrentText(pop_fx if is_pro else "None")
+            target_c3d = c3d if (is_pro or (is_xmas_free and c3d == "Santa Hat")) else "None"
+            ci = self.pro_cos3d_cb.findData(target_c3d)
+            self.pro_cos3d_cb.setCurrentIndex(ci if ci >= 0 else 0)
+            target_fx = pop_fx if is_pro else "None"
+            fi = self.pro_pop_fx_cb.findData(target_fx)
+            self.pro_pop_fx_cb.setCurrentIndex(fi if fi >= 0 else 0)
             self.chk_pro_hit_col.setChecked(hit_on if is_pro else False)
             self.chk_pro_glint.setChecked(glint_on if is_pro else False)
             self.chk_pro_glint_chroma.setChecked(glint_chroma if is_pro else False)
+
+            for _tg in (self.chk_pro_elytra, self.chk_pro_hit_col, self.chk_pro_glint, self.chk_pro_glint_chroma):
+                _tg.set_locked(not is_pro)
+            for _btn in (self.btn_pro_cos_col, self.btn_pro_hit_col, self.btn_pro_glint_col):
+                _btn.setIcon(QIcon() if is_pro else QIcon(lock_pm))
+                _btn.setIconSize(QSize(14, 14))
 
             if is_pro:
                 self._pro_cos_badge.setText("PRO ACTIVE")
@@ -3837,7 +3910,7 @@ class WardrobeView(QWidget):
                 self.stage.set_pro_cosmetics_preview(free_c3d, c_col, False)
                 self.cosmetics_changed.emit(free_c3d, c_col, False)
             else:
-                self._pro_cos_badge.setText("PRO ONLY")
+                self._pro_cos_badge.setText("LOCKED · PRO ONLY")
                 self._pro_cos_badge.setStyleSheet(
                     "color: #F59E0B; background: rgba(245, 158, 11, 0.14); "
                     "border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 7px; padding: 3px 9px;"
@@ -3872,7 +3945,10 @@ class WardrobeView(QWidget):
 
     def _pick_pro_color(self, cfg_key: str, title: str, with_alpha: bool) -> None:
         if not self._is_pro():
-            self.toast_requested.emit("In-Game Cosmetics Studio requires LowCore PRO!")
+            self.pro_feature_requested.emit(
+                title.replace("Choose ", ""),
+                "Customizing 3D accessory, hit flash, and enchant glint colors requires LowCore Pro.",
+            )
             return
         cur = int(self._cfg.data.get(cfg_key, 0xFFF59E0B)) & 0xFFFFFFFF
         init_c = QColor((cur >> 16) & 0xFF, (cur >> 8) & 0xFF, cur & 0xFF, (cur >> 24) & 0xFF if with_alpha else 255)
@@ -3894,11 +3970,12 @@ class WardrobeView(QWidget):
             return
         is_pro = self._is_pro()
         is_xmas_free = self._is_christmas_free()
-        chosen_cos = str(self.pro_cos3d_cb.currentText() or "None")
+        chosen_cos = str(self.pro_cos3d_cb.currentData() or self.pro_cos3d_cb.currentText() or "None")
+        chosen_fx = str(self.pro_pop_fx_cb.currentData() or self.pro_pop_fx_cb.currentText() or "None")
         if not is_pro:
             tried_pro_control = (
                 bool(self.chk_pro_elytra.isChecked())
-                or str(self.pro_pop_fx_cb.currentText() or "None") != "None"
+                or chosen_fx != "None"
                 or bool(self.chk_pro_hit_col.isChecked())
                 or bool(self.chk_pro_glint.isChecked())
                 or bool(self.chk_pro_glint_chroma.isChecked())
@@ -3907,10 +3984,13 @@ class WardrobeView(QWidget):
             )
             if tried_pro_control:
                 self._reload_pro_cosmetics_ui()
-                self.toast_requested.emit(
-                    "That cosmetic requires LowCore PRO — 3D Santa Hat stays Free through Jan 2!"
-                    if is_xmas_free
-                    else "In-Game Cosmetics Studio requires LowCore PRO — Zero-Lag Replay & Static Capes remain Free!"
+                self.pro_feature_requested.emit(
+                    "In-Game Cosmetics Studio",
+                    (
+                        "Animated Elytra Sync, 3D Halo/Crown/Wings, Kill & Totem Pop FX, Hit Tint, and Chroma Glint require LowCore Pro (the 3D Santa Hat stays Free through Jan 2)."
+                        if is_xmas_free
+                        else "Animated Elytra Sync, 3D Cosmetics, Kill & Totem Pop FX, Hit Tint, and Chroma Glint require LowCore Pro."
+                    ),
                 )
                 return
             self._cfg.data["pro_cosmetic_3d"] = chosen_cos if is_xmas_free else "None"
@@ -3948,7 +4028,7 @@ class WardrobeView(QWidget):
 
         self._cfg.data["pro_elytra_sync"] = bool(self.chk_pro_elytra.isChecked())
         self._cfg.data["pro_cosmetic_3d"] = chosen_cos
-        self._cfg.data["pro_pop_effect"] = str(self.pro_pop_fx_cb.currentText() or "None")
+        self._cfg.data["pro_pop_effect"] = chosen_fx
         self._cfg.data["pro_hit_color_enabled"] = bool(self.chk_pro_hit_col.isChecked())
         self._cfg.data["pro_glint_enabled"] = bool(self.chk_pro_glint.isChecked())
         self._cfg.data["pro_glint_chroma"] = bool(self.chk_pro_glint_chroma.isChecked())
@@ -4461,10 +4541,14 @@ class WardrobeView(QWidget):
             col.addWidget(sl)
             cl.addLayout(col, 1)
 
-            btn = AnimatedEquipButton(is_equipped=is_sel, theme=t, accent_override=pr["accent"])
+            btn = AnimatedEquipButton(is_equipped=is_sel, theme=t, accent_override=pr["accent"], locked=locked_gif)
             if locked_gif:
-                btn.setText("PRO Only")
-                btn.clicked.connect(lambda _c=False: self.toast_requested.emit("Animated .GIF capes require LowCore PRO — static .PNG capes are free!"))
+                btn.clicked.connect(
+                    lambda _c=False, cname=pr["label"]: self.pro_feature_requested.emit(
+                        f"Animated .GIF Cape ({cname})",
+                        "Animated .GIF capes require LowCore Pro. Static .PNG and .JPG capes remain free for everyone.",
+                    )
+                )
             elif not is_sel:
                 btn.clicked.connect(lambda _c=False, path=pr["path"], name=pr["label"]: self._equip_custom_cape(path, name))
             cl.addWidget(btn)
@@ -4488,7 +4572,10 @@ class WardrobeView(QWidget):
         is_gif = (ext == ".gif") or head.startswith((b"GIF87a", b"GIF89a"))
         if is_gif and not is_pro:
             self.status_lbl.setText("Animated .GIF capes require LowCore PRO — upload a static .PNG or .JPG cape!")
-            self.toast_requested.emit("Animated .GIF capes require LowCore PRO — static .PNG/.JPG capes are free!")
+            self.pro_feature_requested.emit(
+                "Animated .GIF Capes",
+                "Uploading animated .GIF capes requires LowCore Pro. Static .PNG/.JPG capes remain free for everyone.",
+            )
             return
 
         img = QImage(fp)
@@ -4514,7 +4601,10 @@ class WardrobeView(QWidget):
         is_gif = cape_path.lower().endswith(".gif")
         if is_gif and not self._is_pro():
             self.status_lbl.setText("Animated .GIF capes require LowCore PRO — static .PNG/.JPG capes are free!")
-            self.toast_requested.emit("Animated .GIF capes require LowCore PRO!")
+            self.pro_feature_requested.emit(
+                f"Animated .GIF Cape ({label})",
+                "Animated .GIF capes require LowCore Pro. Static .PNG/.JPG capes remain free for everyone.",
+            )
             return
         if not self.stage.set_cape_file(cape_path):
             return

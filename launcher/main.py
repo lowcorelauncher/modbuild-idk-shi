@@ -641,10 +641,9 @@ def main():
         if iw > 0 and ih > 0:
             min_x, min_y = iw, ih
             max_x, max_y = -1, -1
-            step = 2 if max(iw, ih) >= 256 else 1
-            for yy in range(0, ih, step):
-                for xx in range(0, iw, step):
-                    if ((argb.pixel(xx, yy) >> 24) & 0xFF) > 8:
+            for yy in range(ih):
+                for xx in range(iw):
+                    if ((argb.pixel(xx, yy) >> 24) & 0xFF) > 18:
                         if xx < min_x:
                             min_x = xx
                         if xx > max_x:
@@ -654,20 +653,20 @@ def main():
                         if yy > max_y:
                             max_y = yy
             if max_x >= min_x and max_y >= min_y:
-                bw = (max_x - min_x + 1) + step * 2
-                bh = (max_y - min_y + 1) + step * 2
-                side = int(round(max(bw, bh) * 1.04))
-                if 0 < side < max(iw, ih) * 0.94:
-                    cx = (min_x + max_x) * 0.5
-                    cy = (min_y + max_y) * 0.5
-                    sx = max(0, min(iw - side, int(round(cx - side * 0.5))))
-                    sy = max(0, min(ih - side, int(round(cy - side * 0.5))))
-                    sw = min(side, iw - sx)
-                    sh = min(side, ih - sy)
-                    if sw > 16 and sh > 16:
-                        argb = argb.copy(sx, sy, sw, sh)
+                bw = max_x - min_x + 1
+                bh = max_y - min_y + 1
+                if bw > 12 and bh > 12:
+                    cropped = argb.copy(min_x, min_y, bw, bh)
+                    side = max(bw, bh)
+                    sq = QImage(side, side, QImage.Format.Format_ARGB32)
+                    sq.fill(0)
+                    from PyQt6.QtGui import QPainter
+                    p = QPainter(sq)
+                    p.drawImage((side - bw) // 2, (side - bh) // 2, cropped)
+                    p.end()
+                    argb = sq
         for sz in (16, 20, 24, 32, 40, 48, 64, 128, 256):
-            scaled = argb.scaled(sz, sz, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            scaled = argb.scaled(sz, sz, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
             ico.addPixmap(QPixmap.fromImage(scaled))
         return ico
 

@@ -17,7 +17,7 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional
 
-from PyQt6.QtCore import QEasingCurve, QRectF, QRegularExpression, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
+from PyQt6.QtCore import QEasingCurve, QEvent, QRectF, QRegularExpression, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QRegularExpressionValidator
 from PyQt6.QtWidgets import (
     QApplication,
@@ -320,6 +320,7 @@ class BuiltInSettingsView(QWidget):
     theme_preview_requested = pyqtSignal(str)
     language_preview_requested = pyqtSignal(str)
     open_premium_requested = pyqtSignal()
+    pro_feature_requested = pyqtSignal(str, str)
     check_updates_requested = pyqtSignal()
     apply_update_requested = pyqtSignal()
     review_tos_requested = pyqtSignal()
@@ -519,7 +520,7 @@ class BuiltInSettingsView(QWidget):
         ):
             _tg.toggled.connect(self._on_rpc_option_changed)
         self.rpc_custom_in.textChanged.connect(lambda _s="": self._on_rpc_option_changed())
-        self.chk_spotify_bar.toggled.connect(lambda _c=False: self._mark_dirty())
+        self.chk_spotify_bar.toggled.connect(self._on_spotify_bar_toggled)
         self.chk_auto_console.toggled.connect(lambda _c=False: self._mark_dirty())
 
         self.chk_proxy.toggled.connect(lambda _c=False: self._mark_dirty())
@@ -530,10 +531,31 @@ class BuiltInSettingsView(QWidget):
     def _on_theme_picked(self, _idx: int = 0) -> None:
         if self._syncing:
             return
+        picked = str(self.theme_cb.currentData() or "")
+        if not picked:
+            return
+        is_pro = self._is_premium_user()
+        unlocked = self.cfg.get("unlocked_themes", []) or []
+        if ThemeManager.is_premium(picked) and not is_pro and picked not in unlocked:
+            fallback = getattr(self, "_last_allowed_theme", None) or getattr(self, "_saved_theme_name", None) or "Dark Mode"
+            was_sync = self._syncing
+            self._syncing = True
+            try:
+                fi = self.theme_cb.findData(fallback)
+                if fi < 0:
+                    fi = self.theme_cb.findData("Dark Mode")
+                if fi >= 0:
+                    self.theme_cb.setCurrentIndex(fi)
+            finally:
+                self._syncing = was_sync
+            self.pro_feature_requested.emit(
+                f"Theme: {picked}",
+                "Exclusive PRO & RGB Aurora themes require LowCore Pro.",
+            )
+            return
+        self._last_allowed_theme = picked
         self._mark_dirty()
-        picked = self.theme_cb.currentText()
-        if picked:
-            self.theme_preview_requested.emit(picked)
+        self.theme_preview_requested.emit(picked)
 
     def _mark_dirty(self) -> None:
         if self._syncing:
@@ -1104,6 +1126,7 @@ class BuiltInSettingsView(QWidget):
         self.rpc_custom_in.setPlaceholderText("e.g. Grinding BedWars on LowCore Client...")
         self.rpc_custom_in.setMaxLength(120)
         self.rpc_custom_in.setFixedHeight(38)
+        self.rpc_custom_in.installEventFilter(self)
         spl.addWidget(self.rpc_custom_in)
 
         spl.addSpacing(4)
@@ -1123,12 +1146,59 @@ class BuiltInSettingsView(QWidget):
         except Exception:
             return False
 
+    def eventFilter(self, watched: Any, event: Any) -> bool:
+        try:
+            if (
+                watched is getattr(self, "rpc_custom_in", None)
+                and event.type() == QEvent.Type.MouseButtonPress
+                and not self._is_premium_user()
+            ):
+                self.pro_feature_requested.emit(
+                    "Custom Discord Status & Spotify RPC",
+                    "Personalize your Discord Rich Presence status and enable live Spotify vinyl/RPC integration with LowCore Pro.",
+                )
+                return True
+        except Exception:
+            pass
+        return super().eventFilter(watched, event)
+
+    def _on_spotify_bar_toggled(self, checked: bool = False) -> None:
+        if self._syncing:
+            return
+        if not self._is_premium_user():
+            was_sync = self._syncing
+            self._syncing = True
+            try:
+                self.chk_spotify_bar.setChecked(bool(self.cfg.get("show_spotify_bar", True)))
+            finally:
+                self._syncing = was_sync
+            self.pro_feature_requested.emit(
+                "Home Spotify Spinning Vinyl Card",
+                "Displaying your live Spotify track vinyl card on the Home screen requires LowCore Pro.",
+            )
+            return
+        self._mark_dirty()
+
     def _on_rpc_master_toggled(self, checked: bool) -> None:
         self._sync_rpc_sub_enabled(checked)
         self._refresh_rpc_preview()
         self._mark_dirty()
 
     def _on_rpc_option_changed(self, _v: Any = None) -> None:
+        if self._syncing:
+            return
+        if not self._is_premium_user() and self.sender() is getattr(self, "chk_rpc_spotify", None):
+            was_sync = self._syncing
+            self._syncing = True
+            try:
+                self.chk_rpc_spotify.setChecked(bool(self.cfg.get("pro_spotify_rpc_enabled", self.cfg.get("pro_spotify_enabled", True))))
+            finally:
+                self._syncing = was_sync
+            self.pro_feature_requested.emit(
+                "Spotify Track in Discord Rich Presence",
+                "Syncing your current Spotify track to Discord Rich Presence requires LowCore Pro.",
+            )
+            return
         self._refresh_rpc_preview()
         self._mark_dirty()
 
@@ -1141,12 +1211,14 @@ class BuiltInSettingsView(QWidget):
         for w in getattr(self, "_rpc_free_sub_widgets", []):
             w.setEnabled(bool(enabled))
         if hasattr(self, "chk_spotify_bar"):
-            self.chk_spotify_bar.setEnabled(is_pro)
-        pro_rpc_eff = bool(is_pro and enabled)
+            self.chk_spotify_bar.setEnabled(True)
+            self.chk_spotify_bar.set_locked(not is_pro)
         if hasattr(self, "chk_rpc_spotify"):
-            self.chk_rpc_spotify.setEnabled(pro_rpc_eff)
+            self.chk_rpc_spotify.setEnabled(bool(enabled) if is_pro else True)
+            self.chk_rpc_spotify.set_locked(not is_pro)
         if hasattr(self, "rpc_custom_in"):
-            self.rpc_custom_in.setEnabled(pro_rpc_eff)
+            self.rpc_custom_in.setEnabled(bool(enabled) if is_pro else True)
+            self.rpc_custom_in.setReadOnly(not is_pro)
 
     def _refresh_rpc_preview(self) -> None:
         if not hasattr(self, "rpc_preview_details"):
@@ -1552,13 +1624,17 @@ class BuiltInSettingsView(QWidget):
         try:
             is_pro = self._is_premium_user()
             unlocked = self.cfg.get("unlocked_themes", []) or []
-            allowed = ThemeManager.get_theme_names(unlocked=unlocked, include_premium=is_pro)
+            allowed = set(ThemeManager.get_theme_names(unlocked=unlocked, include_premium=is_pro))
+            all_names = [n for n in ThemeManager.THEMES.keys() if n != "LowCore Obsidian"]
+            ordered = [n for n in all_names if n in allowed] + [n for n in all_names if n not in allowed]
             cur = self.theme_cb.currentData() or self.theme_cb.currentText()
+            lock_pm = self._icon_fn("lock", "#F59E0B", 15) if callable(self._icon_fn) else None
             self.theme_cb.clear()
-            for name in allowed:
-                if name == "LowCore Obsidian":
-                    continue
-                self.theme_cb.addItem(name, name)
+            for name in ordered:
+                if name in allowed:
+                    self.theme_cb.addItem(name, name)
+                else:
+                    self.theme_cb.addItem(f"{name}  (PRO Locked)", name, icon=lock_pm)
             if cur and self.theme_cb.findData(cur) >= 0:
                 self.theme_cb.setCurrentIndex(self.theme_cb.findData(cur))
             if hasattr(self, "_lbl_theme_seasonal"):
@@ -1588,12 +1664,14 @@ class BuiltInSettingsView(QWidget):
             if (
                 cur_theme == "LowCore Obsidian"
                 or not ThemeManager.is_theme_allowed(cur_theme, include_premium=is_pro, unlocked=unlocked)
-                or self.theme_cb.findText(cur_theme) < 0
+                or self.theme_cb.findData(cur_theme) < 0
             ):
                 cur_theme = "Dark Mode"
             self._saved_theme_name = cur_theme
-            if self.theme_cb.findText(cur_theme) >= 0:
-                self.theme_cb.setCurrentText(cur_theme)
+            self._last_allowed_theme = cur_theme
+            ti = self.theme_cb.findData(cur_theme)
+            if ti >= 0:
+                self.theme_cb.setCurrentIndex(ti)
 
             mem_mode = str(self.cfg.get("launcher_behavior", "ask"))
             mi = self.mem_cb.findData(mem_mode)
@@ -1667,7 +1745,11 @@ class BuiltInSettingsView(QWidget):
             self.dir_in.setText(d)
 
     def _save_all(self) -> None:
-        chosen_theme = self.theme_cb.currentText() or "Dark Mode"
+        chosen_theme = str(self.theme_cb.currentData() or "Dark Mode")
+        is_pro = self._is_premium_user()
+        unlocked = self.cfg.get("unlocked_themes", []) or []
+        if ThemeManager.is_premium(chosen_theme) and not is_pro and chosen_theme not in unlocked:
+            chosen_theme = getattr(self, "_last_allowed_theme", None) or "Dark Mode"
         self.cfg.set("theme_name", chosen_theme)
         self.cfg.set("theme", chosen_theme)
         self.cfg.set("theme_user_selected", True)

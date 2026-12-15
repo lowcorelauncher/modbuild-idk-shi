@@ -229,7 +229,22 @@ class ChristmasLightsOverlay(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(180)
         self._timer.timeout.connect(self._on_tick)
+        if parent is not None:
+            parent.installEventFilter(self)
         self.hide()
+
+    def eventFilter(self, watched: Any, event: Any) -> bool:
+        try:
+            if watched is self.parentWidget() and event.type() in (
+                QEvent.Type.Resize,
+                QEvent.Type.Show,
+                QEvent.Type.LayoutRequest,
+            ):
+                if self._enabled or self.isVisible():
+                    self.sync_bounds()
+        except Exception:
+            pass
+        return False
 
     def _sync_timer(self) -> None:
         want = bool(self._enabled and self._window_live and self.isVisible())
@@ -260,6 +275,7 @@ class ChristmasLightsOverlay(QWidget):
             self.sync_bounds()
             self.show()
             self.raise_()
+            QTimer.singleShot(0, self.sync_bounds)
         else:
             self.hide()
         self._sync_timer()
@@ -268,6 +284,7 @@ class ChristmasLightsOverlay(QWidget):
         self._window_live = bool(window_live)
         self._sync_timer()
         if self._enabled and self._window_live and self.isVisible():
+            self.sync_bounds()
             self.update()
 
     def sync_bounds(self) -> None:
@@ -275,11 +292,14 @@ class ChristmasLightsOverlay(QWidget):
         if par is None:
             return
         w = max(0, par.width())
-        self.setGeometry(0, 0, w, self._band_h)
+        if self.x() != 0 or self.y() != 0 or self.width() != w or self.height() != self._band_h:
+            self.setGeometry(0, 0, w, self._band_h)
         self.raise_()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self.sync_bounds()
+        QTimer.singleShot(0, self.sync_bounds)
         self._sync_timer()
 
     def hideEvent(self, event) -> None:
@@ -730,7 +750,16 @@ class _AnimatedDropdownPopup(QFrame):
         self.item_selected.emit(idx)
         self.close()
 
+    def _clear_host_resize_drag(self) -> None:
+        try:
+            owner_win = self._owner.window() if self._owner is not None else None
+            if owner_win is not None and hasattr(owner_win, "_cancel_window_resize_drag"):
+                owner_win._cancel_window_resize_drag()
+        except Exception:
+            pass
+
     def open_animated(self, anchor_global: QPoint, width: int, target_h: int) -> None:
+        self._clear_host_resize_drag()
         screen = QApplication.screenAt(anchor_global) or QApplication.primaryScreen()
         avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
         w = max(140, width)
@@ -773,6 +802,7 @@ class _AnimatedDropdownPopup(QFrame):
                 except Exception:
                     pass
                 self._owner._last_close_ts = time.monotonic()
+            self._clear_host_resize_drag()
             self.close()
             event.accept()
             return
@@ -781,11 +811,13 @@ class _AnimatedDropdownPopup(QFrame):
     def hideEvent(self, event) -> None:
         if self._owner is not None:
             self._owner._last_close_ts = time.monotonic()
+        self._clear_host_resize_drag()
         super().hideEvent(event)
 
     def closeEvent(self, event) -> None:
         if self._owner is not None:
             self._owner._last_close_ts = time.monotonic()
+        self._clear_host_resize_drag()
         self.closed.emit()
         super().closeEvent(event)
 
@@ -926,7 +958,16 @@ class AnimatedDropdown(QPushButton):
         self._chev_anim.setEndValue(1.0 if opened else 0.0)
         self._chev_anim.start()
 
+    def _clear_host_resize_drag(self) -> None:
+        try:
+            win = self.window()
+            if win is not None and hasattr(win, "_cancel_window_resize_drag"):
+                win._cancel_window_resize_drag()
+        except Exception:
+            pass
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        self._clear_host_resize_drag()
         if event.button() == Qt.MouseButton.LeftButton:
             if self._popup is not None and self._popup.isVisible():
                 self._suppress_reopen_until = time.monotonic() + 0.35
@@ -941,6 +982,7 @@ class AnimatedDropdown(QPushButton):
         super().mousePressEvent(event)
 
     def _toggle_popup(self) -> None:
+        self._clear_host_resize_drag()
         if not self._items:
             return
         if self._popup is not None and self._popup.isVisible():
@@ -1027,6 +1069,7 @@ class AnimatedToggleSwitch(QCheckBox):
         self._theme = _merge_theme(theme)
         self._pos = 1.0 if self.isChecked() else 0.0
         self._hover = 0.0
+        self._locked = False
 
         self._pos_anim = QVariantAnimation(self)
         self._pos_anim.setDuration(175)
@@ -1042,6 +1085,13 @@ class AnimatedToggleSwitch(QCheckBox):
         self.setFont(_sfont(10, 600))
         self.setFixedHeight(30)
         self.toggled.connect(self._animate_toggle)
+
+    def set_locked(self, locked: bool) -> None:
+        val = bool(locked)
+        if self._locked != val:
+            self._locked = val
+            self.updateGeometry()
+            self.update()
 
     def setText(self, text: str) -> None:
         self._label = str(text).replace("&&", "&")
@@ -1062,7 +1112,8 @@ class AnimatedToggleSwitch(QCheckBox):
     def sizeHint(self) -> QSize:
         fm = QFontMetrics(self.font())
         tw = fm.horizontalAdvance(self._label) if self._label else 0
-        return QSize(44 + (12 + tw if tw else 0), 30)
+        lock_pad = 22 if self._locked else 0
+        return QSize(44 + (12 + tw + lock_pad if tw else lock_pad), 30)
 
     def hitButton(self, pos: QPoint) -> bool:
         return self.rect().contains(pos)
@@ -1133,15 +1184,29 @@ class AnimatedToggleSwitch(QCheckBox):
         p.setBrush(knob_col)
         p.drawEllipse(QRectF(kx, ky, knob_d, knob_d))
 
-        # Crisp label text on right
+        # Crisp label text on right (+ amber lock glyph when locked)
         if self._label:
-            p.setPen(_col(t["text"]))
+            p.setPen(_col(t["text_sub"] if self._locked else t["text"]))
             p.setFont(self.font())
+            tx = tw + 12.0
+            avail_w = max(0.0, self.width() - tx - (24.0 if self._locked else 4.0))
+            fm = QFontMetrics(self.font())
+            shown_txt = fm.elidedText(self._label, Qt.TextElideMode.ElideRight, int(avail_w))
             p.drawText(
-                QRectF(tw + 12.0, 0.0, max(0.0, self.width() - tw - 14.0), float(self.height())),
+                QRectF(tx, 0.0, avail_w, float(self.height())),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                self._label,
+                shown_txt,
             )
+            if self._locked:
+                lx = tx + min(avail_w, float(fm.horizontalAdvance(shown_txt))) + 7.0
+                ly = self.height() / 2.0
+                lc = QColor("#F59E0B")
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(lc, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawArc(QRectF(lx + 1.8, ly - 6.2, 6.4, 5.6), 0 * 16, 180 * 16)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(lc)
+                p.drawRoundedRect(QRectF(lx + 0.5, ly - 1.4, 9.0, 6.8), 1.6, 1.6)
         p.end()
 
 

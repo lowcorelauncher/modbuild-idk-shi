@@ -2270,61 +2270,7 @@ def bake_village_image(
             elif btype == "crop_carrot":
                 _draw_3d_crop_hash(p, cam, atlas["carrot_sprite"], bx, by, bz)
 
-    # 2b. Festive Eave String Lights & Gentle Snow Flakes (Snowy biome or Dec 1 - Jan 2 Holiday Window)
-    try:
-        from core.theme_manager import ThemeManager as _VTM
-        _holiday_on = bool(_VTM.is_christmas_free_window())
-    except Exception:
-        import datetime as _vdt
-        _vd = _vdt.date.today()
-        _holiday_on = bool(_vd.month == 12 or (_vd.month == 1 and _vd.day <= 2))
-    festive_glows: List[Tuple[float, float, float, str]] = []
-    if bkey == "snowy" or _holiday_on:
-        _bulb_cols = ("#EF4444", "#FBBF24", "#22C55E", "#38BDF8")
-        eave_spans = (
-            ((4.0, 4.05, -1.0), (4.0, 4.05, 4.0), 7),
-            ((4.0, 4.05, -1.0), (9.0, 4.05, -1.0), 7),
-            ((-12.0, 4.05, 4.0), (-7.0, 4.05, 4.0), 7),
-            ((4.0, 5.05, 6.0), (9.0, 5.05, 6.0), 7),
-            ((-5.0, 4.05, 5.0), (-1.0, 4.05, 5.0), 6),
-            ((0.0, 2.70, 10.0), (3.0, 2.70, 10.0), 5),
-        )
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        bulb_idx = 0
-        for sp0, sp1, count in eave_spans:
-            proj_pts: List[Tuple[float, float, float, float, float, float]] = []
-            for si in range(count):
-                t_s = si / float(max(1, count - 1))
-                wx_s = sp0[0] + (sp1[0] - sp0[0]) * t_s
-                wy_s = sp0[1] + (sp1[1] - sp0[1]) * t_s - math.sin(math.pi * t_s) * 0.22
-                wz_s = sp0[2] + (sp1[2] - sp0[2]) * t_s
-                pr_s = cam.project(wx_s, wy_s, wz_s)
-                if pr_s is not None:
-                    proj_pts.append((pr_s[0], pr_s[1], pr_s[2], wx_s, wy_s, wz_s))
-            if len(proj_pts) >= 2:
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(QColor(20, 48, 30, 200), 1.4))
-                for k_i in range(len(proj_pts) - 1):
-                    p.drawLine(QPointF(proj_pts[k_i][0], proj_pts[k_i][1]), QPointF(proj_pts[k_i + 1][0], proj_pts[k_i + 1][1]))
-                p.setPen(Qt.PenStyle.NoPen)
-                for psx, psy, psz, wx_b, wy_b, wz_b in proj_pts[1:-1]:
-                    bhx = _bulb_cols[bulb_idx % len(_bulb_cols)]
-                    bulb_idx += 1
-                    rad_b = max(1.8, min(3.8, (cam.focal / max(5.0, psz)) * 0.042))
-                    p.setBrush(_hex(bhx, 245))
-                    p.drawEllipse(QPointF(psx, psy + rad_b * 0.65), rad_b, rad_b * 1.15)
-                    festive_glows.append((wx_b, wy_b - 0.08, wz_b, bhx))
-
-        # Gentle festive snow motes across backdrop
-        p.setPen(Qt.PenStyle.NoPen)
-        for sf_i in range(42):
-            fx_r = _h2(sf_i, 11, 909) / 255.0
-            fy_r = _h2(sf_i, 23, 909) / 255.0
-            fsz_r = 1.4 + (_h2(sf_i, 37, 909) / 255.0) * 1.9
-            p.setBrush(QColor(248, 252, 255, 110 + (_h2(sf_i, 41, 909) % 90)))
-            p.drawEllipse(QPointF(fx_r * w, fy_r * h * 0.85), fsz_r, fsz_r)
-
-    # 3. Clean Localized Warm Lantern & Holiday String-Light Glows
+    # 3. Clean Localized Warm Lantern Glows
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
     p.setPen(Qt.PenStyle.NoPen)
@@ -2339,17 +2285,6 @@ def bake_village_image(
         lg.setColorAt(0.45, _hex(theme["lantern_glow"], 38 if theme["is_night"] else 18))
         lg.setColorAt(1.0, _hex(theme["lantern_glow"], 0))
         p.fillRect(QRectF(sx - rad, sy - rad, rad * 2, rad * 2), lg)
-    for fx_w, fy_w, fz_w, fhx in festive_glows:
-        pr_f = cam.project(fx_w, fy_w, fz_w)
-        if pr_f is None:
-            continue
-        fsx, fsy, fsz = pr_f
-        frad = max(12.0, min(28.0, (cam.focal / max(5.0, fsz)) * 0.24))
-        fg = QRadialGradient(QPointF(fsx, fsy), frad)
-        fg.setColorAt(0.0, _hex(fhx, 118 if theme["is_night"] else 82))
-        fg.setColorAt(0.50, _hex(fhx, 38 if theme["is_night"] else 24))
-        fg.setColorAt(1.0, _hex(fhx, 0))
-        p.fillRect(QRectF(fsx - frad, fsy - frad, frad * 2.0, frad * 2.0), fg)
     p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
     # 4. Smooth Balanced Right-Panel, Edge & Soft Center-Header Readability Scrim (ensures crisp subtitle contrast!)
