@@ -1,0 +1,19 @@
+name: Clean Up Old Artifacts & Runs
+
+on:
+  workflow_dispatch: # Adds a manual "Run workflow" button in the Actions tab
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete old workflow runs and artifacts
+        uses: Mattraks/delete-workflow-runs@v2
+        with:
+          token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          retain_days: 0 # Deletes everything older than today; change to 1 to keep today's runs
+          keep_minimum_runs: 1 # Keeps your single most recent run
