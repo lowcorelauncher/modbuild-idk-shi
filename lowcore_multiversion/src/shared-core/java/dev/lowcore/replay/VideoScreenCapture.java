@@ -1,5 +1,7 @@
 package dev.lowcore.replay;
 
+import net.fabricmc.loader.api.FabricLoader;
+import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
@@ -12,32 +14,47 @@ import java.awt.Color;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
+import java.awt.GraphicsConfiguration;
+import java.awt.GraphicsDevice;
+import java.awt.GraphicsEnvironment;
+import java.awt.Image;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.Robot;
+import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import java.awt.image.MultiResolutionImage;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Zero-Lag Render-Thread OpenGL Screen Capture + Unrecorded REC Indicator for LowCore.
+ * Zero-Lag Hybrid Screen Capture + Unrecorded REC Indicator for LowCore.
  *
  * Architecture:
- * 1. Captures FBO 0 via hardware-downscaled glBlitFramebuffer into a small scratch FBO, then
- *    initiates asynchronous DMA into a 3-slot GL_PIXEL_PACK_BUFFER (PBO) ring. Completed PBOs
- *    are mapped 1+ frames later so glMapBuffer finishes immediately with near-zero GPU stall.
- * 2. Renders the live REC indicator onto FBO 0 AFTER the frame has already been queued/blitted,
- *    so the indicator is always visible to the player and NEVER appears inside the recorded video.
+ * 1. OpenGL Path: Captures FBO 0 via hardware-downscaled glBlitFramebuffer into a small scratch FBO,
+ *    then initiates asynchronous DMA into a 3-slot GL_PIXEL_PACK_BUFFER (PBO) ring. Completed PBOs
+ *    are mapped 1+ frames later so glMapBuffer finishes with near-zero GPU stall. Live REC indicator
+ *    is blitted post-capture so it is hidden inside video.
+ * 2. VulkanMod / Non-GL Path: Automatically activates whenever VulkanMod is loaded or no OpenGL
+ *    context is current (GLFW_NO_API). Queries GLFW window bounds in microseconds on the main
+ *    thread and dispatches scaled window-region capture to a single low-priority background daemon
+ *    thread so Vulkan rendering stays silky-smooth even on 4GB RAM PCs.
  */
 public final class VideoScreenCapture {
     private static final int PBO_COUNT = 3;
+    private static final boolean VULKAN_MOD_LOADED = isModLoadedSafe("vulkanmod");
 
-    // Scratch capture FBO
+    // Scratch capture FBO (OpenGL path)
     private static int scratchFbo = 0;
     private static int scratchRbo = 0;
     private static int scratchW = 0;
     private static int scratchH = 0;
 
-    // Async PBO DMA ring
+    // Async PBO DMA ring (OpenGL path)
     private static final int[] pboIds = new int[PBO_COUNT];
     private static final boolean[] pboPending = new boolean[PBO_COUNT];
     private static final int[] pboW = new int[PBO_COUNT];
@@ -49,7 +66,7 @@ public final class VideoScreenCapture {
     private static int pboAllocatedBytes = 0;
     private static int pboSupportedState = -1; // -1=unknown, 0=no, 1=yes
 
-    // Unrecorded live REC indicator texture + FBO
+    // Unrecorded live REC indicator texture + FBO (OpenGL path)
     private static int indicatorFbo = 0;
     private static int indicatorTex = 0;
     private static int indicatorW = 0;
@@ -62,26 +79,124 @@ public final class VideoScreenCapture {
     private static final Font FONT_SMALL = new Font(Font.SANS_SERIF, Font.PLAIN, 11);
 
     private static final int[] VP_BUF = new int[4];
+    private static final int[] WIN_X_BUF = new int[1];
+    private static final int[] WIN_Y_BUF = new int[1];
+    private static final int[] WIN_W_BUF = new int[1];
+    private static final int[] WIN_H_BUF = new int[1];
+
+    // Hook deduplication + VulkanMod / non-GL async capture state
+    private static volatile boolean nonGlRendererActive = VULKAN_MOD_LOADED;
+    private static volatile boolean swapHookFiredThisFrame = false;
+    private static volatile long lastGlfwHandle = 0L;
+    private static volatile boolean activeResourcesAllocated = false;
+
+    private static final AtomicBoolean nonGlCaptureBusy = new AtomicBoolean(false);
+    private static final Object NON_GL_LOCK = new Object();
+    private static NonGlJob pendingNonGlJob = null;
+    private static Thread nonGlThread = null;
+    private static volatile Robot cachedRobot = null;
+    private static volatile boolean robotInitFailed = false;
+    private static BufferedImage nonGlScaledImg = null;
+    private static int[] nonGlScaledPixels = null;
+
+    private static final class NonGlJob {
+        final int winX;
+        final int winY;
+        final int winW;
+        final int winH;
+        final int dstW;
+        final int dstH;
+        final long issuedNs;
+        final int dtMs;
+
+        NonGlJob(int winX, int winY, int winW, int winH, int dstW, int dstH, long issuedNs, int dtMs) {
+            this.winX = winX;
+            this.winY = winY;
+            this.winW = winW;
+            this.winH = winH;
+            this.dstW = dstW;
+            this.dstH = dstH;
+            this.issuedNs = issuedNs;
+            this.dtMs = dtMs;
+        }
+    }
 
     private VideoScreenCapture() {
     }
 
-    /**
-     * Called right before swapBuffers: drains finished async PBO transfers and triggers a new
-     * non-blocking PBO capture when the target FPS interval has elapsed.
-     */
+    private static boolean isModLoadedSafe(String modId) {
+        try {
+            return FabricLoader.getInstance().isModLoaded(modId);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isNonGlRendererActive() {
+        return nonGlRendererActive;
+    }
+
+    public static boolean shouldRunHooks() {
+        return ReplayEngine.isRecording() || activeResourcesAllocated;
+    }
+
     public static void onBeforeSwapBuffers(int windowW, int windowH) {
+        onBeforeSwapBuffers(0L, windowW, windowH);
+    }
+
+    /**
+     * Primary frame hook called right before swapBuffers / updateDisplay.
+     */
+    public static void onBeforeSwapBuffers(long glfwWindow, int windowW, int windowH) {
+        swapHookFiredThisFrame = true;
+        if (glfwWindow != 0L) {
+            lastGlfwHandle = glfwWindow;
+        }
+        captureFrameInternal(glfwWindow, windowW, windowH);
+    }
+
+    /**
+     * Fallback tail hook called at the end of client frame rendering when a renderer mod
+     * (such as VulkanMod) replaces Window.swapBuffers() cleanly.
+     */
+    public static void onRenderLoopFallback(long glfwWindow, int windowW, int windowH) {
+        if (glfwWindow != 0L) {
+            lastGlfwHandle = glfwWindow;
+        }
+        if (swapHookFiredThisFrame) {
+            swapHookFiredThisFrame = false;
+            return;
+        }
+        captureFrameInternal(glfwWindow, windowW, windowH);
+    }
+
+    private static void captureFrameInternal(long glfwWindow, int windowW, int windowH) {
         if (!ReplayEngine.isRecording()) {
             releaseAllIfIdle();
             return;
         }
-        GLCapabilities caps;
-        try {
-            caps = GL.getCapabilities();
-        } catch (Throwable ignored) {
+        activeResourcesAllocated = true;
+
+        GLCapabilities caps = null;
+        boolean hasGlCtx = false;
+        if (!VULKAN_MOD_LOADED) {
+            try {
+                hasGlCtx = GLFW.glfwGetCurrentContext() != 0L;
+                if (hasGlCtx) {
+                    caps = GL.getCapabilities();
+                }
+            } catch (Throwable ignored) {
+                caps = null;
+            }
+        }
+
+        if (VULKAN_MOD_LOADED || !hasGlCtx || caps == null) {
+            nonGlRendererActive = true;
+            captureVulkanOrNonGlFrame(glfwWindow, windowW, windowH);
             return;
         }
-        if (caps == null) return;
+
+        nonGlRendererActive = false;
 
         boolean canAsyncPbo = canUseAsyncPbo(caps);
         if (canAsyncPbo) {
@@ -102,6 +217,20 @@ public final class VideoScreenCapture {
         }
         if (srcW < 16 || srcH < 16) return;
 
+        int[] dst = computeTargetDimensions(srcW, srcH);
+        int dstW = dst[0];
+        int dstH = dst[1];
+
+        if (caps.OpenGL30 && canAsyncPbo) {
+            captureWithBlitPboAsync(srcW, srcH, dstW, dstH, t0);
+        } else if (caps.OpenGL30) {
+            captureWithBlitFboSync(srcW, srcH, dstW, dstH, t0);
+        } else {
+            captureDirectBackbuffer(srcW, srcH, t0);
+        }
+    }
+
+    private static int[] computeTargetDimensions(int srcW, int srcH) {
         int dstW = ReplayEngine.lockedWidth();
         int dstH = ReplayEngine.lockedHeight();
         if (dstW <= 0 || dstH <= 0) {
@@ -115,28 +244,271 @@ public final class VideoScreenCapture {
                 dstH = Math.max(16, srcH & ~1);
             }
         }
+        return new int[]{dstW, dstH};
+    }
 
-        if (caps.OpenGL30 && canAsyncPbo) {
-            captureWithBlitPboAsync(srcW, srcH, dstW, dstH, t0);
-        } else if (caps.OpenGL30) {
-            captureWithBlitFboSync(srcW, srcH, dstW, dstH, t0);
-        } else {
-            captureDirectBackbuffer(srcW, srcH, t0);
+    private static void captureVulkanOrNonGlFrame(long glfwWindow, int windowW, int windowH) {
+        long handle = glfwWindow != 0L ? glfwWindow : lastGlfwHandle;
+        if (handle == 0L) {
+            try {
+                handle = GLFW.glfwGetCurrentContext();
+            } catch (Throwable ignored) {
+                handle = 0L;
+            }
         }
+        if (handle == 0L) return;
+
+        try {
+            if (GLFW.glfwGetWindowAttrib(handle, GLFW.GLFW_ICONIFIED) == GLFW.GLFW_TRUE
+                    || GLFW.glfwGetWindowAttrib(handle, GLFW.GLFW_VISIBLE) == GLFW.GLFW_FALSE) {
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+
+        if (!ReplayEngine.shouldCaptureVideoFrameNow()) {
+            return;
+        }
+
+        long t0 = System.nanoTime();
+        int winX;
+        int winY;
+        int winW;
+        int winH;
+        try {
+            GLFW.glfwGetWindowPos(handle, WIN_X_BUF, WIN_Y_BUF);
+            GLFW.glfwGetWindowSize(handle, WIN_W_BUF, WIN_H_BUF);
+            winX = WIN_X_BUF[0];
+            winY = WIN_Y_BUF[0];
+            winW = WIN_W_BUF[0];
+            winH = WIN_H_BUF[0];
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (winW < 16 || winH < 16) return;
+
+        int srcW = windowW > 16 ? windowW : winW;
+        int srcH = windowH > 16 ? windowH : winH;
+        int[] dst = computeTargetDimensions(srcW, srcH);
+        int dstW = dst[0];
+        int dstH = dst[1];
+
+        if (!nonGlCaptureBusy.compareAndSet(false, true)) {
+            ReplayEngine.noteDroppedFrame();
+            return;
+        }
+
+        ReplayEngine.lockOutputDimensions(dstW, dstH);
+        int dtMs = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, ReplayEngine.elapsedMs()));
+        NonGlJob job = new NonGlJob(winX, winY, winW, winH, dstW, dstH, t0, dtMs);
+        enqueueNonGlJob(job);
+        ReplayEngine.recordTriggerOverheadNs(System.nanoTime() - t0);
+    }
+
+    private static void enqueueNonGlJob(NonGlJob job) {
+        synchronized (NON_GL_LOCK) {
+            pendingNonGlJob = job;
+            if (nonGlThread == null || !nonGlThread.isAlive()) {
+                Thread t = new Thread(VideoScreenCapture::runNonGlCaptureLoop, "LowCore-NonGlCapture");
+                t.setDaemon(true);
+                t.setPriority(Thread.NORM_PRIORITY);
+                nonGlThread = t;
+                t.start();
+            }
+            NON_GL_LOCK.notifyAll();
+        }
+    }
+
+    private static void runNonGlCaptureLoop() {
+        while (true) {
+            NonGlJob job;
+            synchronized (NON_GL_LOCK) {
+                while (pendingNonGlJob == null) {
+                    if (!ReplayEngine.isRecording()) {
+                        nonGlThread = null;
+                        return;
+                    }
+                    try {
+                        NON_GL_LOCK.wait(250L);
+                    } catch (InterruptedException ignored) {
+                        nonGlThread = null;
+                        return;
+                    }
+                }
+                job = pendingNonGlJob;
+                pendingNonGlJob = null;
+            }
+            try {
+                executeNonGlCaptureJob(job);
+            } catch (Throwable ignored) {
+            } finally {
+                nonGlCaptureBusy.set(false);
+            }
+        }
+    }
+
+    private static Robot ensureRobot() {
+        if (cachedRobot != null) return cachedRobot;
+        if (robotInitFailed) return null;
+        try {
+            if (GraphicsEnvironment.isHeadless()) {
+                robotInitFailed = true;
+                return null;
+            }
+            cachedRobot = new Robot();
+            return cachedRobot;
+        } catch (Throwable ignored) {
+            robotInitFailed = true;
+            return null;
+        }
+    }
+
+    private static void executeNonGlCaptureJob(NonGlJob job) {
+        if (!ReplayEngine.isRecording()) return;
+        Robot robot = ensureRobot();
+        if (robot == null) return;
+
+        Rectangle captureRect = resolveCaptureRectangle(job.winX, job.winY, job.winW, job.winH);
+        if (captureRect == null || captureRect.width < 16 || captureRect.height < 16) return;
+
+        Image capturedImg = null;
+        try {
+            MultiResolutionImage mri = robot.createMultiResolutionScreenCapture(captureRect);
+            if (mri != null) {
+                List<Image> variants = mri.getResolutionVariants();
+                if (variants != null && !variants.isEmpty()) {
+                    Image best = variants.get(0);
+                    int bestArea = best.getWidth(null) * best.getHeight(null);
+                    for (int i = 1; i < variants.size(); i++) {
+                        Image cand = variants.get(i);
+                        int area = cand.getWidth(null) * cand.getHeight(null);
+                        if (area > bestArea) {
+                            best = cand;
+                            bestArea = area;
+                        }
+                    }
+                    capturedImg = best;
+                }
+            }
+        } catch (Throwable ignored) {
+            capturedImg = null;
+        }
+
+        if (capturedImg == null) {
+            capturedImg = robot.createScreenCapture(captureRect);
+        }
+        if (capturedImg == null) return;
+
+        int dstW = job.dstW;
+        int dstH = job.dstH;
+        if (nonGlScaledImg == null || nonGlScaledImg.getWidth() != dstW || nonGlScaledImg.getHeight() != dstH) {
+            nonGlScaledImg = new BufferedImage(dstW, dstH, BufferedImage.TYPE_INT_ARGB);
+            nonGlScaledPixels = ((DataBufferInt) nonGlScaledImg.getRaster().getDataBuffer()).getData();
+        }
+
+        Graphics2D g2 = nonGlScaledImg.createGraphics();
+        try {
+            g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g2.drawImage(capturedImg, 0, 0, dstW, dstH, null);
+        } finally {
+            g2.dispose();
+        }
+
+        ReplayEngine.VideoFrameSlot slot = ReplayEngine.borrowVideoFrameSlot(dstW, dstH, job.dtMs);
+        if (slot == null) return;
+        slot.flipVertical = false; // AWT screen captures are top-down
+
+        try {
+            ByteBuffer dst = slot.rgba;
+            dst.clear();
+            int len = dstW * dstH;
+            for (int i = 0; i < len; i++) {
+                int argb = nonGlScaledPixels[i];
+                dst.put((byte) ((argb >> 16) & 0xFF)); // R
+                dst.put((byte) ((argb >> 8) & 0xFF));  // G
+                dst.put((byte) (argb & 0xFF));         // B
+                dst.put((byte) 0xFF);                  // A
+            }
+            dst.flip();
+            ReplayEngine.submitVideoFrameSlot(slot, job.issuedNs);
+            slot = null;
+        } finally {
+            if (slot != null) {
+                ReplayEngine.recycleVideoFrameSlot(slot);
+            }
+        }
+    }
+
+    private static Rectangle resolveCaptureRectangle(int winX, int winY, int winW, int winH) {
+        try {
+            GraphicsEnvironment ge = GraphicsEnvironment.getLocalGraphicsEnvironment();
+            GraphicsDevice[] devs = ge.getScreenDevices();
+            if (devs != null && devs.length > 0) {
+                int centerX = winX + winW / 2;
+                int centerY = winY + winH / 2;
+                GraphicsConfiguration bestGc = null;
+                Rectangle bestBounds = null;
+                double bestScaleX = 1.0;
+                double bestScaleY = 1.0;
+
+                for (GraphicsDevice dev : devs) {
+                    GraphicsConfiguration gc = dev.getDefaultConfiguration();
+                    if (gc == null) continue;
+                    Rectangle b = gc.getBounds();
+                    AffineTransform tx = gc.getDefaultTransform();
+                    double sx = tx != null && tx.getScaleX() > 0.2 ? tx.getScaleX() : 1.0;
+                    double sy = tx != null && tx.getScaleY() > 0.2 ? tx.getScaleY() : 1.0;
+                    int physX = (int) Math.round(b.x * sx);
+                    int physY = (int) Math.round(b.y * sy);
+                    int physW = (int) Math.round(b.width * sx);
+                    int physH = (int) Math.round(b.height * sy);
+                    if (centerX >= physX && centerX < physX + physW && centerY >= physY && centerY < physY + physH) {
+                        bestGc = gc;
+                        bestBounds = b;
+                        bestScaleX = sx;
+                        bestScaleY = sy;
+                        break;
+                    }
+                    if (bestGc == null) {
+                        bestGc = gc;
+                        bestBounds = b;
+                        bestScaleX = sx;
+                        bestScaleY = sy;
+                    }
+                }
+
+                if (bestBounds != null) {
+                    int rx = (int) Math.round(winX / bestScaleX);
+                    int ry = (int) Math.round(winY / bestScaleY);
+                    int rw = Math.max(16, (int) Math.round(winW / bestScaleX));
+                    int rh = Math.max(16, (int) Math.round(winH / bestScaleY));
+                    Rectangle target = new Rectangle(rx, ry, rw, rh).intersection(bestBounds);
+                    if (target.width >= 16 && target.height >= 16) {
+                        return target;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return new Rectangle(winX, winY, winW, winH);
     }
 
     /**
      * Called IMMEDIATELY AFTER onBeforeSwapBuffers (right before OS buffer swap).
      * Blits the live REC indicator onto FBO 0 after video capture is already queued,
-     * guaranteeing the indicator NEVER appears in the recorded video output.
+     * guaranteeing the indicator NEVER appears in the recorded OpenGL video output.
      */
     public static void renderUnrecordedIndicator(int windowW, int windowH) {
         if (!ReplayEngine.isRecording() || !ReplayEngine.isIndicatorVisible()) {
             releaseIndicatorIfIdle();
             return;
         }
+        if (VULKAN_MOD_LOADED || nonGlRendererActive) {
+            return;
+        }
         GLCapabilities caps;
         try {
+            if (GLFW.glfwGetCurrentContext() == 0L) return;
             caps = GL.getCapabilities();
         } catch (Throwable ignored) {
             return;
@@ -247,6 +619,7 @@ public final class VideoScreenCapture {
 
             ReplayEngine.VideoFrameSlot slot = ReplayEngine.borrowVideoFrameSlot(w, h, dtMs);
             if (slot == null) continue;
+            slot.flipVertical = true;
 
             boolean bound = false;
             try {
@@ -365,6 +738,7 @@ public final class VideoScreenCapture {
 
             slot = ReplayEngine.borrowVideoFrameSlot(dstW, dstH);
             if (slot == null) return;
+            slot.flipVertical = true;
 
             if (prevScissor) GL11.glDisable(GL11.GL_SCISSOR_TEST);
 
@@ -414,6 +788,7 @@ public final class VideoScreenCapture {
             int h = srcH & ~1;
             slot = ReplayEngine.borrowVideoFrameSlot(w, h);
             if (slot == null) return;
+            slot.flipVertical = true;
             GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
             GL11.glReadPixels(0, 0, w, h, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, slot.rgba);
             ReplayEngine.submitVideoFrameSlot(slot, t0);
@@ -640,6 +1015,18 @@ public final class VideoScreenCapture {
         releaseScratchIfIdle();
         releasePboRingIfIdle();
         releaseIndicatorIfIdle();
+        releaseNonGlIfIdle();
+        activeResourcesAllocated = false;
+    }
+
+    private static void releaseNonGlIfIdle() {
+        synchronized (NON_GL_LOCK) {
+            pendingNonGlJob = null;
+            NON_GL_LOCK.notifyAll();
+        }
+        nonGlCaptureBusy.set(false);
+        nonGlScaledImg = null;
+        nonGlScaledPixels = null;
     }
 
     private static void releaseScratchIfIdle() {
@@ -649,10 +1036,12 @@ public final class VideoScreenCapture {
 
     private static void releaseScratchNow() {
         try {
-            GLCapabilities caps = GL.getCapabilities();
-            if (caps != null && caps.OpenGL30) {
-                if (scratchFbo != 0) GL30.glDeleteFramebuffers(scratchFbo);
-                if (scratchRbo != 0) GL30.glDeleteRenderbuffers(scratchRbo);
+            if (!VULKAN_MOD_LOADED && GLFW.glfwGetCurrentContext() != 0L) {
+                GLCapabilities caps = GL.getCapabilities();
+                if (caps != null && caps.OpenGL30) {
+                    if (scratchFbo != 0) GL30.glDeleteFramebuffers(scratchFbo);
+                    if (scratchRbo != 0) GL30.glDeleteRenderbuffers(scratchRbo);
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -669,21 +1058,23 @@ public final class VideoScreenCapture {
 
     private static void releasePboRingNow() {
         try {
-            GLCapabilities caps = GL.getCapabilities();
-            if (caps != null && caps.OpenGL15) {
-                for (int i = 0; i < PBO_COUNT; i++) {
-                    if (pboIds[i] != 0) {
-                        GL15.glDeleteBuffers(pboIds[i]);
+            if (!VULKAN_MOD_LOADED && GLFW.glfwGetCurrentContext() != 0L) {
+                GLCapabilities caps = GL.getCapabilities();
+                if (caps != null && caps.OpenGL15) {
+                    for (int i = 0; i < PBO_COUNT; i++) {
+                        if (pboIds[i] != 0) {
+                            GL15.glDeleteBuffers(pboIds[i]);
+                        }
+                        pboIds[i] = 0;
+                        pboPending[i] = false;
                     }
-                    pboIds[i] = 0;
-                    pboPending[i] = false;
                 }
             }
         } catch (Throwable ignored) {
-            for (int i = 0; i < PBO_COUNT; i++) {
-                pboIds[i] = 0;
-                pboPending[i] = false;
-            }
+        }
+        for (int i = 0; i < PBO_COUNT; i++) {
+            pboIds[i] = 0;
+            pboPending[i] = false;
         }
         pboAllocatedBytes = 0;
         pboWriteIdx = 0;
@@ -691,7 +1082,7 @@ public final class VideoScreenCapture {
     }
 
     private static void releaseIndicatorIfIdle() {
-        if (indicatorTex == 0 && indicatorFbo == 0) return;
+        if (indicatorTex == 0 && indicatorFbo == 0 && indicatorImg == null) return;
         releaseIndicatorGlOnly();
         indicatorImg = null;
         indicatorArgbs = null;
@@ -700,10 +1091,12 @@ public final class VideoScreenCapture {
 
     private static void releaseIndicatorGlOnly() {
         try {
-            GLCapabilities caps = GL.getCapabilities();
-            if (caps != null) {
-                if (caps.OpenGL30 && indicatorFbo != 0) GL30.glDeleteFramebuffers(indicatorFbo);
-                if (indicatorTex != 0) GL11.glDeleteTextures(indicatorTex);
+            if (!VULKAN_MOD_LOADED && GLFW.glfwGetCurrentContext() != 0L) {
+                GLCapabilities caps = GL.getCapabilities();
+                if (caps != null) {
+                    if (caps.OpenGL30 && indicatorFbo != 0) GL30.glDeleteFramebuffers(indicatorFbo);
+                    if (indicatorTex != 0) GL11.glDeleteTextures(indicatorTex);
+                }
             }
         } catch (Throwable ignored) {
         }

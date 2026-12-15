@@ -51,7 +51,7 @@ if (-not $builtDist) {
 }
 
 $pyRoot = Split-Path -Parent (Get-Command python).Source
-$vcDlls = @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll")
+$vcDlls = @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll", "concrt140.dll")
 foreach ($dll in $vcDlls) {
     $dst = Join-Path $builtDist.FullName $dll
     if (-not (Test-Path $dst)) {

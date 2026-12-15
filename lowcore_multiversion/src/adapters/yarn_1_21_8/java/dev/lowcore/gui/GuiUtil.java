@@ -31,6 +31,7 @@ public final class GuiUtil {
     public static final String FONT_HEADING = "inter_semibold";
     public static final String FONT_SMALL = "inter_medium";
     public static final Identifier STATIC_LOGO = Identifier.of("lowcore", "textures/gui/logo.png");
+    public static final Identifier STATIC_LOGO_CHRISTMAS = Identifier.of("lowcore", "textures/gui/christmaslowcore.png");
     public static final Identifier STATIC_LOGO_PRO = Identifier.of("lowcore", "textures/gui/logo_pro.png");
     public static final Identifier STATIC_LOGO_WHITE = Identifier.of("lowcore", "textures/gui/logo_white.png");
     private static final Identifier UI_ROUNDED_FILL = Identifier.of("lowcore", "textures/gui/ui/rounded_fill.png");
@@ -149,7 +150,8 @@ public final class GuiUtil {
     }
 
     public static void drawLogo(DrawContext ctx, int x, int y, int size, float physicalScale, int fallbackAccent) {
-        drawTexture(ctx, STATIC_LOGO, x, y, size, size);
+        Identifier tex = Theme.shouldUseChristmasLogo(ConfigManager.themeId()) ? STATIC_LOGO_CHRISTMAS : STATIC_LOGO;
+        drawTexture(ctx, tex, x, y, size, size);
     }
 
     public static void drawProLogo(DrawContext ctx, int x, int y, int size) {
@@ -309,6 +311,10 @@ public final class GuiUtil {
         return (a << 24) | (color & 0x00FFFFFF);
     }
 
+    private static boolean isFastHudPass() {
+        return !ModuleManager.renderingHudEditor && MinecraftClient.getInstance().currentScreen == null;
+    }
+
     public static void fillRounded(DrawContext ctx, int x, int y, int w, int h, int radius, int color) {
         if (w <= 0 || h <= 0) return;
         if (((color >>> 24) & 0xFF) == 0) return;
@@ -318,6 +324,24 @@ public final class GuiUtil {
             return;
         }
         int[] solid = RoundedCornerLut.SOLID_START[r];
+        if (isFastHudPass()) {
+            int i = 0;
+            while (i < r) {
+                int s = solid[i];
+                if (s <= 0) break;
+                int j = i + 1;
+                while (j < r && solid[j] == s) j++;
+                if (x + s < x + w - s) {
+                    ctx.fill(x + s, y + i, x + w - s, y + j, color);
+                    ctx.fill(x + s, y + h - j, x + w - s, y + h - i, color);
+                }
+                i = j;
+            }
+            if (h > i * 2) {
+                ctx.fill(x, y + i, x + w, y + h - i, color);
+            }
+            return;
+        }
         int[] aaPx = RoundedCornerLut.AA_PX[r];
         int[] aaCov = RoundedCornerLut.AA_COV[r];
         for (int i = 0; i < r; i++) {
@@ -356,7 +380,7 @@ public final class GuiUtil {
         }
         int r = Math.min(RoundedCornerLut.MAX_RADIUS, Math.min(radius, Math.min(w, h) / 2));
         if (r <= 1) {
-            int bands = Math.min(h, 16);
+            int bands = Math.min(h, isFastHudPass() ? 4 : 16);
             for (int b = 0; b < bands; b++) {
                 int sy0 = y + (b * h) / bands;
                 int sy1 = y + ((b + 1) * h) / bands;
@@ -399,7 +423,7 @@ public final class GuiUtil {
         int midY1 = y + h - r;
         int midH = midY1 - midY0;
         if (midH > 0) {
-            int bands = Math.min(midH, 20);
+            int bands = Math.min(midH, isFastHudPass() ? 4 : 20);
             for (int b = 0; b < bands; b++) {
                 int sy0 = midY0 + (b * midH) / bands;
                 int sy1 = midY0 + ((b + 1) * midH) / bands;
@@ -417,6 +441,38 @@ public final class GuiUtil {
         int r = Math.min(RoundedCornerLut.MAX_RADIUS, Math.min(radius, Math.min(w, h) / 2));
         if (r <= 1) {
             border(ctx, x, y, w, h, color);
+            return;
+        }
+        if (isFastHudPass()) {
+            int[] solid = RoundedCornerLut.SOLID_START[r];
+            int s0 = Math.min(w / 2, solid[0]);
+            if (x + s0 < x + w - s0) {
+                ctx.fill(x + s0, y, x + w - s0, y + 1, color);
+                ctx.fill(x + s0, y + h - 1, x + w - s0, y + h, color);
+            }
+            int sideRow = 1;
+            while (sideRow < r && solid[sideRow] > 0) {
+                sideRow++;
+            }
+            if (y + sideRow < y + h - sideRow) {
+                ctx.fill(x, y + sideRow, x + 1, y + h - sideRow, color);
+                ctx.fill(x + w - 1, y + sideRow, x + w, y + h - sideRow, color);
+            }
+            int i = 1;
+            while (i < sideRow) {
+                int cur = solid[i];
+                int outer = solid[i - 1];
+                int j = i + 1;
+                while (j < sideRow && solid[j] == cur) j++;
+                int segW = Math.max(1, outer - cur);
+                if (cur + segW <= w / 2) {
+                    ctx.fill(x + cur, y + i, x + cur + segW, y + j, color);
+                    ctx.fill(x + cur, y + h - j, x + cur + segW, y + h - i, color);
+                    ctx.fill(x + w - cur - segW, y + i, x + w - cur, y + j, color);
+                    ctx.fill(x + w - cur - segW, y + h - j, x + w - cur, y + h - i, color);
+                }
+                i = j;
+            }
             return;
         }
         if (w > r * 2) {

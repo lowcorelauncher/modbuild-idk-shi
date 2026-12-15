@@ -3,7 +3,6 @@ package dev.lowcore.client;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import dev.lowcore.core.ConfigManager;
-import dev.lowcore.core.LauncherGuard;
 import dev.lowcore.cosmetic.CosmeticTextureAtlas;
 import dev.lowcore.cosmetic.LowCoreCosmeticGeometry;
 import dev.lowcore.cosmetic.LowCorePlayerState;
@@ -44,9 +43,8 @@ public final class LowCore3dCosmeticLayer extends RenderLayer<AvatarRenderState,
     public void submit(PoseStack poseStack, SubmitNodeCollector collector, int packedLight,
                        AvatarRenderState state, float yRot, float xRot) {
         if (!(state instanceof LowCorePlayerState lp && lp.lowcore$isLocal()) || state.isInvisible) return;
-        if (!LauncherGuard.isPremium()) return;
         int style = ConfigManager.proCosmetic3d();
-        if (style <= 0) return;
+        if (!ConfigManager.isCosmetic3dAllowed(style)) return;
 
         int tint = ConfigManager.proCosmeticColor();
         Identifier atlasTex = getAtlasTex(tint);

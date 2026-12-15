@@ -1,6 +1,7 @@
 package dev.lowcore.cosmetic;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.io.ByteArrayOutputStream;
 import java.util.zip.Adler32;
 import java.util.zip.CRC32;
@@ -20,8 +21,9 @@ public final class FastPngEncoder {
     public static byte[] encode(BufferedImage image) {
         int w = image.getWidth();
         int h = image.getHeight();
-        int[] argb = new int[w * h];
-        image.getRGB(0, 0, w, h, argb, 0, w);
+        int[] argb = (image.getType() == BufferedImage.TYPE_INT_ARGB && image.getRaster().getDataBuffer() instanceof DataBufferInt dbi)
+                ? dbi.getData()
+                : image.getRGB(0, 0, w, h, null, 0, w);
 
         int stride = 1 + w * 4;
         int rawLen = stride * h;

@@ -1,6 +1,5 @@
 package dev.lowcore.mixin;
 
-import dev.lowcore.core.ModuleManager;
 import dev.lowcore.core.OptimizationEngine;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.hud.InGameHud;
@@ -19,13 +18,13 @@ public class InGameHudMixin {
     @Inject(method = "renderCrosshair(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/client/render/RenderTickCounter;)V",
             at = @At("HEAD"), cancellable = true, require = 0)
     private void lowcore$crosshair(DrawContext context, RenderTickCounter tickCounter, CallbackInfo info) {
-        if (ModuleManager.isEnabled("crosshair")) info.cancel();
+        if (OptimizationEngine.shouldHideCrosshair()) info.cancel();
     }
 
     @Inject(method = "renderScoreboardSidebar(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/scoreboard/ScoreboardObjective;)V",
             at = @At("HEAD"), cancellable = true, require = 0)
     private void lowcore$scoreboard(DrawContext context, ScoreboardObjective objective, CallbackInfo info) {
-        if (ModuleManager.isEnabled("scoreboard_hud")) info.cancel();
+        if (OptimizationEngine.shouldHideScoreboard()) info.cancel();
     }
 
     @Inject(method = "renderVignetteOverlay(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/entity/Entity;)V",

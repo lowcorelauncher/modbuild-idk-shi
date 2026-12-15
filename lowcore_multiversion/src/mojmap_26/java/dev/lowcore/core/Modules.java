@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import dev.lowcore.client.VersionScreenBridge;
 import dev.lowcore.gui.GuiUtil;
 import dev.lowcore.replay.ReplayEngine;
+import dev.lowcore.replay.VideoScreenCapture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.debug.DebugScreenEntries;
@@ -105,7 +106,7 @@ public final class Modules {
         fpsBoost.add(Setting.number("unfocusedFps", "Background FPS", 15, 5, 60, 5));
         fpsBoost.add(Setting.bool("menuFpsCap", "Menu FPS Limiter", true)
                 .describe("Caps title-screen FPS when no world is loaded to cut idle GPU load."));
-        fpsBoost.add(Setting.number("menuFps", "Menu FPS cap", 30, 15, 120, 5));
+        fpsBoost.add(Setting.number("menuFps", "Menu FPS cap", 60, 15, 120, 5));
 
         Module renderOpt = make("render_optimizer", "Fast Render & Fog",
                 "Removes heavy fog passes, costly entity shadows, distant sign text, and optional animated texture ticks.",
@@ -244,7 +245,7 @@ public final class Modules {
                 .describe("Mirrors your equipped static or GIF cape directly onto Elytra wings.")
                 .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
         proCosmetics.add(Setting.mode("cosmetic3d", "3D Accessory (F5)", 0,
-                "None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion")
+                "None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion", "Santa Hat")
                 .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
         proCosmetics.add(Setting.color("cosmeticColor", "Accessory Tint", 0xFFFFD447)
                 .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
@@ -815,17 +816,23 @@ public final class Modules {
             }
         });
         replayMod.onDisable(ReplayEngine::stopRecording);
-        // Only render inside HUD layout editor preview — live REC badge is drawn post-capture in WindowMixin so it never appears in the video
-        replayMod.visibleWhen(c -> ModuleManager.renderingHudEditor && replayMod.bool("showIndicator"));
+        // In OpenGL, live REC badge is drawn post-capture in WindowMixin so it stays unrecorded; in VulkanMod/non-GL renderers, draw it in the HUD
+        replayMod.visibleWhen(c -> replayMod.bool("showIndicator") && (ModuleManager.renderingHudEditor || (ReplayEngine.isRecording() && VideoScreenCapture.isNonGlRendererActive())));
         replayMod.renderer((ctx, x, y, w, h) -> renderReplayHud(ctx, x, y, w));
     }
 
     // -------------------------------------------------------------------------
     // FULLSCREEN EFFECTS (Low Health Pulse)
     // -------------------------------------------------------------------------
+    private static Module cachedLowHealthAlert;
+
     public static void renderFullScreenEffects(GuiGraphicsExtractor ctx, Minecraft client) {
         if (client == null || client.player == null) return;
-        Module lowHp = ModuleManager.get("low_health_alert");
+        Module lowHp = cachedLowHealthAlert;
+        if (lowHp == null) {
+            lowHp = ModuleManager.get("low_health_alert");
+            cachedLowHealthAlert = lowHp;
+        }
         if (lowHp == null || !lowHp.enabled) return;
         float thresholdHp = (float) (lowHp.number("threshold") * 2.0);
         float hp = client.player.getHealth();
@@ -1099,18 +1106,33 @@ public final class Modules {
         GuiUtil.centeredHeading(ctx, formatClock(m), x + w / 2, y + 6, t.text);
     }
 
+    private static int cachedFpsValue = -1;
+    private static boolean cachedFpsCustomFont = true;
+    private static String cachedFpsNum = "0";
+    private static int cachedFpsNumWidth = -1;
+    private static int cachedFpsSuffixWidth = -1;
+
     private static void renderFps(GuiGraphicsExtractor ctx, Module m, int x, int y, int w) {
         Theme t = ModuleManager.theme();
         int fps = Minecraft.getInstance().getFps();
+        boolean customFont = ConfigManager.useCustomFont();
+        if (customFont != cachedFpsCustomFont || cachedFpsSuffixWidth < 0) {
+            cachedFpsCustomFont = customFont;
+            cachedFpsSuffixWidth = GuiUtil.smallWidth(" FPS");
+            cachedFpsValue = -1;
+        }
+        if (fps != cachedFpsValue || cachedFpsNumWidth < 0) {
+            cachedFpsValue = fps;
+            cachedFpsNum = Integer.toString(fps);
+            cachedFpsNumWidth = GuiUtil.headingWidth(cachedFpsNum);
+        }
         int valCol = m.bool("colors")
                 ? (fps >= 100 ? t.success : (fps >= 45 ? t.warning : t.danger))
                 : t.text;
-        String num = String.valueOf(fps);
-        String suffix = " FPS";
-        int totalW = GuiUtil.headingWidth(num) + GuiUtil.smallWidth(suffix);
+        int totalW = cachedFpsNumWidth + cachedFpsSuffixWidth;
         int sx = x + Math.max(6, (w - totalW) / 2);
-        GuiUtil.heading(ctx, num, sx, y + 6, valCol);
-        GuiUtil.small(ctx, suffix, sx + GuiUtil.headingWidth(num), y + 6, GuiUtil.alpha(t.text, 210));
+        GuiUtil.heading(ctx, cachedFpsNum, sx, y + 6, valCol);
+        GuiUtil.small(ctx, " FPS", sx + cachedFpsNumWidth, y + 6, GuiUtil.alpha(t.text, 210));
     }
 
     private static void renderFpsGraph(GuiGraphicsExtractor ctx, Module m, int x, int y, int w, int h) {

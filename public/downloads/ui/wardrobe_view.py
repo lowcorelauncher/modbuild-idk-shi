@@ -1873,6 +1873,40 @@ class SkinStageWidget(QWidget):
                     continue
                 comp_wing.put(xx, yy, _mix(uc_bright, (255, 255, 255), 0.65, 215 if yy < 5 else 185))
 
+        # 6) Festive 3D Santa Hat Plush Fur Brim, Velvet Crimson Body & Pom-Pom
+        santa_fur = _PxBuf(16, 4)
+        for yy in range(4):
+            for xx in range(16):
+                noise_f = ((xx * 13 + yy * 7) % 5)
+                if yy == 0:
+                    santa_fur.put(xx, yy, _col(255, 255, 255) if noise_f != 0 else _col(241, 245, 249))
+                elif yy == 3:
+                    santa_fur.put(xx, yy, _col(203, 213, 225) if xx % 2 == 0 else _col(226, 232, 240))
+                else:
+                    santa_fur.put(xx, yy, _col(248, 250, 252) if noise_f > 1 else _col(229, 236, 244))
+
+        santa_red = _PxBuf(12, 12)
+        for yy in range(12):
+            for xx in range(12):
+                stripe = ((xx + yy * 2) % 6 == 0)
+                if yy < 2:
+                    santa_red.put(xx, yy, _col(239, 68, 68) if stripe else _col(220, 38, 38))
+                elif yy > 9:
+                    santa_red.put(xx, yy, _col(153, 27, 27))
+                else:
+                    santa_red.put(xx, yy, _col(220, 38, 38) if stripe else _col(185, 28, 28))
+
+        santa_pom = _PxBuf(6, 6)
+        for yy in range(6):
+            for xx in range(6):
+                edge = (xx in (0, 5) or yy in (0, 5))
+                if edge:
+                    santa_pom.put(xx, yy, _col(214, 222, 232))
+                elif 1 <= xx <= 3 and 1 <= yy <= 3:
+                    santa_pom.put(xx, yy, _col(255, 255, 255))
+                else:
+                    santa_pom.put(xx, yy, _col(241, 245, 249))
+
         d_mem_img = dragon_mem.to_qimage()
         d_mem_back_img = dragon_mem.to_qimage(0.72)
         a_prim_img = angel_prim.to_qimage()
@@ -1904,6 +1938,9 @@ class SkinStageWidget(QWidget):
             "comp_body": comp_body.to_qimage(),
             "comp_wing": c_wing_img,
             "comp_wing_mir": c_wing_img.mirrored(True, False),
+            "santa_fur": santa_fur.to_qimage(),
+            "santa_red": santa_red.to_qimage(),
+            "santa_pom": santa_pom.to_qimage(),
         }
         cache[rgb_key] = bundle
         return bundle
@@ -2503,6 +2540,45 @@ class SkinStageWidget(QWidget):
                     ]
                     _add_double_quad(p_w, c_wing, c_wing, layer_bias=4, is_cutout=True, img_back_mir=c_wing_m)
 
+            elif cos_kind == "Santa Hat":
+                s_fur = cos_tex["santa_fur"]
+                s_red = cos_tex["santa_red"]
+                s_pom = cos_tex["santa_pom"]
+                # Plush white brim sitting cleanly around top of head & outer hat layer
+                _add_tex_cuboid(
+                    -4.85, -1.75, -4.85, 9.70, 2.15, 9.70,
+                    {"all": s_fur},
+                    layer_bias=3, tilt_x_deg=head_nod, pivot=head_pivot,
+                )
+                # Stepped red velvet tiers leaning back-right (-Z, +X)
+                _add_tex_cuboid(
+                    -4.15, -3.55, -4.15, 8.30, 1.85, 8.30,
+                    {"all": s_red},
+                    layer_bias=3, tilt_x_deg=head_nod, pivot=head_pivot,
+                )
+                _add_tex_cuboid(
+                    -3.05, -5.25, -3.45, 6.50, 1.80, 6.50,
+                    {"all": s_red},
+                    layer_bias=4, tilt_x_deg=head_nod, pivot=head_pivot,
+                )
+                _add_tex_cuboid(
+                    -1.75, -6.65, -3.20, 4.40, 1.55, 4.40,
+                    {"all": s_red},
+                    layer_bias=4, tilt_x_deg=head_nod, pivot=head_pivot,
+                )
+                # Drooping tail curving behind the right side of the head
+                _add_tex_cuboid(
+                    -0.10, -6.10, -4.80, 2.50, 2.30, 2.50,
+                    {"all": s_red},
+                    layer_bias=4, tilt_x_deg=head_nod, pivot=head_pivot,
+                )
+                # Fluffy white pom-pom
+                _add_tex_cuboid(
+                    0.20, -4.25, -5.85, 2.20, 2.20, 2.20,
+                    {"all": s_pom},
+                    layer_bias=5, tilt_x_deg=head_nod, pivot=head_pivot,
+                )
+
         # Painter's algorithm: back-to-front by avg_z, then base layer before overlay
         faces_to_draw.sort(key=lambda item: (item[0], item[1]))
 
@@ -2714,6 +2790,11 @@ class SkinStageWidget(QWidget):
             elif cos_kind == "Shoulder Companion":
                 cw_s = int(3.8 * px)
                 p.drawImage(QRect(cx - (6 + 3) * px, top_y + int(3.6 * px), cw_s, cw_s), cos_tex["comp_face"])
+            elif cos_kind == "Santa Hat":
+                p.drawImage(QRect(cx - int(4.6 * px), top_y - int(1.6 * px), int(9.2 * px), int(2.0 * px)), cos_tex["santa_fur"])
+                p.drawImage(QRect(cx - int(3.9 * px), top_y - int(3.5 * px), int(7.8 * px), int(2.0 * px)), cos_tex["santa_red"])
+                p.drawImage(QRect(cx - int(2.4 * px), top_y - int(5.4 * px), int(5.4 * px), int(2.0 * px)), cos_tex["santa_red"])
+                p.drawImage(QRect(cx + int(1.8 * px), top_y - int(4.5 * px), int(2.2 * px), int(2.2 * px)), cos_tex["santa_pom"])
         p.restore()
 
 
@@ -3578,7 +3659,7 @@ class WardrobeView(QWidget):
         cos3d_lbl.setFont(_wfont(9, 700))
         cos3d_row.addWidget(cos3d_lbl)
         self.pro_cos3d_cb = AnimatedDropdown(self._theme)
-        self.pro_cos3d_cb.addItems(["None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion"])
+        self.pro_cos3d_cb.addItems(["None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion", "Santa Hat"])
         self.pro_cos3d_cb.setFixedHeight(34)
         self.pro_cos3d_cb.currentTextChanged.connect(lambda _t: self._on_pro_cosmetic_edited())
         cos3d_row.addWidget(self.pro_cos3d_cb, 1)
@@ -3695,6 +3776,15 @@ class WardrobeView(QWidget):
         self._render_official_capes(self._official_capes)
         self.stage.update()
 
+    def _is_christmas_free(self) -> bool:
+        try:
+            from core.theme_manager import ThemeManager
+            return bool(ThemeManager.is_christmas_free_window())
+        except Exception:
+            import datetime
+            d = datetime.date.today()
+            return bool(d.month == 12 or (d.month == 1 and d.day <= 2))
+
     def _reload_pro_cosmetics_ui(self) -> None:
         """Load PRO In-Game Cosmetics Studio controls cleanly without triggering recursive saves."""
         if not hasattr(self, "chk_pro_elytra"):
@@ -3703,9 +3793,10 @@ class WardrobeView(QWidget):
         try:
             data = getattr(self._cfg, "data", {}) or {}
             is_pro = self._is_pro()
+            is_xmas_free = self._is_christmas_free()
             ely = bool(data.get("pro_elytra_sync", True))
             c3d = str(data.get("pro_cosmetic_3d", "None") or "None")
-            if c3d not in ("None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion"):
+            if c3d not in ("None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion", "Santa Hat"):
                 c3d = "None"
             c_col = int(data.get("pro_cosmetic_color", 0xFFF59E0B)) & 0xFFFFFFFF
             pop_fx = str(data.get("pro_pop_effect", "None") or "None")
@@ -3715,12 +3806,12 @@ class WardrobeView(QWidget):
             glint_on = bool(data.get("pro_glint_enabled", False))
             glint_chroma = bool(data.get("pro_glint_chroma", False))
 
-            self.chk_pro_elytra.setChecked(ely)
-            self.pro_cos3d_cb.setCurrentText(c3d)
-            self.pro_pop_fx_cb.setCurrentText(pop_fx)
-            self.chk_pro_hit_col.setChecked(hit_on)
-            self.chk_pro_glint.setChecked(glint_on)
-            self.chk_pro_glint_chroma.setChecked(glint_chroma)
+            self.chk_pro_elytra.setChecked(ely if is_pro else False)
+            self.pro_cos3d_cb.setCurrentText(c3d if (is_pro or (is_xmas_free and c3d == "Santa Hat")) else "None")
+            self.pro_pop_fx_cb.setCurrentText(pop_fx if is_pro else "None")
+            self.chk_pro_hit_col.setChecked(hit_on if is_pro else False)
+            self.chk_pro_glint.setChecked(glint_on if is_pro else False)
+            self.chk_pro_glint_chroma.setChecked(glint_chroma if is_pro else False)
 
             if is_pro:
                 self._pro_cos_badge.setText("PRO ACTIVE")
@@ -3729,10 +3820,22 @@ class WardrobeView(QWidget):
                     "border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 7px; padding: 3px 9px;"
                 )
                 self._pro_cos_sub.setText(
-                    "Equip Animated Elytra Sync, 3D Halo / Crown / Wings, Kill & Totem Pop FX, Custom Hit Flash Tint, and Chroma Enchant Glint in-game."
+                    "Equip Animated Elytra Sync, 3D Halo / Crown / Wings / Santa Hat, Kill & Totem Pop FX, Custom Hit Flash Tint, and Chroma Enchant Glint in-game."
                 )
                 self.stage.set_pro_cosmetics_preview(c3d, c_col, ely)
                 self.cosmetics_changed.emit(c3d, c_col, ely)
+            elif is_xmas_free:
+                self._pro_cos_badge.setText("SANTA HAT FREE")
+                self._pro_cos_badge.setStyleSheet(
+                    "color: #FDE68A; background: rgba(225, 29, 72, 0.22); "
+                    "border: 1px solid rgba(225, 29, 72, 0.52); border-radius: 7px; padding: 3px 9px;"
+                )
+                self._pro_cos_sub.setText(
+                    "Holiday Gift: 3D Santa Hat is unlocked free for everyone through Jan 2 (works in Launcher & In-Game)! Other 3D cosmetics, Elytra sync & FX require LowCore PRO."
+                )
+                free_c3d = "Santa Hat" if c3d == "Santa Hat" else "None"
+                self.stage.set_pro_cosmetics_preview(free_c3d, c_col, False)
+                self.cosmetics_changed.emit(free_c3d, c_col, False)
             else:
                 self._pro_cos_badge.setText("PRO ONLY")
                 self._pro_cos_badge.setStyleSheet(
@@ -3789,12 +3892,62 @@ class WardrobeView(QWidget):
     def _on_pro_cosmetic_edited(self) -> None:
         if getattr(self, "_pro_ui_loading", False):
             return
-        if not self._is_pro():
-            self._reload_pro_cosmetics_ui()
-            self.toast_requested.emit("In-Game Cosmetics Studio requires LowCore PRO — Zero-Lag Replay & Static Capes remain Free!")
+        is_pro = self._is_pro()
+        is_xmas_free = self._is_christmas_free()
+        chosen_cos = str(self.pro_cos3d_cb.currentText() or "None")
+        if not is_pro:
+            tried_pro_control = (
+                bool(self.chk_pro_elytra.isChecked())
+                or str(self.pro_pop_fx_cb.currentText() or "None") != "None"
+                or bool(self.chk_pro_hit_col.isChecked())
+                or bool(self.chk_pro_glint.isChecked())
+                or bool(self.chk_pro_glint_chroma.isChecked())
+                or (chosen_cos not in ("None", "Santa Hat"))
+                or (chosen_cos == "Santa Hat" and not is_xmas_free)
+            )
+            if tried_pro_control:
+                self._reload_pro_cosmetics_ui()
+                self.toast_requested.emit(
+                    "That cosmetic requires LowCore PRO — 3D Santa Hat stays Free through Jan 2!"
+                    if is_xmas_free
+                    else "In-Game Cosmetics Studio requires LowCore PRO — Zero-Lag Replay & Static Capes remain Free!"
+                )
+                return
+            self._cfg.data["pro_cosmetic_3d"] = chosen_cos if is_xmas_free else "None"
+            self._save_cfg()
+            c_col = int(self._cfg.data.get("pro_cosmetic_color", 0xFFF59E0B)) & 0xFFFFFFFF
+            eff_cos = self._cfg.data["pro_cosmetic_3d"]
+            self.stage.set_pro_cosmetics_preview(eff_cos, c_col, False)
+            self.cosmetics_changed.emit(eff_cos, c_col, False)
+            inst = self._get_instance()
+            inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
+            acc = self._get_account()
+            cfg_data = getattr(self._cfg, "data", None)
+            synced_paths = set()
+            try:
+                from core.game_launcher import sync_cosmetics_to_instance
+                if inst_path and os.path.isdir(inst_path):
+                    norm_p = os.path.abspath(inst_path)
+                    synced_paths.add(norm_p)
+                    sync_cosmetics_to_instance(inst_path, account=acc, cfg_data=cfg_data, is_premium=False)
+                from core.instance_manager import InstanceManager
+                gdir = str((cfg_data or {}).get("game_dir") or os.path.join(os.path.expanduser("~"), ".lowcoreclient"))
+                for other in InstanceManager(gdir).list_instances():
+                    op = other.get("path", "") if isinstance(other, dict) else ""
+                    if op and os.path.isdir(op):
+                        nop = os.path.abspath(op)
+                        if nop not in synced_paths:
+                            synced_paths.add(nop)
+                            sync_cosmetics_to_instance(op, account=acc, cfg_data=cfg_data, is_premium=False)
+            except Exception:
+                pass
+            self.status_lbl.setText(
+                "3D Santa Hat synced to Minecraft!" if eff_cos == "Santa Hat" else "3D accessory cleared."
+            )
             return
+
         self._cfg.data["pro_elytra_sync"] = bool(self.chk_pro_elytra.isChecked())
-        self._cfg.data["pro_cosmetic_3d"] = str(self.pro_cos3d_cb.currentText() or "None")
+        self._cfg.data["pro_cosmetic_3d"] = chosen_cos
         self._cfg.data["pro_pop_effect"] = str(self.pro_pop_fx_cb.currentText() or "None")
         self._cfg.data["pro_hit_color_enabled"] = bool(self.chk_pro_hit_col.isChecked())
         self._cfg.data["pro_glint_enabled"] = bool(self.chk_pro_glint.isChecked())

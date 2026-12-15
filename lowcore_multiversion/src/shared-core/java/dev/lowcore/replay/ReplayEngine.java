@@ -67,6 +67,7 @@ public final class ReplayEngine {
         public int width;
         public int height;
         public int dtMs;
+        public boolean flipVertical = true;
         public ByteBuffer rgba;
 
         public ByteBuffer ensureCapacity(int w, int h) {
@@ -526,6 +527,7 @@ public final class ReplayEngine {
         lockOutputDimensions(width, height);
         slot.ensureCapacity(width, height);
         slot.dtMs = Math.max(0, dtMs);
+        slot.flipVertical = true;
         return slot;
     }
 
@@ -593,89 +595,245 @@ public final class ReplayEngine {
         };
     }
 
+    private interface AudioPcmSource extends AutoCloseable {
+        int sampleRate();
+        int channels();
+        int read(byte[] dst, int off, int len);
+        @Override
+        void close();
+    }
+
+    private static final class LinePcmSource implements AudioPcmSource {
+        private final TargetDataLine line;
+        private final int rate;
+        private final int ch;
+
+        LinePcmSource(TargetDataLine line, int rate, int ch) {
+            this.line = line;
+            this.rate = rate;
+            this.ch = ch;
+            this.line.start();
+        }
+
+        @Override public int sampleRate() { return rate; }
+        @Override public int channels() { return ch; }
+
+        @Override
+        public int read(byte[] dst, int off, int len) {
+            try {
+                return line.read(dst, off, len);
+            } catch (Throwable ignored) {
+                return -1;
+            }
+        }
+
+        @Override
+        public void close() {
+            try { line.stop(); } catch (Throwable ignored) {}
+            try { line.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static final class ProcessPcmSource implements AudioPcmSource {
+        private final Process process;
+        private final InputStream stdout;
+        private final Path tempScript;
+        private final int rate;
+        private final int ch;
+
+        ProcessPcmSource(Process process, InputStream stdout, Path tempScript, int rate, int ch) {
+            this.process = process;
+            this.stdout = stdout;
+            this.tempScript = tempScript;
+            this.rate = rate;
+            this.ch = ch;
+        }
+
+        @Override public int sampleRate() { return rate; }
+        @Override public int channels() { return ch; }
+
+        @Override
+        public int read(byte[] dst, int off, int len) {
+            try {
+                int align = ch * 2;
+                int total = 0;
+                while (total < len) {
+                    int n = stdout.read(dst, off + total, len - total);
+                    if (n <= 0) {
+                        return total > 0 ? (total - (total % align)) : -1;
+                    }
+                    total += n;
+                    if (total >= align && (stdout.available() == 0 || total >= 1764)) {
+                        break;
+                    }
+                }
+                int rem = total % align;
+                if (rem != 0 && total > align) {
+                    int fill = align - rem;
+                    int extra = 0;
+                    while (extra < fill) {
+                        int n = stdout.read(dst, off + total + extra, fill - extra);
+                        if (n <= 0) break;
+                        extra += n;
+                    }
+                    total += extra;
+                    total -= (total % align);
+                }
+                return total;
+            } catch (Throwable ignored) {
+                return -1;
+            }
+        }
+
+        @Override
+        public void close() {
+            try { stdout.close(); } catch (Throwable ignored) {}
+            try { process.destroy(); } catch (Throwable ignored) {}
+            try {
+                if (!process.waitFor(400L, TimeUnit.MILLISECONDS)) {
+                    process.destroyForcibly();
+                }
+            } catch (Throwable ignored) {
+                try { process.destroyForcibly(); } catch (Throwable ignored2) {}
+            }
+            if (tempScript != null) {
+                try { Files.deleteIfExists(tempScript); } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    private static final class StereoShortRing {
+        private final short[] ring;
+        private int readIdx = 0;
+        private int writeIdx = 0;
+        private int count = 0;
+
+        StereoShortRing(int maxSamples) {
+            this.ring = new short[maxSamples];
+        }
+
+        synchronized void pushStereoSamples(short[] src, int numShorts) {
+            for (int i = 0; i < numShorts; i++) {
+                if (count == ring.length) {
+                    readIdx = (readIdx + 2) % ring.length;
+                    count -= 2;
+                }
+                ring[writeIdx] = src[i];
+                writeIdx = (writeIdx + 1) % ring.length;
+                count++;
+            }
+        }
+
+        synchronized short popSampleOrZero() {
+            if (count <= 0) return 0;
+            short v = ring[readIdx];
+            readIdx = (readIdx + 1) % ring.length;
+            count--;
+            return v;
+        }
+    }
+
     private static void runAudioCaptureLoop(Path wavFile, String audioSource) {
-        TargetDataLine line = null;
-        int sampleRate = 44100;
-        int channels = 2;
-        AudioFormat chosenFormat = null;
+        AudioPcmSource sysSrc = null;
+        AudioPcmSource micSrc = null;
+        Thread micFeederThread = null;
         try {
-            AudioFormat stereo = new AudioFormat(44100.0f, 16, 2, true, false);
-            AudioFormat mono = new AudioFormat(44100.0f, 16, 1, true, false);
-            if ("system".equals(audioSource) || "both".equals(audioSource)) {
-                for (Mixer.Info mi : AudioSystem.getMixerInfo()) {
-                    String desc = (mi.getName() + " " + mi.getDescription()).toLowerCase(Locale.ROOT);
-                    if (desc.contains("stereo mix") || desc.contains("loopback")
-                            || desc.contains("what u hear") || desc.contains("monitor")
-                            || desc.contains("wave out")) {
-                        try {
-                            Mixer m = AudioSystem.getMixer(mi);
-                            DataLine.Info info2 = new DataLine.Info(TargetDataLine.class, stereo);
-                            if (m.isLineSupported(info2)) {
-                                line = (TargetDataLine) m.getLine(info2);
-                                line.open(stereo, 8192);
-                                chosenFormat = stereo;
-                                channels = 2;
-                                break;
-                            }
-                            DataLine.Info info1 = new DataLine.Info(TargetDataLine.class, mono);
-                            if (m.isLineSupported(info1)) {
-                                line = (TargetDataLine) m.getLine(info1);
-                                line.open(mono, 4096);
-                                chosenFormat = mono;
-                                channels = 1;
-                                break;
-                            }
-                        } catch (Throwable ignored) {
-                            if (line != null) {
-                                try { line.close(); } catch (Throwable ignored2) {}
-                                line = null;
-                            }
-                        }
-                    }
-                }
+            boolean wantSys = "system".equals(audioSource) || "both".equals(audioSource);
+            boolean wantMic = "mic".equals(audioSource) || "both".equals(audioSource);
+
+            if (wantSys) {
+                sysSrc = openSystemAudioSource();
             }
-            if (line == null) {
-                for (AudioFormat fmt : new AudioFormat[]{stereo, mono}) {
-                    try {
-                        DataLine.Info info = new DataLine.Info(TargetDataLine.class, fmt);
-                        if (AudioSystem.isLineSupported(info)) {
-                            line = (TargetDataLine) AudioSystem.getLine(info);
-                            line.open(fmt, fmt.getChannels() * 4096);
-                            chosenFormat = fmt;
-                            channels = fmt.getChannels();
-                            break;
-                        }
-                    } catch (Throwable ignored) {
-                        if (line != null) {
-                            try { line.close(); } catch (Throwable ignored2) {}
-                            line = null;
-                        }
-                    }
-                }
+            if (wantMic) {
+                micSrc = openMicrophoneAudioSource();
             }
-            if (line == null || chosenFormat == null) return;
+
+            if (sysSrc == null && micSrc == null) {
+                if (wantSys && !"both".equals(audioSource)) {
+                    // System loopback unavailable: stay quiet rather than capturing nothing or misbehaving
+                    return;
+                }
+                return;
+            }
+
+            // Pick active primary configuration
+            final AudioPcmSource primarySrc;
+            final boolean dualMix = (sysSrc != null && micSrc != null);
+            if (dualMix) {
+                primarySrc = sysSrc; // Driven at 44100Hz stereo (or sys native format)
+            } else {
+                primarySrc = (sysSrc != null) ? sysSrc : micSrc;
+            }
+
+            int sampleRate = primarySrc.sampleRate();
+            int channels = primarySrc.channels();
             capturedAudioSampleRate = sampleRate;
             capturedAudioChannels = channels;
 
-            line.start();
+            StereoShortRing micRing = null;
+            if (dualMix) {
+                final AudioPcmSource micFinal = micSrc;
+                final int outRate = sampleRate;
+                final int outCh = channels;
+                micRing = new StereoShortRing(outRate * outCh);
+                final StereoShortRing ringRef = micRing;
+                micFeederThread = new Thread(() -> runMicResampleFeeder(micFinal, ringRef, outRate, outCh), "LowCore-MicFeeder");
+                micFeederThread.setDaemon(true);
+                micFeederThread.setPriority(Thread.MIN_PRIORITY + 2);
+                micFeederThread.start();
+            }
+
             long dataBytes = 0L;
             long maxPcmBytes = 512L * 1024L * 1024L;
-            byte[] buf = new byte[4096];
+            int blockAlign = channels * 2;
+            byte[] buf = new byte[(4096 / blockAlign) * blockAlign];
+
             try (OutputStream os = new BufferedOutputStream(Files.newOutputStream(wavFile), 65536)) {
                 os.write(buildWavHeader(sampleRate, channels, 0));
                 while (audioCaptureActive && dataBytes < maxPcmBytes) {
-                    int n = line.read(buf, 0, buf.length);
+                    int n = primarySrc.read(buf, 0, buf.length);
                     if (n > 0) {
-                        os.write(buf, 0, n);
-                        dataBytes += n;
+                        int aligned = n - (n % blockAlign);
+                        if (aligned <= 0) continue;
+                        if (micRing != null) {
+                            for (int i = 0; i < aligned; i += 2) {
+                                int base = (short) ((buf[i] & 0xFF) | (buf[i + 1] << 8));
+                                int extra = micRing.popSampleOrZero();
+                                int mixed = base + extra;
+                                if (mixed > 32767) mixed = 32767;
+                                else if (mixed < -32768) mixed = -32768;
+                                buf[i] = (byte) (mixed & 0xFF);
+                                buf[i + 1] = (byte) ((mixed >>> 8) & 0xFF);
+                            }
+                        }
+                        os.write(buf, 0, aligned);
+                        dataBytes += aligned;
                     } else if (!audioCaptureActive) {
                         break;
+                    } else if (n < 0) {
+                        // Primary stream ended unexpectedly; degrade gracefully if mic fallback exists
+                        if (dualMix && micRing != null) {
+                            java.util.Arrays.fill(buf, 0, Math.min(buf.length, 1764), (byte) 0);
+                            int chunk = Math.min(buf.length, 1764);
+                            chunk -= (chunk % blockAlign);
+                            for (int i = 0; i < chunk; i += 2) {
+                                short s = micRing.popSampleOrZero();
+                                buf[i] = (byte) (s & 0xFF);
+                                buf[i + 1] = (byte) ((s >>> 8) & 0xFF);
+                            }
+                            os.write(buf, 0, chunk);
+                            dataBytes += chunk;
+                            try { Thread.sleep(10L); } catch (InterruptedException ignored) { break; }
+                        } else {
+                            break;
+                        }
                     } else {
                         try { Thread.sleep(10L); } catch (InterruptedException ignored) { break; }
                     }
                 }
                 os.flush();
             }
+
             if (dataBytes > 0L) {
                 try (RandomAccessFile raf = new RandomAccessFile(wavFile.toFile(), "rw")) {
                     raf.seek(4L);
@@ -689,11 +847,454 @@ public final class ReplayEngine {
         } catch (Throwable ignored) {
             try { Files.deleteIfExists(wavFile); } catch (IOException ignored2) {}
         } finally {
-            if (line != null) {
-                try { line.stop(); } catch (Throwable ignored) {}
-                try { line.close(); } catch (Throwable ignored) {}
+            if (micSrc != null) {
+                try { micSrc.close(); } catch (Throwable ignored) {}
+            }
+            if (sysSrc != null) {
+                try { sysSrc.close(); } catch (Throwable ignored) {}
+            }
+            if (micFeederThread != null && micFeederThread.isAlive()) {
+                try { micFeederThread.join(400L); } catch (InterruptedException ignored) {}
             }
         }
+    }
+
+    private static void runMicResampleFeeder(AudioPcmSource micSrc, StereoShortRing ring, int outRate, int outCh) {
+        int inRate = micSrc.sampleRate();
+        int inCh = micSrc.channels();
+        int inAlign = inCh * 2;
+        byte[] inBuf = new byte[(4096 / inAlign) * inAlign];
+        short[] outBuf = new short[8192];
+        double ratio = inRate / (double) outRate;
+        double pos = 0.0;
+        short prevL = 0;
+        short prevR = 0;
+
+        while (audioCaptureActive) {
+            int n = micSrc.read(inBuf, 0, inBuf.length);
+            if (n <= 0) {
+                if (!audioCaptureActive || n < 0) break;
+                try { Thread.sleep(8L); } catch (InterruptedException ignored) { break; }
+                continue;
+            }
+            int inFrames = n / inAlign;
+            if (inFrames <= 0) continue;
+
+            if (inRate == outRate && inCh == outCh) {
+                int numShorts = inFrames * outCh;
+                if (outBuf.length < numShorts) outBuf = new short[numShorts];
+                for (int i = 0; i < numShorts; i++) {
+                    int bi = i * 2;
+                    outBuf[i] = (short) ((inBuf[bi] & 0xFF) | (inBuf[bi + 1] << 8));
+                }
+                ring.pushStereoSamples(outBuf, numShorts);
+                continue;
+            }
+
+            int estOutFrames = Math.max(1, (int) Math.ceil(inFrames / ratio) + 4);
+            int neededShorts = estOutFrames * outCh;
+            if (outBuf.length < neededShorts) outBuf = new short[neededShorts];
+            int outCount = 0;
+            while (pos < inFrames) {
+                int idx0 = (int) pos;
+                double frac = pos - idx0;
+                short s0L;
+                short s0R;
+                if (idx0 == 0 && pos < 1.0) {
+                    int bi = 0;
+                    s0L = (short) ((inBuf[bi] & 0xFF) | (inBuf[bi + 1] << 8));
+                    s0R = (inCh >= 2) ? (short) ((inBuf[bi + 2] & 0xFF) | (inBuf[bi + 3] << 8)) : s0L;
+                } else {
+                    int bi = idx0 * inAlign;
+                    s0L = (short) ((inBuf[bi] & 0xFF) | (inBuf[bi + 1] << 8));
+                    s0R = (inCh >= 2) ? (short) ((inBuf[bi + 2] & 0xFF) | (inBuf[bi + 3] << 8)) : s0L;
+                }
+                int idx1 = Math.min(inFrames - 1, idx0 + 1);
+                int bi1 = idx1 * inAlign;
+                short s1L = (short) ((inBuf[bi1] & 0xFF) | (inBuf[bi1 + 1] << 8));
+                short s1R = (inCh >= 2) ? (short) ((inBuf[bi1 + 2] & 0xFF) | (inBuf[bi1 + 3] << 8)) : s1L;
+                if (idx0 == 0 && inFrames > 1) {
+                    s0L = (short) Math.round(prevL * (1.0 - frac) + s0L * frac);
+                    s0R = (short) Math.round(prevR * (1.0 - frac) + s0R * frac);
+                }
+                short l = (short) Math.round(s0L + (s1L - s0L) * frac);
+                short r = (short) Math.round(s0R + (s1R - s0R) * frac);
+                outBuf[outCount++] = l;
+                if (outCh >= 2) {
+                    outBuf[outCount++] = r;
+                }
+                pos += ratio;
+                if (outCount + outCh >= outBuf.length) break;
+            }
+            pos -= inFrames;
+            if (pos < 0.0) pos = 0.0;
+            int lastBi = (inFrames - 1) * inAlign;
+            prevL = (short) ((inBuf[lastBi] & 0xFF) | (inBuf[lastBi + 1] << 8));
+            prevR = (inCh >= 2) ? (short) ((inBuf[lastBi + 2] & 0xFF) | (inBuf[lastBi + 3] << 8)) : prevL;
+            if (outCount > 0) {
+                ring.pushStereoSamples(outBuf, outCount);
+            }
+        }
+    }
+
+    private static AudioPcmSource openMicrophoneAudioSource() {
+        AudioFormat[] candidates = {
+                new AudioFormat(44100.0f, 16, 2, true, false),
+                new AudioFormat(44100.0f, 16, 1, true, false),
+                new AudioFormat(48000.0f, 16, 2, true, false),
+                new AudioFormat(48000.0f, 16, 1, true, false)
+        };
+        // First pass: prefer explicit capture/microphone mixers, avoiding loopback devices
+        for (Mixer.Info mi : AudioSystem.getMixerInfo()) {
+            String desc = (mi.getName() + " " + mi.getDescription()).toLowerCase(Locale.ROOT);
+            if (isLoopbackMixerDesc(desc)) continue;
+            if (!desc.contains("mic") && !desc.contains("input") && !desc.contains("capture")
+                    && !desc.contains("headset") && !desc.contains("usb") && !desc.contains("array")) {
+                continue;
+            }
+            AudioPcmSource opened = tryOpenMixerTargetLine(mi, candidates);
+            if (opened != null) return opened;
+        }
+        // Second pass: default AudioSystem target line
+        for (AudioFormat fmt : candidates) {
+            TargetDataLine line = null;
+            try {
+                DataLine.Info info = new DataLine.Info(TargetDataLine.class, fmt);
+                if (AudioSystem.isLineSupported(info)) {
+                    line = (TargetDataLine) AudioSystem.getLine(info);
+                    line.open(fmt, fmt.getChannels() * 4096);
+                    return new LinePcmSource(line, Math.round(fmt.getSampleRate()), fmt.getChannels());
+                }
+            } catch (Throwable ignored) {
+                if (line != null) {
+                    try { line.close(); } catch (Throwable ignored2) {}
+                }
+            }
+        }
+        return null;
+    }
+
+    private static AudioPcmSource openSystemAudioSource() {
+        AudioFormat[] candidates = {
+                new AudioFormat(44100.0f, 16, 2, true, false),
+                new AudioFormat(44100.0f, 16, 1, true, false),
+                new AudioFormat(48000.0f, 16, 2, true, false),
+                new AudioFormat(48000.0f, 16, 1, true, false)
+        };
+        for (Mixer.Info mi : AudioSystem.getMixerInfo()) {
+            String desc = (mi.getName() + " " + mi.getDescription()).toLowerCase(Locale.ROOT);
+            if (!isLoopbackMixerDesc(desc)) continue;
+            AudioPcmSource opened = tryOpenMixerTargetLine(mi, candidates);
+            if (opened != null) return opened;
+        }
+
+        String osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (osName.contains("win")) {
+            AudioPcmSource wasapi = openWindowsWasapiLoopback();
+            if (wasapi != null) return wasapi;
+        } else if (osName.contains("linux") || osName.contains("nix")) {
+            AudioPcmSource pulse = openLinuxMonitorLoopback();
+            if (pulse != null) return pulse;
+        }
+        return null;
+    }
+
+    private static boolean isLoopbackMixerDesc(String desc) {
+        return desc.contains("stereo mix") || desc.contains("loopback")
+                || desc.contains("what u hear") || desc.contains("monitor")
+                || desc.contains("wave out");
+    }
+
+    private static AudioPcmSource tryOpenMixerTargetLine(Mixer.Info mi, AudioFormat[] candidates) {
+        try {
+            Mixer m = AudioSystem.getMixer(mi);
+            for (AudioFormat fmt : candidates) {
+                TargetDataLine line = null;
+                try {
+                    DataLine.Info info = new DataLine.Info(TargetDataLine.class, fmt);
+                    if (m.isLineSupported(info)) {
+                        line = (TargetDataLine) m.getLine(info);
+                        line.open(fmt, fmt.getChannels() * 4096);
+                        return new LinePcmSource(line, Math.round(fmt.getSampleRate()), fmt.getChannels());
+                    }
+                } catch (Throwable ignored) {
+                    if (line != null) {
+                        try { line.close(); } catch (Throwable ignored2) {}
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static AudioPcmSource openWindowsWasapiLoopback() {
+        Path psFile = null;
+        Process proc = null;
+        try {
+            String psScript = """
+                    $ErrorActionPreference = 'Stop'
+                    $code = @"
+                    using System;
+                    using System.Diagnostics;
+                    using System.IO;
+                    using System.Runtime.InteropServices;
+                    using System.Threading;
+
+                    public static class LowCoreLoopback {
+                        [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+                        private class MMDeviceEnumerator {}
+
+                        [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+                        private interface IMMDeviceEnumerator {
+                            [PreserveSig] int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
+                            [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+                        }
+
+                        [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+                        private interface IMMDevice {
+                            [PreserveSig] int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+                        }
+
+                        [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+                        private interface IAudioClient {
+                            [PreserveSig] int Initialize(int ShareMode, int StreamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, IntPtr AudioSessionGuid);
+                            [PreserveSig] int GetBufferSize(out uint pNumBufferFrames);
+                            [PreserveSig] int GetStreamLatency(out long phnsLatency);
+                            [PreserveSig] int GetCurrentPadding(out uint pNumPaddingFrames);
+                            [PreserveSig] int IsFormatSupported(int ShareMode, IntPtr pFormat, out IntPtr ppClosestMatch);
+                            [PreserveSig] int GetMixFormat(out IntPtr ppDeviceFormat);
+                            [PreserveSig] int GetDevicePeriod(out long phnsDefaultDevicePeriod, out long phnsMinimumDevicePeriod);
+                            [PreserveSig] int Start();
+                            [PreserveSig] int Stop();
+                            [PreserveSig] int Reset();
+                            [PreserveSig] int SetEventHandle(IntPtr eventHandle);
+                            [PreserveSig] int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
+                        }
+
+                        [ComImport, Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+                        private interface IAudioCaptureClient {
+                            [PreserveSig] int GetBuffer(out IntPtr ppData, out uint pNumFramesToRead, out uint pdwFlags, out ulong pu64DevicePosition, out ulong pu64QPCPosition);
+                            [PreserveSig] int ReleaseBuffer(uint numFramesRead);
+                            [PreserveSig] int GetNextPacketSize(out uint pNumFramesInNextPacket);
+                        }
+
+                        public static void Run() {
+                            IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
+                            IMMDevice device;
+                            int hr = enumerator.GetDefaultAudioEndpoint(0, 1, out device);
+                            if (hr != 0 || device == null) {
+                                hr = enumerator.GetDefaultAudioEndpoint(0, 0, out device);
+                            }
+                            if (hr != 0 || device == null) return;
+
+                            Guid iidAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
+                            object acObj;
+                            hr = device.Activate(ref iidAudioClient, 23, IntPtr.Zero, out acObj);
+                            if (hr != 0 || acObj == null) return;
+                            IAudioClient client = (IAudioClient)acObj;
+
+                            IntPtr fmtPtr = IntPtr.Zero;
+                            hr = client.GetMixFormat(out fmtPtr);
+                            if (hr != 0 || fmtPtr == IntPtr.Zero) return;
+
+                            int channels = (ushort)Marshal.ReadInt16(fmtPtr, 2);
+                            int srcRate = Marshal.ReadInt32(fmtPtr, 4);
+                            int bits = (ushort)Marshal.ReadInt16(fmtPtr, 14);
+                            int tag = (ushort)Marshal.ReadInt16(fmtPtr, 0);
+                            int cbSize = (ushort)Marshal.ReadInt16(fmtPtr, 16);
+                            bool isFloat = (tag == 3);
+                            if (tag == 0xFFFE && cbSize >= 22) {
+                                int sub1 = Marshal.ReadInt32(fmtPtr, 24);
+                                isFloat = (sub1 == 3);
+                            }
+
+                            hr = client.Initialize(0, 0x00020000, 10000000L, 0L, fmtPtr, IntPtr.Zero);
+                            Marshal.FreeCoTaskMem(fmtPtr);
+                            if (hr != 0) return;
+
+                            Guid iidCapture = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
+                            object capObj;
+                            hr = client.GetService(ref iidCapture, out capObj);
+                            if (hr != 0 || capObj == null) return;
+                            IAudioCaptureClient capture = (IAudioCaptureClient)capObj;
+
+                            hr = client.Start();
+                            if (hr != 0) return;
+
+                            Stream stdout = Console.OpenStandardOutput();
+                            byte[] magic = new byte[] { (byte)'L', (byte)'C', (byte)'P', (byte)'1' };
+                            stdout.Write(magic, 0, 4);
+                            stdout.Flush();
+
+                            int dstRate = 44100;
+                            double step = srcRate / (double)dstRate;
+                            double srcPos = 0.0;
+                            float[] srcFloats = new float[0];
+                            byte[] outBytes = new byte[16384];
+                            byte[] silenceBuf = new byte[1764 * 4];
+                            long writtenDstFrames = 0;
+                            Stopwatch sw = Stopwatch.StartNew();
+
+                            try {
+                                while (true) {
+                                    uint pktFrames;
+                                    capture.GetNextPacketSize(out pktFrames);
+                                    if (pktFrames == 0) {
+                                        long expectedFrames = (long)(sw.Elapsed.TotalSeconds * dstRate);
+                                        long deficit = expectedFrames - writtenDstFrames;
+                                        if (deficit >= 441) {
+                                            int todo = (int)Math.Min(deficit, 1764L);
+                                            int bytes = todo * 4;
+                                            stdout.Write(silenceBuf, 0, bytes);
+                                            stdout.Flush();
+                                            writtenDstFrames += todo;
+                                        }
+                                        Thread.Sleep(8);
+                                        continue;
+                                    }
+
+                                    while (pktFrames > 0) {
+                                        IntPtr dataPtr;
+                                        uint framesToRead;
+                                        uint flags;
+                                        ulong devPos, qpcPos;
+                                        hr = capture.GetBuffer(out dataPtr, out framesToRead, out flags, out devPos, out qpcPos);
+                                        if (hr != 0 || framesToRead == 0) break;
+
+                                        int nFrames = (int)framesToRead;
+                                        bool silent = (flags & 2) != 0 || dataPtr == IntPtr.Zero;
+                                        int neededFloats = nFrames * 2;
+                                        if (srcFloats.Length < neededFloats) srcFloats = new float[neededFloats];
+
+                                        if (silent) {
+                                            Array.Clear(srcFloats, 0, neededFloats);
+                                        } else {
+                                            int frameBytes = (bits / 8) * channels;
+                                            byte[] raw = new byte[nFrames * frameBytes];
+                                            Marshal.Copy(dataPtr, raw, 0, raw.Length);
+                                            for (int f = 0; f < nFrames; f++) {
+                                                int bOff = f * frameBytes;
+                                                float l = 0f, r = 0f;
+                                                for (int c = 0; c < Math.Min(channels, 2); c++) {
+                                                    int cOff = bOff + c * (bits / 8);
+                                                    float s = 0f;
+                                                    if (isFloat && bits == 32) {
+                                                        s = BitConverter.ToSingle(raw, cOff);
+                                                    } else if (bits == 16) {
+                                                        s = BitConverter.ToInt16(raw, cOff) / 32768f;
+                                                    } else if (bits == 32) {
+                                                        s = BitConverter.ToInt32(raw, cOff) / 2147483648f;
+                                                    } else if (bits == 24) {
+                                                        int v = raw[cOff] | (raw[cOff + 1] << 8) | ((sbyte)raw[cOff + 2] << 16);
+                                                        s = v / 8388608f;
+                                                    }
+                                                    if (c == 0) l = s;
+                                                    else r = s;
+                                                }
+                                                if (channels == 1) r = l;
+                                                srcFloats[f * 2] = l;
+                                                srcFloats[f * 2 + 1] = r;
+                                            }
+                                        }
+
+                                        capture.ReleaseBuffer(framesToRead);
+
+                                        int outIdx = 0;
+                                        while (srcPos < nFrames) {
+                                            int i0 = (int)srcPos;
+                                            int i1 = Math.Min(nFrames - 1, i0 + 1);
+                                            float frac = (float)(srcPos - i0);
+                                            float fl = srcFloats[i0 * 2] + (srcFloats[i1 * 2] - srcFloats[i0 * 2]) * frac;
+                                            float fr = srcFloats[i0 * 2 + 1] + (srcFloats[i1 * 2 + 1] - srcFloats[i0 * 2 + 1]) * frac;
+                                            int sl = (int)Math.Round(Math.Max(-1f, Math.Min(1f, fl)) * 32767f);
+                                            int sr = (int)Math.Round(Math.Max(-1f, Math.Min(1f, fr)) * 32767f);
+                                            if (outIdx + 4 > outBytes.Length) {
+                                                Array.Resize(ref outBytes, outBytes.Length * 2);
+                                            }
+                                            outBytes[outIdx++] = (byte)(sl & 0xFF);
+                                            outBytes[outIdx++] = (byte)((sl >> 8) & 0xFF);
+                                            outBytes[outIdx++] = (byte)(sr & 0xFF);
+                                            outBytes[outIdx++] = (byte)((sr >> 8) & 0xFF);
+                                            srcPos += step;
+                                            writtenDstFrames++;
+                                        }
+                                        srcPos -= nFrames;
+                                        if (srcPos < 0.0) srcPos = 0.0;
+
+                                        if (outIdx > 0) {
+                                            stdout.Write(outBytes, 0, outIdx);
+                                        }
+                                        capture.GetNextPacketSize(out pktFrames);
+                                    }
+                                    stdout.Flush();
+                                }
+                            } catch {
+                            } finally {
+                                try { client.Stop(); } catch {}
+                            }
+                        }
+                    }
+                    "@
+                    Add-Type -TypeDefinition $code -Language CSharp
+                    [LowCoreLoopback]::Run()
+                    """;
+            psFile = Files.createTempFile("lowcore-loopback-", ".ps1");
+            Files.writeString(psFile, psScript, StandardCharsets.UTF_8);
+            ProcessBuilder pb = new ProcessBuilder(
+                    "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                    "-File", psFile.toString()
+            );
+            pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+            proc = pb.start();
+            InputStream in = proc.getInputStream();
+
+            // Wait up to 3.5s for "LCP1" handshake
+            long deadline = System.currentTimeMillis() + 3500L;
+            byte[] magic = new byte[4];
+            int got = 0;
+            while (got < 4 && System.currentTimeMillis() < deadline && audioCaptureActive) {
+                if (in.available() > 0) {
+                    int n = in.read(magic, got, 4 - got);
+                    if (n < 0) break;
+                    got += n;
+                } else {
+                    if (!proc.isAlive()) break;
+                    Thread.sleep(20L);
+                }
+            }
+            if (got == 4 && magic[0] == 'L' && magic[1] == 'C' && magic[2] == 'P' && magic[3] == '1') {
+                return new ProcessPcmSource(proc, in, psFile, 44100, 2);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (proc != null) {
+            try { proc.destroyForcibly(); } catch (Throwable ignored) {}
+        }
+        if (psFile != null) {
+            try { Files.deleteIfExists(psFile); } catch (IOException ignored) {}
+        }
+        return null;
+    }
+
+    private static AudioPcmSource openLinuxMonitorLoopback() {
+        Process proc = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(
+                    "parec", "--format=s16le", "--rate=44100", "--channels=2", "--device=@DEFAULT_MONITOR@"
+            );
+            pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+            proc = pb.start();
+            Thread.sleep(120L);
+            if (proc.isAlive()) {
+                return new ProcessPcmSource(proc, proc.getInputStream(), null, 44100, 2);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (proc != null) {
+            try { proc.destroyForcibly(); } catch (Throwable ignored) {}
+        }
+        return null;
     }
 
     private static byte[] buildWavHeader(int sampleRate, int channels, int dataBytes) {
@@ -842,7 +1443,7 @@ public final class ReplayEngine {
                             int srcStride = fw * 4;
                             int dstStride = outW * 3;
                             for (int y = 0; y < outH; y++) {
-                                int sRow = (outH - 1 - y) * srcStride;
+                                int sRow = (vfs.flipVertical ? (outH - 1 - y) : y) * srcStride;
                                 int dRow = y * dstStride;
                                 int sRowEnd = sRow + srcStride;
                                 int si = sRow;
@@ -863,7 +1464,7 @@ public final class ReplayEngine {
                             int srcStride = fw * 4;
                             int dstStride = fw * 3;
                             for (int y = 0; y < fh; y++) {
-                                int sRow = (fh - 1 - y) * srcStride;
+                                int sRow = (vfs.flipVertical ? (fh - 1 - y) : y) * srcStride;
                                 int dRow = y * dstStride;
                                 int sRowEnd = sRow + srcStride;
                                 int si = sRow;

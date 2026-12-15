@@ -1,6 +1,8 @@
-import os
 import copy
 import json
+import os
+import platform
+import tempfile
 import threading
 from typing import Any, Dict
 
@@ -20,32 +22,150 @@ def _get_keyring():
     return _KEYRING_MOD
 
 
+def _call_with_timeout(fn, timeout_sec: float = 1.5, default=None):
+    """Run an OS credential vault call in a daemon thread so a hung backend never freezes startup."""
+    box = {"done": False, "val": default}
+
+    def _runner():
+        try:
+            box["val"] = fn()
+        except Exception:
+            box["val"] = default
+        finally:
+            box["done"] = True
+
+    t = threading.Thread(target=_runner, daemon=True)
+    t.start()
+    t.join(timeout=timeout_sec)
+    if not box["done"]:
+        return default
+    return box["val"]
+
+
+def _is_writable_dir(path: str) -> bool:
+    if not path:
+        return False
+    try:
+        os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, f".write_test_{os.getpid()}_{threading.get_ident()}")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("ok")
+        os.remove(probe)
+        return True
+    except Exception:
+        return False
+
+
+def _resolve_config_dir() -> str:
+    candidates = []
+    try:
+        home = os.path.expanduser("~")
+        if home and home != "~":
+            candidates.append(os.path.join(home, ".lowcorelauncher"))
+    except Exception:
+        pass
+    if platform.system() == "Windows":
+        for env_k in ("LOCALAPPDATA", "APPDATA", "USERPROFILE"):
+            val = str(os.environ.get(env_k) or "").strip()
+            if val:
+                candidates.append(os.path.join(val, "LowCoreLauncher"))
+    else:
+        xdg_cfg = str(os.environ.get("XDG_CONFIG_HOME") or "").strip()
+        if xdg_cfg:
+            candidates.append(os.path.join(xdg_cfg, "lowcorelauncher"))
+    candidates.append(os.path.join(tempfile.gettempdir(), "lowcorelauncher"))
+
+    for cand in candidates:
+        if _is_writable_dir(cand):
+            return cand
+    return candidates[-1]
+
+
+def _resolve_default_game_dir() -> str:
+    candidates = []
+    try:
+        home = os.path.expanduser("~")
+        if home and home != "~":
+            candidates.append(os.path.join(home, ".lowcoreclient"))
+    except Exception:
+        pass
+    if platform.system() == "Windows":
+        for env_k in ("LOCALAPPDATA", "APPDATA", "USERPROFILE"):
+            val = str(os.environ.get(env_k) or "").strip()
+            if val:
+                candidates.append(os.path.join(val, "LowCoreClient"))
+    else:
+        xdg_data = str(os.environ.get("XDG_DATA_HOME") or "").strip()
+        if xdg_data:
+            candidates.append(os.path.join(xdg_data, "lowcoreclient"))
+    candidates.append(os.path.join(tempfile.gettempdir(), "lowcoreclient"))
+
+    for cand in candidates:
+        if _is_writable_dir(cand):
+            return cand
+    return candidates[-1]
+
+
+def _recommend_default_ram_mb() -> int:
+    total_mb = None
+    try:
+        from core.optimization import OptimizationEngine
+        total_mb, _ = OptimizationEngine._memory_info()
+    except Exception:
+        total_mb = None
+    if not total_mb or total_mb <= 0:
+        return 2048
+    if total_mb <= 2560:
+        return 1024
+    if total_mb <= 3584:
+        return 1536
+    if total_mb <= 5800:
+        return 2048
+    if total_mb <= 7800:
+        return 3072
+    return 4096
+
+
 class ConfigManager:
     KEYRING_SERVICE = "LowCoreLauncher"
     SECRET_FIELDS = ("access_token", "refresh_token")
 
     def __init__(self):
-        user_home = os.path.expanduser("~")
-        self.config_dir = os.path.join(user_home, ".lowcorelauncher")
+        self.config_dir = _resolve_config_dir()
         self.config_file = os.path.join(self.config_dir, "launcher_config.json")
-        os.makedirs(self.config_dir, exist_ok=True)
+        try:
+            os.makedirs(self.config_dir, exist_ok=True)
+        except Exception:
+            pass
         self._save_lock = threading.Lock()
         self._kr_cache: Dict[str, str] = {}
         self._known_accounts = set()
         self.data = self._load()
         self._known_accounts = set((self.data.get("accounts") or {}).keys())
 
+    @staticmethod
+    def resolve_default_game_dir() -> str:
+        return _resolve_default_game_dir()
+
     def _default_config(self) -> Dict[str, Any]:
-        user_home = os.path.expanduser("~")
+        default_theme = "Dark Mode"
+        try:
+            from core.theme_manager import ThemeManager
+            if ThemeManager.is_christmas_free_window():
+                default_theme = "Christmas"
+        except Exception:
+            pass
         return {
-            "game_dir": os.path.join(user_home, ".lowcoreclient"),
-            "allocated_ram_mb": 4096,
+            "game_dir": _resolve_default_game_dir(),
+            "allocated_ram_mb": _recommend_default_ram_mb(),
             "custom_jvm_args": "",
-            "theme_name": "Dark Mode",
+            "theme_name": default_theme,
+            "theme": default_theme,
+            "theme_user_selected": False,
             "on_launch_behavior": "minimize_to_tray",
             "close_button_behavior": "tray",
             "active_account": "",
-            "accounts": {}
+            "accounts": {},
         }
 
     # ------------------------------------------------------------------ keyring helpers
@@ -57,38 +177,39 @@ class ConfigManager:
         kr = _get_keyring()
         if kr is None:
             return False
-        try:
+
+        def _do():
             kr.set_password(self.KEYRING_SERVICE, key, value)
-            self._kr_cache[key] = value
             return True
-        except Exception:
-            return False  # e.g. value too large for the OS vault: keep it in the file instead
+
+        ok = bool(_call_with_timeout(_do, timeout_sec=1.5, default=False))
+        if ok:
+            self._kr_cache[key] = value
+        return ok  # if vault fails or times out, keep secret in the local config JSON
 
     def _kr_fetch(self, acc_id: str, field: str):
         kr = _get_keyring()
         if kr is None:
             return None
-        try:
-            value = kr.get_password(self.KEYRING_SERVICE, f"{acc_id}:{field}")
-            if value:
-                self._kr_cache[f"{acc_id}:{field}"] = value
-            return value
-        except Exception:
-            return None
+        key = f"{acc_id}:{field}"
+        value = _call_with_timeout(lambda: kr.get_password(self.KEYRING_SERVICE, key), timeout_sec=1.5, default=None)
+        if value:
+            self._kr_cache[key] = value
+        return value
 
     def _kr_forget(self, acc_id: str):
         kr = _get_keyring()
         if kr is None:
             return
         for field in self.SECRET_FIELDS:
-            try:
-                kr.delete_password(self.KEYRING_SERVICE, f"{acc_id}:{field}")
-            except Exception:
-                pass
-            self._kr_cache.pop(f"{acc_id}:{field}", None)
+            key = f"{acc_id}:{field}"
+            _call_with_timeout(lambda k=key: kr.delete_password(self.KEYRING_SERVICE, k), timeout_sec=1.0, default=None)
+            self._kr_cache.pop(key, None)
 
     def _hydrate_secrets(self, data: Dict[str, Any]):
         accounts = data.get("accounts") or {}
+        if not isinstance(accounts, dict):
+            return
         needs_vault = any(
             acc.get("type") == "ms" and any(not acc.get(f) for f in self.SECRET_FIELDS)
             for acc in accounts.values()
@@ -117,10 +238,28 @@ class ConfigManager:
         try:
             with open(self.config_file, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
+            if not isinstance(loaded, dict):
+                raise ValueError("Config root must be a JSON object")
             defaults = self._default_config()
+            had_theme_flag = "theme_user_selected" in loaded
             for k, v in defaults.items():
                 if k not in loaded:
                     loaded[k] = v
+            if not isinstance(loaded.get("accounts"), dict):
+                loaded["accounts"] = {}
+            if not isinstance(loaded.get("unlocked_themes"), list) and "unlocked_themes" in loaded:
+                loaded["unlocked_themes"] = []
+            if not isinstance(loaded.get("game_dir"), str) or not str(loaded.get("game_dir") or "").strip():
+                loaded["game_dir"] = defaults["game_dir"]
+            try:
+                ram_val = int(loaded.get("allocated_ram_mb"))
+                if ram_val < 512:
+                    ram_val = defaults["allocated_ram_mb"]
+                loaded["allocated_ram_mb"] = ram_val
+            except Exception:
+                loaded["allocated_ram_mb"] = defaults["allocated_ram_mb"]
+            if not had_theme_flag:
+                loaded["theme_user_selected"] = True
             if loaded.get("theme_name") == "LowCore Obsidian":
                 loaded["theme_name"] = "Dark Mode"
             if loaded.get("theme") == "LowCore Obsidian":
@@ -155,6 +294,9 @@ class ConfigManager:
             try:
                 payload = copy.deepcopy(data)
                 accounts = payload.get("accounts") or {}
+                if not isinstance(accounts, dict):
+                    accounts = {}
+                    payload["accounts"] = accounts
                 has_ms = any(isinstance(a, dict) and a.get("type") == "ms" for a in accounts.values())
                 removed_accs = self._known_accounts - set(accounts.keys())
 

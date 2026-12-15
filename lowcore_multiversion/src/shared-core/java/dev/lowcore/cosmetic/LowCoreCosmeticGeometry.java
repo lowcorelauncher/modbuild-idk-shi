@@ -3,7 +3,7 @@ package dev.lowcore.cosmetic;
 /**
  * Pure-Java 3D geometry builder for LowCore PRO player cosmetics, unified across Launcher,
  * Main Menu, Wardrobe, and all 8 in-game Minecraft adapters:
- * 1 = Halo, 2 = Royal Crown, 3 = Dragon Wings, 4 = Angel Wings, 5 = Shoulder Companion.
+ * 1 = Halo, 2 = Royal Crown, 3 = Dragon Wings, 4 = Angel Wings, 5 = Shoulder Companion, 6 = Santa Hat.
  * Coordinates are in Minecraft player model space where (0, 0, 0) is neck pivot,
  * -Y is up (head: -0.50 .. 0.00), +Y is down (torso: 0.00 .. 0.75), -Z is front, +Z is back.
  */
@@ -25,7 +25,7 @@ public final class LowCoreCosmeticGeometry {
     }
 
     public static boolean isHeadMounted(int style) {
-        return style == 1 || style == 2;
+        return style == 1 || style == 2 || style == 6;
     }
 
     public static void build(int style, int argb, double timeSec, QuadConsumer out) {
@@ -36,6 +36,7 @@ public final class LowCoreCosmeticGeometry {
             case 3 -> buildDragonWings(timeSec, out);
             case 4 -> buildAngelWings(timeSec, out);
             case 5 -> buildCompanion(timeSec, out);
+            case 6 -> buildSantaHat(timeSec, out);
         }
     }
 
@@ -167,6 +168,29 @@ public final class LowCoreCosmeticGeometry {
             float[] p3 = px(cx + ws * 0.6f, cy + 3.8f,               cz - 1.0f);
             emitDoubleQuad(p0, p1, p2, p3, CosmeticTextureAtlas.UV_COMP_WING, 0xFFFFFFFF, 0xFFD8D8D8, out);
         }
+    }
+
+    // --- 6) Festive 3D Santa Hat (plush fur brim, velvet crimson cap, drooping tip & pom-pom) ---
+    private static void buildSantaHat(double timeSec, QuadConsumer out) {
+        float tailBob = (float) (Math.sin(timeSec * 3.0) * 0.16);
+        addBoxMinPx(-4.85f, -1.75f, -4.85f, 9.70f, 2.15f, 9.70f,
+                CosmeticTextureAtlas.UV_SANTA_FUR, CosmeticTextureAtlas.UV_SANTA_FUR,
+                0xFFFFFFFF, 0xFFEDEDED, out);
+        addBoxMinPx(-4.15f, -3.55f, -4.15f, 8.30f, 1.85f, 8.30f,
+                CosmeticTextureAtlas.UV_SANTA_RED, CosmeticTextureAtlas.UV_SANTA_RED,
+                0xFFFFFFFF, 0xFFE5E5E5, out);
+        addBoxMinPx(-3.05f, -5.25f, -3.45f, 6.50f, 1.80f, 6.50f,
+                CosmeticTextureAtlas.UV_SANTA_RED, CosmeticTextureAtlas.UV_SANTA_RED,
+                0xFFFFFFFF, 0xFFE5E5E5, out);
+        addBoxMinPx(-1.75f, -6.65f, -3.20f, 4.40f, 1.55f, 4.40f,
+                CosmeticTextureAtlas.UV_SANTA_RED, CosmeticTextureAtlas.UV_SANTA_RED,
+                0xFFFFFFFF, 0xFFE2E2E2, out);
+        addBoxMinPx(-0.10f, -6.10f + tailBob * 0.5f, -4.80f, 2.50f, 2.30f, 2.50f,
+                CosmeticTextureAtlas.UV_SANTA_RED, CosmeticTextureAtlas.UV_SANTA_RED,
+                0xFFFFFFFF, 0xFFE2E2E2, out);
+        addBoxMinPx(0.20f, -4.25f + tailBob, -5.85f, 2.20f, 2.20f, 2.20f,
+                CosmeticTextureAtlas.UV_SANTA_POM, CosmeticTextureAtlas.UV_SANTA_POM,
+                0xFFFFFFFF, 0xFFF2F2F2, out);
     }
 
     // Converts wardrobe_view.py pixel coordinates (neck at y=8, +Z front) into MC model coordinates (neck at y=0, -Z front)

@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   LayoutGrid,
   List,
@@ -357,25 +359,93 @@ export const ModHubView: React.FC<ModHubViewProps> = ({
 
           {/* Chunked Pagination Bar */}
           {totalPages > 1 && (
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
               <span className="text-xs text-[#64748B] font-mono tabular-nums">
                 Page {safePage} of {totalPages} · {filteredMods.length} results ({source})
               </span>
-              <div className="flex items-center gap-1.5">
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 bg-[#121721] border border-[#1F2937] text-[#94A3B8] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  Prev
+                </button>
+                {(() => {
+                  const items: Array<number | 'dots-l' | 'dots-r'> = [];
+                  if (totalPages <= 7) {
+                    for (let i = 1; i <= totalPages; i++) items.push(i);
+                  } else {
+                    items.push(1);
+                    const winStart = Math.max(2, safePage - 1);
+                    const winEnd = Math.min(totalPages - 1, safePage + 1);
+                    if (winStart > 2) items.push('dots-l');
+                    for (let i = winStart; i <= winEnd; i++) items.push(i);
+                    if (winEnd < totalPages - 1) items.push('dots-r');
+                    items.push(totalPages);
+                  }
+                  return items.map((item) =>
+                    typeof item === 'string' ? (
+                      <span key={item} className="px-1 text-xs text-[#64748B] select-none">
+                        …
+                      </span>
+                    ) : (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => setPage(item)}
+                        className={`min-w-8 h-8 px-2.5 rounded-lg text-xs font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          item === safePage
+                            ? 'bg-[var(--lc-accent)] text-[#04130D]'
+                            : 'bg-[#121721] border border-[#1F2937] text-[#94A3B8] hover:text-white'
+                        }`}
+                      >
+                        {item}
+                      </button>
+                    )
+                  );
+                })()}
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 bg-[#121721] border border-[#1F2937] text-[#94A3B8] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  Next
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const input = e.currentTarget.elements.namedItem('pageJump') as HTMLInputElement | null;
+                    const parsed = Number.parseInt(input?.value || '', 10);
+                    if (!Number.isNaN(parsed)) {
+                      const target = Math.max(1, Math.min(totalPages, parsed));
+                      setPage(target);
+                      if (input) input.value = String(target);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 ml-2 pl-2 border-l border-[#1F2937]"
+                >
+                  <span className="text-[11px] text-[#64748B]">Go to</span>
+                  <input
+                    name="pageJump"
+                    type="number"
+                    min={1}
+                    max={totalPages}
+                    placeholder={String(safePage)}
+                    aria-label="Go to page"
+                    className="w-14 h-8 px-2 rounded-lg text-xs font-mono text-center bg-[#0D1117] border border-[#1F2937] text-white focus:outline-none focus:border-[var(--lc-accent)]"
+                  />
                   <button
-                    key={p}
-                    type="button"
-                    onClick={() => setPage(p)}
-                    className={`w-8 h-8 rounded-lg text-xs font-mono font-semibold transition-colors cursor-pointer ${
-                      p === safePage
-                        ? 'bg-[var(--lc-accent)] text-[#04130D]'
-                        : 'bg-[#121721] border border-[#1F2937] text-[#94A3B8] hover:text-white'
-                    }`}
+                    type="submit"
+                    className="h-8 px-2.5 rounded-lg text-xs font-semibold bg-[#121721] border border-[#1F2937] text-[#94A3B8] hover:text-white cursor-pointer transition-colors"
                   >
-                    {p}
+                    Go
                   </button>
-                ))}
+                </form>
               </div>
             </div>
           )}

@@ -578,11 +578,14 @@ class BuiltInSettingsView(QWidget):
         self._lbl_color_theme = self._field_lbl("Color Theme")
         cl.addWidget(self._lbl_color_theme)
         self.theme_cb = self._make_dropdown()
-        for name in ThemeManager.THEMES.keys():
-            if name == "LowCore Obsidian":
-                continue
-            self.theme_cb.addItem(name, name)
         cl.addWidget(self.theme_cb)
+        self._lbl_theme_seasonal = QLabel("")
+        self._lbl_theme_seasonal.setFont(_sfont(8, 600))
+        self._lbl_theme_seasonal.setWordWrap(True)
+        self._lbl_theme_seasonal.setStyleSheet("background: transparent;")
+        self._lbl_theme_seasonal.hide()
+        cl.addWidget(self._lbl_theme_seasonal)
+        self._populate_theme_options()
 
         self._lbl_mem_release = self._field_lbl("Memory Release on Game Launch")
         cl.addWidget(self._lbl_mem_release)
@@ -1524,6 +1527,8 @@ class BuiltInSettingsView(QWidget):
             f"QPushButton#dangerBtn:hover {{ background: rgba(239,68,68,0.26); color: #FFFFFF; }}"
         )
         self._refresh_lowcore_warn_style(self.chk_disable_lowcore.isChecked() if hasattr(self, "chk_disable_lowcore") else False)
+        if hasattr(self, "_lbl_theme_seasonal"):
+            self._lbl_theme_seasonal.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
         self.refresh_tos_status()
         self._refresh_language_cards()
         self._refresh_accounts_ui()
@@ -1533,12 +1538,58 @@ class BuiltInSettingsView(QWidget):
         self._theme["accent_text"] = _ink(accent)
         self.set_theme(self._theme)
 
+    def _is_premium_user(self) -> bool:
+        try:
+            if LicenseManager is not None:
+                return bool(LicenseManager(self.cfg).is_unlocked())
+        except Exception:
+            pass
+        return bool(self.cfg.get("premium_unlocked", False))
+
+    def _populate_theme_options(self) -> None:
+        was_sync = self._syncing
+        self._syncing = True
+        try:
+            is_pro = self._is_premium_user()
+            unlocked = self.cfg.get("unlocked_themes", []) or []
+            allowed = ThemeManager.get_theme_names(unlocked=unlocked, include_premium=is_pro)
+            cur = self.theme_cb.currentData() or self.theme_cb.currentText()
+            self.theme_cb.clear()
+            for name in allowed:
+                if name == "LowCore Obsidian":
+                    continue
+                self.theme_cb.addItem(name, name)
+            if cur and self.theme_cb.findData(cur) >= 0:
+                self.theme_cb.setCurrentIndex(self.theme_cb.findData(cur))
+            if hasattr(self, "_lbl_theme_seasonal"):
+                if ThemeManager.is_christmas_free_window():
+                    self._lbl_theme_seasonal.setText(
+                        "Christmas theme & holiday logo are free for everyone through Jan 2 (PRO users keep Christmas permanently)."
+                    )
+                    self._lbl_theme_seasonal.show()
+                elif is_pro and "Christmas" in allowed:
+                    self._lbl_theme_seasonal.setText(
+                        "Christmas seasonal theme stays permanently unlocked with your LowCore PRO pass."
+                    )
+                    self._lbl_theme_seasonal.show()
+                else:
+                    self._lbl_theme_seasonal.hide()
+        finally:
+            self._syncing = was_sync
+
     # ---- Sync & Save ----
     def sync_from_config(self) -> None:
         self._syncing = True
         try:
+            self._populate_theme_options()
+            is_pro = self._is_premium_user()
+            unlocked = self.cfg.get("unlocked_themes", []) or []
             cur_theme = str(self.cfg.get("theme_name") or self.cfg.get("theme") or "Dark Mode")
-            if cur_theme == "LowCore Obsidian" or self.theme_cb.findText(cur_theme) < 0:
+            if (
+                cur_theme == "LowCore Obsidian"
+                or not ThemeManager.is_theme_allowed(cur_theme, include_premium=is_pro, unlocked=unlocked)
+                or self.theme_cb.findText(cur_theme) < 0
+            ):
                 cur_theme = "Dark Mode"
             self._saved_theme_name = cur_theme
             if self.theme_cb.findText(cur_theme) >= 0:
@@ -1619,6 +1670,7 @@ class BuiltInSettingsView(QWidget):
         chosen_theme = self.theme_cb.currentText() or "Dark Mode"
         self.cfg.set("theme_name", chosen_theme)
         self.cfg.set("theme", chosen_theme)
+        self.cfg.set("theme_user_selected", True)
         self._saved_theme_name = chosen_theme
         chosen_behavior = self.mem_cb.currentData() or "ask"
         self.cfg.set("launcher_behavior", chosen_behavior)

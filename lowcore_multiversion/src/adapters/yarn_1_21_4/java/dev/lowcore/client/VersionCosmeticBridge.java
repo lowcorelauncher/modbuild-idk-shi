@@ -84,25 +84,30 @@ public final class VersionCosmeticBridge {
             lastGlintUploadMs = now;
         }
 
-        if (!isPro || mc.player == null || mc.world == null) {
+        if (mc.player == null || mc.world == null) {
             synchronized (ACTIVE_FX) {
                 ACTIVE_FX.clear();
             }
             return;
         }
-        refreshTick++;
-        if ((refreshTick % 100) == 0) {
-            if (wantHit) lastHitAppliedArgb = Integer.MIN_VALUE;
-            if (wantGlint && !ConfigManager.isProGlintChroma()) {
-                lastGlintAppliedRgb = Integer.MIN_VALUE;
-                lastGlintAppliedState = false;
+        if (isPro) {
+            refreshTick++;
+            if ((refreshTick % 100) == 0) {
+                if (wantHit) lastHitAppliedArgb = Integer.MIN_VALUE;
+                if (wantGlint && !ConfigManager.isProGlintChroma()) {
+                    lastGlintAppliedRgb = Integer.MIN_VALUE;
+                    lastGlintAppliedState = false;
+                }
+            }
+            tickActiveFx(mc);
+        } else {
+            synchronized (ACTIVE_FX) {
+                ACTIVE_FX.clear();
             }
         }
 
-        tickActiveFx(mc);
-
         int style3d = ConfigManager.proCosmetic3d();
-        if (style3d <= 0 || mc.options == null) return;
+        if (!ConfigManager.isCosmetic3dAllowed(style3d) || mc.options == null) return;
         boolean firstPerson = mc.options.getPerspective().isFirstPerson();
         if (firstPerson && ConfigManager.isProCosmeticFirstPerson()) {
             render3dCosmetic(mc, style3d, ConfigManager.proCosmeticColor(), true);
@@ -371,6 +376,19 @@ public final class VersionCosmeticBridge {
                     addDust(mc, sx + fwdX * 0.09 - rightX * 0.05, sy + 0.03, sz + fwdZ * 0.09 - rightZ * 0.05, 0, 0, 0, 0xFFE0F2FE, 0.42f);
                     addDust(mc, sx + rightX * 0.13 - fwdX * 0.06, sy + 0.07, sz + rightZ * 0.13 - fwdZ * 0.06, 0, 0, 0, mixRgb(0xFFFFFFFF, tint, 0.35f), 0.54f);
                     addDust(mc, sx - rightX * 0.13 - fwdX * 0.06, sy + 0.07, sz - rightZ * 0.13 - fwdZ * 0.06, 0, 0, 0, mixRgb(0xFFFFFFFF, tint, 0.35f), 0.54f);
+                }
+                case 6 -> {
+                    double yOff = firstPerson ? (py + h + 0.18) : (py + h + 0.08);
+                    double rad = firstPerson ? 0.34 : 0.30;
+                    for (int i = 0; i < 8; i++) {
+                        double a = (i / 8.0) * Math.PI * 2.0;
+                        addDust(mc, px + Math.cos(a) * rad, yOff, pz + Math.sin(a) * rad, 0, 0, 0, 0xFFF8FAFC, 0.56f);
+                    }
+                    double pomBob = Math.sin(t * 3.0) * 0.03;
+                    addDust(mc, px + rightX * 0.18 + fwdX * 0.24, yOff + 0.22 + pomBob, pz + rightZ * 0.18 + fwdZ * 0.24,
+                            0, 0, 0, 0xFFDC2626, 0.60f);
+                    addDust(mc, px + rightX * 0.26 + fwdX * 0.30, yOff + 0.10 + pomBob, pz + rightZ * 0.26 + fwdZ * 0.30,
+                            0, 0, 0, 0xFFFFFFFF, 0.64f);
                 }
             }
         } catch (Throwable ignored) {

@@ -1,5 +1,8 @@
 package dev.lowcore;
 
+import dev.lowcore.core.ConfigManager;
+import dev.lowcore.core.Theme;
+
 import javax.imageio.ImageIO;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
@@ -14,8 +17,10 @@ public final class BrandLogo {
     private static volatile BufferedImage source;
     private static volatile int width;
     private static volatile int height;
+    private static volatile BufferedImage christmasSource;
     private static final AtomicBoolean LOADING = new AtomicBoolean(false);
     private static final Map<Integer, BufferedImage> SCALED_CACHE = new ConcurrentHashMap<>();
+    private static final Map<Integer, BufferedImage> SCALED_CACHE_XMAS = new ConcurrentHashMap<>();
 
     private BrandLogo() {
     }
@@ -36,18 +41,61 @@ public final class BrandLogo {
         t.start();
     }
 
-    private static void ensureLoaded() {
-        if (source != null) return;
-        try (InputStream in = BrandLogo.class.getResourceAsStream("/assets/lowcore/logo.png")) {
+    private static BufferedImage loadResource(String path) {
+        try (InputStream in = BrandLogo.class.getResourceAsStream(path)) {
             if (in != null) {
-                BufferedImage img = ImageIO.read(in);
-                if (img != null) {
-                    width = img.getWidth();
-                    height = img.getHeight();
-                    source = img;
-                }
+                return trimSquareRgba(ImageIO.read(in));
             }
         } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static BufferedImage trimSquareRgba(BufferedImage raw) {
+        if (raw == null || raw.getWidth() <= 0 || raw.getHeight() <= 0) return raw;
+        int w = raw.getWidth();
+        int h = raw.getHeight();
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int a = (raw.getRGB(x, y) >>> 24) & 0xFF;
+                if (a > 6) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) return raw;
+        int bw = maxX - minX + 1;
+        int bh = maxY - minY + 1;
+        int side = Math.max(bw, bh);
+        int pad = Math.max(1, (int) Math.round(side * 0.02));
+        int outSide = side + pad * 2;
+        BufferedImage square = new BufferedImage(outSide, outSide, BufferedImage.TYPE_INT_ARGB);
+        int ox = (outSide - bw) / 2;
+        int oy = (outSide - bh) / 2;
+        Graphics2D g = square.createGraphics();
+        g.drawImage(raw, ox, oy, ox + bw, oy + bh, minX, minY, maxX + 1, maxY + 1, null);
+        g.dispose();
+        return square;
+    }
+
+    private static void ensureLoaded() {
+        if (source == null) {
+            BufferedImage img = loadResource("/assets/lowcore/logo.png");
+            if (img != null) {
+                width = img.getWidth();
+                height = img.getHeight();
+                source = img;
+            }
+        }
+        if (christmasSource == null) {
+            BufferedImage xmas = loadResource("/assets/lowcore/christmaslowcore.png");
+            if (xmas != null) {
+                christmasSource = xmas;
+            }
         }
     }
 
@@ -57,13 +105,15 @@ public final class BrandLogo {
 
     /** Multi-step high-quality bicubic downsample so small GUI logos have smooth anti-aliased edges. */
     public static BufferedImage scaledImage(int targetPx) {
-        if (!ready() || targetPx <= 0) return null;
+        boolean xmas = Theme.shouldUseChristmasLogo(ConfigManager.themeId());
+        BufferedImage activeSrc = (xmas && christmasSource != null) ? christmasSource : source;
+        if (activeSrc == null || targetPx <= 0) return null;
+        Map<Integer, BufferedImage> cache = (xmas && christmasSource != null) ? SCALED_CACHE_XMAS : SCALED_CACHE;
         int clamped = Math.max(16, Math.min(256, targetPx));
         // Quantize to multiples of 8px so window resizes reuse pre-warmed images cleanly
         int bucket = Math.max(16, ((clamped + 7) / 8) * 8);
-        return SCALED_CACHE.computeIfAbsent(bucket, size -> {
-            BufferedImage cur = source;
-            if (cur == null) return null;
+        return cache.computeIfAbsent(bucket, size -> {
+            BufferedImage cur = activeSrc;
             int cw = cur.getWidth();
             int ch = cur.getHeight();
             while (cw / 2 >= size && ch / 2 >= size) {

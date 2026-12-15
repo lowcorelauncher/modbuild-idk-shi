@@ -24,6 +24,9 @@ public final class CosmeticTextureAtlas {
     public static final float[] UV_ANGEL_COV    = uv(32, 8, 16, 14);
     public static final float[] UV_DRAGON_MEM   = uv(0, 24, 24, 24);
     public static final float[] UV_ANGEL_PRIM   = uv(24, 24, 24, 24);
+    public static final float[] UV_SANTA_FUR    = uv(48, 8, 8, 8);
+    public static final float[] UV_SANTA_RED    = uv(56, 8, 8, 8);
+    public static final float[] UV_SANTA_POM    = uv(48, 16, 6, 6);
 
     private static final Map<Integer, BufferedImage> ATLAS_CACHE = new ConcurrentHashMap<>();
 
@@ -245,6 +248,32 @@ public final class CosmeticTextureAtlas {
                 else if (edgeShadow) c = 0xEBA8B8D0;
                 else c = ((xx + yy) % 2 == 0) ? 0xF4F1F6FC : 0xF2E2EAF6;
                 put(img, 24 + xx, 24 + yy, c);
+            }
+        }
+
+        // 8) Festive 3D Santa Hat Fur Brim (8x8 at 48,8), Velvet Cap (8x8 at 56,8) & Pom-Pom (6x6 at 48,16)
+        for (int yy = 0; yy < 8; yy++) {
+            for (int xx = 0; xx < 8; xx++) {
+                int noise = (xx * 7 + yy * 13) % 5;
+                int fur;
+                if (yy <= 1) fur = (noise != 0) ? 0xFFFFFFFF : 0xFFF1F5F9;
+                else if (yy >= 6) fur = (xx % 2 == 0) ? 0xFFCBD5E1 : 0xFFE2E8F0;
+                else fur = (noise > 1) ? 0xFFF8FAFC : 0xFFE5ECF4;
+                put(img, 48 + xx, 8 + yy, fur);
+
+                boolean stripe = ((xx + yy) % 4 == 0);
+                int red;
+                if (yy <= 1) red = stripe ? 0xFFEF4444 : 0xFFDC2626;
+                else if (yy == 7) red = 0xFF991B1B;
+                else red = stripe ? 0xFFDC2626 : 0xFFB91C1C;
+                put(img, 56 + xx, 8 + yy, red);
+            }
+        }
+        for (int yy = 0; yy < 6; yy++) {
+            for (int xx = 0; xx < 6; xx++) {
+                boolean edge = (xx == 0 || xx == 5 || yy == 0 || yy == 5);
+                int pom = edge ? 0xFFD6DEE8 : ((xx >= 2 && xx <= 3 && yy >= 1 && yy <= 3) ? 0xFFFFFFFF : 0xFFF1F5F9);
+                put(img, 48 + xx, 16 + yy, pom);
             }
         }
 

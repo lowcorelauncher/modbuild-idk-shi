@@ -210,12 +210,165 @@ class ShellBorderOverlay(QWidget):
         p.end()
 
 
+class ChristmasLightsOverlay(QWidget):
+    """Click-through draped holiday string lights across the top edge of the launcher shell."""
+
+    _BULB_HEX = ("#EF4444", "#FBBF24", "#22C55E", "#38BDF8", "#F472B6")
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self._radius: int = 16
+        self._enabled: bool = False
+        self._window_live: bool = True
+        self._phase: float = 0.0
+        self._band_h: int = 24
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._timer = QTimer(self)
+        self._timer.setInterval(180)
+        self._timer.timeout.connect(self._on_tick)
+        self.hide()
+
+    def _sync_timer(self) -> None:
+        want = bool(self._enabled and self._window_live and self.isVisible())
+        if want:
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            if self._timer.isActive():
+                self._timer.stop()
+
+    def _on_tick(self) -> None:
+        if not (self._enabled and self._window_live and self.isVisible()):
+            self._timer.stop()
+            return
+        self._phase = (self._phase + 0.19) % math.tau
+        self.update()
+
+    def set_radius(self, r: int) -> None:
+        self._radius = max(0, int(r))
+        if self.isVisible():
+            self.update()
+
+    def set_active(self, enabled: bool, window_live: Optional[bool] = None) -> None:
+        self._enabled = bool(enabled)
+        if window_live is not None:
+            self._window_live = bool(window_live)
+        if self._enabled:
+            self.sync_bounds()
+            self.show()
+            self.raise_()
+        else:
+            self.hide()
+        self._sync_timer()
+
+    def set_window_active(self, window_live: bool) -> None:
+        self._window_live = bool(window_live)
+        self._sync_timer()
+        if self._enabled and self._window_live and self.isVisible():
+            self.update()
+
+    def sync_bounds(self) -> None:
+        par = self.parentWidget()
+        if par is None:
+            return
+        w = max(0, par.width())
+        self.setGeometry(0, 0, w, self._band_h)
+        self.raise_()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_timer()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._sync_timer()
+
+    def paintEvent(self, event) -> None:
+        if not self._enabled:
+            return
+        w = float(self.width())
+        h = float(self.height())
+        if w < 120.0 or h <= 0.0:
+            return
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self._radius > 0:
+            clip_path = QPainterPath()
+            clip_path.addRoundedRect(QRectF(0.0, 0.0, w, max(h + self._radius, 64.0)), float(self._radius), float(self._radius))
+            p.setClipPath(clip_path)
+
+        # Leave room on the far right for min/max/close window controls
+        usable_w = max(80.0, w - 116.0)
+        start_x = 14.0
+        span = usable_w - start_x
+        swags = max(4, int(span // 115))
+        swag_w = span / float(swags)
+
+        wire_path = QPainterPath()
+        wire_path.moveTo(start_x, 2.0)
+        bulbs: List[Tuple[float, float, int]] = []
+        idx = 0
+        for s in range(swags):
+            x0 = start_x + s * swag_w
+            x1 = x0 + swag_w
+            xm = (x0 + x1) * 0.5
+            sag_y = 14.5 if (s % 2 == 0) else 12.0
+            wire_path.quadTo(xm, sag_y, x1, 2.5)
+            for t_pos in (0.28, 0.52, 0.76):
+                mt = 1.0 - t_pos
+                bx = (mt * mt * x0) + (2.0 * mt * t_pos * xm) + (t_pos * t_pos * x1)
+                by = (mt * mt * 2.2) + (2.0 * mt * t_pos * sag_y) + (t_pos * t_pos * 2.5)
+                bulbs.append((bx, by, idx))
+                idx += 1
+
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(22, 54, 34, 210), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawPath(wire_path)
+
+        p.setPen(Qt.PenStyle.NoPen)
+        for bx, by, bi in bulbs:
+            hx = self._BULB_HEX[bi % len(self._BULB_HEX)]
+            c = QColor(hx)
+            pulse = 0.62 + 0.38 * math.sin(self._phase + bi * 1.15)
+            glow_r = 7.5 + 3.0 * pulse
+            g = QRadialGradient(QPointF(bx, by + 4.2), glow_r)
+            g.setColorAt(0.0, QColor(c.red(), c.green(), c.blue(), int(155 * pulse)))
+            g.setColorAt(0.50, QColor(c.red(), c.green(), c.blue(), int(55 * pulse)))
+            g.setColorAt(1.0, QColor(c.red(), c.green(), c.blue(), 0))
+            p.fillRect(QRectF(bx - glow_r, by + 4.2 - glow_r, glow_r * 2.0, glow_r * 2.0), g)
+
+            # Socket cap
+            p.setBrush(QColor(26, 36, 30, 235))
+            p.drawRoundedRect(QRectF(bx - 1.5, by - 0.6, 3.0, 2.4), 0.7, 0.7)
+
+            # Glowing bulb
+            bc = QColor(
+                min(255, int(c.red() * (0.78 + 0.22 * pulse) + 32 * pulse)),
+                min(255, int(c.green() * (0.78 + 0.22 * pulse) + 28 * pulse)),
+                min(255, int(c.blue() * (0.78 + 0.22 * pulse) + 24 * pulse)),
+                245,
+            )
+            p.setBrush(bc)
+            p.drawEllipse(QRectF(bx - 2.3, by + 1.5, 4.6, 5.8))
+
+            # Crisp warm core highlight
+            p.setBrush(QColor(255, 255, 255, int(195 * pulse)))
+            p.drawEllipse(QRectF(bx - 0.9, by + 2.4, 1.8, 2.1))
+
+        p.end()
+
+
+
 class RoundedShellFrame(QWidget):
     """Paints the rounded frameless shell + ultra-light pre-baked ambient & flowing RGB aurora lighting across ALL tabs."""
 
-    def __init__(self, parent: Optional[QWidget] = None):
+    def __init__(self, parent: Optional[QWidget] = None, translucent: bool = True):
         super().__init__(parent)
-        self._radius = 16
+        self._translucent = bool(translucent)
+        self._radius = 16 if self._translucent else 0
         self._bg = QColor("#090C10")
         self._accent_hex = "#E85A52"
         self._companion_hex = "#B91C1C"
@@ -225,8 +378,17 @@ class RoundedShellFrame(QWidget):
         self._rgb_bg_frames: List[QPixmap] = []
         self._rgb_frame_idx: int = 0
         self._theme_sig: Optional[Tuple[str, str, str, bool]] = None
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._border_overlay = ShellBorderOverlay(self)
+        self.set_translucent(self._translucent)
+
+    def set_translucent(self, enabled: bool) -> None:
+        self._translucent = bool(enabled)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, self._translucent)
+        self.setAutoFillBackground(not self._translucent)
+        if not self._translucent:
+            self._radius = 0
+            self._border_overlay.set_radius(0)
+        self.update()
 
     def _rebuild_ambient_pm(self) -> None:
         """Pre-bakes ambient theme blooms into a tiny 160x90 pixmap (~57 KB RAM, 0.05ms smooth stretch!)."""
@@ -341,7 +503,7 @@ class RoundedShellFrame(QWidget):
             self._rgb_bg_frames.append(pm)
 
     def set_radius(self, radius: int) -> None:
-        new_r = max(0, int(radius))
+        new_r = max(0, int(radius)) if self._translucent else 0
         if new_r == self._radius:
             return
         self._radius = new_r
@@ -408,8 +570,10 @@ class RoundedShellFrame(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         r = QRectF(self.rect())
+        if not self._translucent:
+            p.fillRect(r, self._bg)
         path = QPainterPath()
-        if self._radius > 0:
+        if self._translucent and self._radius > 0:
             path.addRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), float(self._radius), float(self._radius))
         else:
             path.addRect(r)
@@ -576,9 +740,11 @@ class _AnimatedDropdownPopup(QFrame):
             # Flip upward if not enough room below
             y = max(avail.top() + 8, anchor_global.y() - h - 42)
 
-        start_rect = QRect(x, y, w, max(24, min(42, h)))
         end_rect = QRect(x, y, w, h)
-        self.setGeometry(start_rect)
+        self.setGeometry(end_rect)
+        start_pos = QPoint(x, max(avail.top() + 4, y - 6))
+        end_pos = QPoint(x, y)
+        self.move(start_pos)
         self.show()
 
         if self._open_anim is not None:
@@ -586,10 +752,10 @@ class _AnimatedDropdownPopup(QFrame):
                 self._open_anim.stop()
             except Exception:
                 pass
-        anim = QPropertyAnimation(self, b"geometry", self)
-        anim.setDuration(145)
-        anim.setStartValue(start_rect)
-        anim.setEndValue(end_rect)
+        anim = QPropertyAnimation(self, b"pos", self)
+        anim.setDuration(110)
+        anim.setStartValue(start_pos)
+        anim.setEndValue(end_pos)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._open_anim = anim
         anim.start()
@@ -997,10 +1163,12 @@ class InAppModalOverlay(QWidget):
         self._active_workers: List[Any] = []
 
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(190)
+        self._anim.setDuration(145)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._on_anim)
         self._anim.finished.connect(self._on_anim_done)
+        self._cached_card_w = 0
+        self._cached_card_h = 0
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.hide()
@@ -1066,6 +1234,13 @@ class InAppModalOverlay(QWidget):
         self._card.adjustSize()
         ch = min(self.height() - 72, max(160, self._card.sizeHint().height()))
         self._card.setFixedHeight(ch)
+        self._cached_card_w = w
+        self._cached_card_h = ch
+        self._move_card()
+
+    def _move_card(self) -> None:
+        w = self._cached_card_w or self._card.width()
+        ch = self._cached_card_h or self._card.height()
         cx = (self.width() - w) // 2
         cy = int((self.height() - ch) // 2 + self._card_offset)
         self._card.move(cx, max(24, cy))
@@ -1077,8 +1252,8 @@ class InAppModalOverlay(QWidget):
     def _on_anim(self, val: Any) -> None:
         v = float(val)
         self._dim_alpha = v * 0.62
-        self._card_offset = (1.0 - v) * 16.0
-        self._position_card()
+        self._card_offset = (1.0 - v) * 14.0
+        self._move_card()
         self.update()
 
     def _on_anim_done(self) -> None:

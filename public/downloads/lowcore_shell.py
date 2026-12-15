@@ -58,6 +58,7 @@ from PyQt6.QtGui import (
     QIcon,
     QImage,
     QImageReader,
+    QIntValidator,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -91,6 +92,7 @@ from PyQt6.QtWidgets import (
 
 from ui.shell_overlays import (
     AnimatedDropdown,
+    ChristmasLightsOverlay,
     InAppModalOverlay,
     InAppToast,
     NotificationsDrawer,
@@ -897,21 +899,131 @@ def make_vector_icon(kind: str, color: str = "#E2E8F0", size: int = 18) -> QIcon
     return QIcon(make_vector_pixmap(kind, color, size))
 
 
-def load_lowcore_logo(size: int = 28) -> QPixmap:
-    path = find_asset_file("assets", "logo.png")
-    if path:
-        pm = QPixmap(path)
-        if not pm.isNull():
-            dpr = 2
-            scaled = pm.scaled(
+class _OutlinedTextLabel(QLabel):
+    """Crisp drop-shadow label painted directly without slow software QGraphicsDropShadowEffect blur."""
+
+    def __init__(self, text: str = "", shadow_dy: float = 1.8, shadow_alpha: int = 210, parent: Optional[QWidget] = None):
+        super().__init__(text, parent)
+        self._shadow_dy = float(shadow_dy)
+        self._shadow_alpha = int(shadow_alpha)
+        self._text_color = QColor("#FFFFFF")
+
+    def setTextColor(self, color_hex: str) -> None:
+        self._text_color = QColor(color_hex)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        txt = self.text()
+        if not txt:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        p.setFont(self.font())
+        rect = QRectF(self.contentsRect())
+        align = self.alignment()
+        p.setPen(QColor(4, 6, 12, self._shadow_alpha))
+        p.drawText(rect.translated(0.0, self._shadow_dy), align, txt)
+        p.setPen(self._text_color)
+        p.drawText(rect, align, txt)
+        p.end()
+
+
+_LOGO_PM_CACHE: Dict[Tuple[int, bool], QPixmap] = {}
+_LOGO_IMG_CACHE: Dict[bool, QImage] = {}
+_LOGO_ICON_CACHE: Dict[bool, QIcon] = {}
+
+
+def _load_trimmed_logo_image(use_xmas: bool) -> QImage:
+    cached = _LOGO_IMG_CACHE.get(use_xmas)
+    if cached is not None and not cached.isNull():
+        return cached
+    fname = "christmaslowcore.png" if use_xmas else "logo.png"
+    path = find_asset_file("assets", fname)
+    if not path and use_xmas:
+        path = find_asset_file("assets", "logo.png")
+    if not path:
+        return QImage()
+    raw = QImage(path)
+    if raw.isNull():
+        return QImage()
+    argb = raw.convertToFormat(QImage.Format.Format_ARGB32)
+    iw, ih = argb.width(), argb.height()
+    if iw > 0 and ih > 0:
+        min_x, min_y = iw, ih
+        max_x, max_y = -1, -1
+        step = 2 if max(iw, ih) >= 256 else 1
+        for yy in range(0, ih, step):
+            for xx in range(0, iw, step):
+                if ((argb.pixel(xx, yy) >> 24) & 0xFF) > 8:
+                    if xx < min_x:
+                        min_x = xx
+                    if xx > max_x:
+                        max_x = xx
+                    if yy < min_y:
+                        min_y = yy
+                    if yy > max_y:
+                        max_y = yy
+        if max_x >= min_x and max_y >= min_y:
+            bw = (max_x - min_x + 1) + step * 2
+            bh = (max_y - min_y + 1) + step * 2
+            side = int(round(max(bw, bh) * 1.04))
+            if 0 < side < max(iw, ih) * 0.94:
+                cx = (min_x + max_x) * 0.5
+                cy = (min_y + max_y) * 0.5
+                sx = max(0, min(iw - side, int(round(cx - side * 0.5))))
+                sy = max(0, min(ih - side, int(round(cy - side * 0.5))))
+                sw = min(side, iw - sx)
+                sh = min(side, ih - sy)
+                if sw > 16 and sh > 16:
+                    argb = argb.copy(sx, sy, sw, sh)
+    _LOGO_IMG_CACHE[use_xmas] = argb
+    return argb
+
+
+def load_lowcore_logo(size: int = 28, christmas: Optional[bool] = None) -> QPixmap:
+    if christmas is None:
+        use_xmas = ThemeManager.should_use_christmas_logo()
+    else:
+        use_xmas = bool(christmas)
+    ckey = (int(size), use_xmas)
+    cached = _LOGO_PM_CACHE.get(ckey)
+    if cached is not None and not cached.isNull():
+        return cached
+    img = _load_trimmed_logo_image(use_xmas)
+    if not img.isNull():
+        dpr = 2
+        scaled = QPixmap.fromImage(
+            img.scaled(
                 size * dpr,
                 size * dpr,
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
-            scaled.setDevicePixelRatio(dpr)
-            return scaled
+        )
+        scaled.setDevicePixelRatio(dpr)
+        _LOGO_PM_CACHE[ckey] = scaled
+        return scaled
     return make_vector_pixmap("logo_fallback", "#D14D52", size)
+
+
+def load_lowcore_icon(christmas: Optional[bool] = None) -> QIcon:
+    if christmas is None:
+        use_xmas = ThemeManager.should_use_christmas_logo()
+    else:
+        use_xmas = bool(christmas)
+    cached = _LOGO_ICON_CACHE.get(use_xmas)
+    if cached is not None and not cached.isNull():
+        return cached
+    img = _load_trimmed_logo_image(use_xmas)
+    ico = QIcon()
+    if not img.isNull():
+        for sz in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+            sc = img.scaled(sz, sz, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            ico.addPixmap(QPixmap.fromImage(sc))
+    else:
+        ico.addPixmap(make_vector_pixmap("logo_fallback", "#D14D52", 32))
+    _LOGO_ICON_CACHE[use_xmas] = ico
+    return ico
 
 
 # ---------------------------------------------------------------------------
@@ -3300,7 +3412,7 @@ class _VillageBakeWorker(QThread):
     def __init__(
         self,
         seq: int,
-        ckey: Tuple[str, int, int, str],
+        ckey: tuple,
         biome: str,
         w: int,
         h: int,
@@ -3372,14 +3484,14 @@ class HeroBackdropCanvas(QWidget):
         self._overlay_widgets: List[Tuple[QWidget, int]] = []
         self._dragging_char = False
         self._last_drag_x = 0.0
-        self._village_cache: OrderedDict[Tuple[str, int, int, str], QPixmap] = OrderedDict()
+        self._village_cache: OrderedDict[tuple, QPixmap] = OrderedDict()
         self._last_cursor_gpos: Optional[QPoint] = None
         self._last_cursor_move_ts: float = time.monotonic()
         self.setMouseTracking(True)
 
         # Async village bake state (zero GUI blocking on startup!)
         self._bake_seq = 0
-        self._inflight_key: Optional[Tuple[str, int, int, str]] = None
+        self._inflight_key: Optional[tuple] = None
         self._bake_workers: List[_VillageBakeWorker] = []
 
         self._resize_timer = QTimer(self)
@@ -3502,13 +3614,13 @@ class HeroBackdropCanvas(QWidget):
 
         self._idle_tick_n += 1
         active_anim = cr.is_actively_animating() if hasattr(cr, "is_actively_animating") else True
-        mouse_recent = (now_m - self._last_cursor_move_ts) < 1.5
-        desired_iv = 55 if (active_anim or mouse_recent) else 340
+        mouse_recent = (now_m - self._last_cursor_move_ts) < 1.2
+        desired_iv = 48 if (active_anim or mouse_recent) else 135
         if self._idle_timer.interval() != desired_iv:
             self._idle_timer.setInterval(desired_iv)
 
         prev_r = self._prev_char_dirty
-        cr.step_idle(0.045 if active_anim else (0.14 if desired_iv >= 300 else 0.045))
+        cr.step_idle(0.048 if active_anim else 0.135)
         cur_r = self._char_dirty_rect()
         self._prev_char_dirty = cur_r
 
@@ -3845,9 +3957,10 @@ class HeroBackdropCanvas(QWidget):
 
         if self._biome_mode != "instance_art":
             # Snap dimensions to 32px increments so minor layout adjustments always hit cache!
+            dpr_f = min(1.5, max(1.0, float(self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0)))
             rw = max(640, min(1920, ((raw_w + 15) // 32) * 32))
             rh = max(360, min(1080, ((raw_h + 15) // 32) * 32))
-            ckey = (self._biome_mode, rw, rh, self._bg_hex)
+            ckey = (self._biome_mode, rw, rh, self._bg_hex, int(round(dpr_f * 100)))
             cached = self._village_cache.get(ckey)
             if cached is not None:
                 self._village_cache.move_to_end(ckey)
@@ -3858,7 +3971,7 @@ class HeroBackdropCanvas(QWidget):
             self._bake_seq += 1
             seq = self._bake_seq
             self._inflight_key = ckey
-            worker = _VillageBakeWorker(seq, ckey, self._biome_mode, rw, rh, self._bg_hex, dpr, animate, self)
+            worker = _VillageBakeWorker(seq, ckey, self._biome_mode, rw, rh, self._bg_hex, dpr_f, animate, self)
             worker.ready.connect(self._on_village_baked)
             worker.finished.connect(lambda w=worker: self._cleanup_bake_worker(w))
             self._bake_workers.append(worker)
@@ -3955,7 +4068,13 @@ class HeroBackdropCanvas(QWidget):
             ph_sky.setColorAt(1.0, _hex_to_qcolor(self._bg_hex))
             p.fillRect(ev_r, ph_sky)
         else:
-            same_size = (self._curr_pm.size() == r.size())
+            pm_dpr = max(1.0, float(self._curr_pm.devicePixelRatio()))
+            pm_logical = (
+                self._curr_pm.deviceIndependentSize().toSize()
+                if hasattr(self._curr_pm, "deviceIndependentSize")
+                else self._curr_pm.size()
+            )
+            same_size = (pm_logical == r.size())
             crossfading = (self._prev_pm is not None and self._fade < 0.99 and not self._is_resizing)
             if not self._is_resizing and (not same_size or crossfading):
                 p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
@@ -3963,13 +4082,14 @@ class HeroBackdropCanvas(QWidget):
                 p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
 
             if same_size and not crossfading:
-                p.drawPixmap(ev_r, self._curr_pm, ev_r)
+                src_ev = QRectF(ev_r.x() * pm_dpr, ev_r.y() * pm_dpr, ev_r.width() * pm_dpr, ev_r.height() * pm_dpr)
+                p.drawPixmap(QRectF(ev_r), self._curr_pm, src_ev)
             else:
                 p.fillRect(ev_r, _hex_to_qcolor(self._bg_hex))
                 if crossfading:
-                    p.drawPixmap(r, self._prev_pm, self._prev_pm.rect())
+                    p.drawPixmap(QRectF(r), self._prev_pm, QRectF(self._prev_pm.rect()))
                     p.setOpacity(self._fade)
-                p.drawPixmap(r, self._curr_pm, self._curr_pm.rect())
+                p.drawPixmap(QRectF(r), self._curr_pm, QRectF(self._curr_pm.rect()))
                 p.setOpacity(1.0)
 
         # Flowing pre-baked RGB aurora wash over Home backdrop when an RGB theme is active (zero lag!)
@@ -4652,8 +4772,17 @@ class LowCoreShellWindow(QMainWindow):
         self._profile_avatar_ready.connect(self._refresh_profile_chip)
         self.cfg = config_mgr or ConfigManager()
         _apply_proxy_env(self.cfg)
-        self.base_dir = self.cfg.get("game_dir") or os.path.join(os.path.expanduser("~"), ".lowcoreclient")
-        os.makedirs(self.base_dir, exist_ok=True)
+        self.base_dir = self.cfg.get("game_dir") or ConfigManager.resolve_default_game_dir()
+        try:
+            os.makedirs(self.base_dir, exist_ok=True)
+        except Exception:
+            self.base_dir = ConfigManager.resolve_default_game_dir()
+            try:
+                os.makedirs(self.base_dir, exist_ok=True)
+            except Exception:
+                pass
+            self.cfg.data["game_dir"] = self.base_dir
+            _cfg_save(self.cfg)
         self.instance_mgr = InstanceManager(self.base_dir)
         self._stats_mgr: Optional[StatsTracker] = None
         self._premium_cache: Optional[Tuple[Tuple[Any, Any], bool]] = None
@@ -4699,14 +4828,16 @@ class LowCoreShellWindow(QMainWindow):
         # Mod Hub state
         self._mod_worker: Optional[ModHubFetchWorker] = None
         self._mod_request_seq: int = 0
-        self._mod_query_cache: OrderedDict[Tuple[str, str, str, str, str], Tuple[List[Dict[str, Any]], int]] = OrderedDict()
+        self._mod_query_cache: OrderedDict[Tuple[str, str, str, str, str, int], Tuple[List[Dict[str, Any]], int]] = OrderedDict()
         self._mod_install_workers: List[ModInstallWorker] = []
         self._icon_workers: List[IconDownloadWorker] = []
         self._icon_batch_worker: Optional[ModIconBatchWorker] = None
         self._icon_batch_seq: int = 0
         self._mod_hits: List[Dict[str, Any]] = []
         self._mod_total_hits: int = 0
-        self._mod_offset: int = 0
+        self._mod_page: int = 1
+        self._mod_page_size: int = 12
+        self._mod_total_pages: int = 1
         self._mod_category: str = "Optimization"
         self._mod_source: str = "Modrinth"
         self._mod_type: str = "mod"
@@ -4789,15 +4920,16 @@ class LowCoreShellWindow(QMainWindow):
             or self.cfg.data.get("theme")
             or "Dark Mode"
         )
-        if name == "LowCore Obsidian" or name not in THEMES:
+        is_pro = self._is_premium_user()
+        unlocked = self.cfg.data.get("unlocked_themes", []) or []
+        if name == "LowCore Obsidian" or not ThemeManager.is_theme_allowed(name, include_premium=is_pro, unlocked=unlocked):
             name = "Dark Mode" if "Dark Mode" in THEMES else next(iter(THEMES.keys()))
-            if not override_name and (
-                self.cfg.data.get("theme_name") == "LowCore Obsidian"
-                or self.cfg.data.get("theme") == "LowCore Obsidian"
-            ):
-                self.cfg.data["theme_name"] = name
-                self.cfg.data["theme"] = name
-                _cfg_save(self.cfg)
+            if not override_name:
+                prev_saved = self.cfg.data.get("theme_name") or self.cfg.data.get("theme")
+                if prev_saved and prev_saved != name:
+                    self.cfg.data["theme_name"] = name
+                    self.cfg.data["theme"] = name
+                    _cfg_save(self.cfg)
         self._active_theme_name = name
         return THEMES.get(name) or THEMES.get("Dark Mode") or next(iter(THEMES.values()))
 
@@ -4807,6 +4939,12 @@ class LowCoreShellWindow(QMainWindow):
             return False
         if sys.platform == "win32":
             try:
+                u32 = ctypes.WinDLL("user32", use_last_error=False)
+                if u32.GetSystemMetrics(0x1000) != 0:  # SM_REMOTESESSION (RDP)
+                    return False
+            except Exception:
+                pass
+            try:
                 dwm = ctypes.WinDLL("dwmapi", use_last_error=False)
                 enabled = ctypes.c_int(1)
                 dwm.DwmIsCompositionEnabled.argtypes = [ctypes.POINTER(ctypes.c_int)]
@@ -4815,6 +4953,31 @@ class LowCoreShellWindow(QMainWindow):
                     return False
             except Exception:
                 return False
+            try:
+                total_mb, _ = OptimizationEngine._memory_info()
+                if total_mb and total_mb <= 3584:
+                    return False
+            except Exception:
+                pass
+            try:
+                gpus = OptimizationEngine._windows_gpu_descriptions()
+                for g in gpus:
+                    gl = g.lower()
+                    if any(tok in gl for tok in (
+                        "basic display", "basic render", "vmware", "virtualbox",
+                        "qxl", "bochs", "qemu", "paravirtual", "remote display",
+                        "gma", "945", "965", "g31", "g41",
+                    )):
+                        return False
+                    # 1st-gen Ironlake (e.g. Core i3/i5/i7 M 3xx) reports plain "Intel(R) HD Graphics" with no model number
+                    if "intel(r) hd graphics" in gl and not any(tok in gl for tok in (
+                        "2000", "2500", "3000", "4000", "4200", "4400", "4600",
+                        "5000", "510", "520", "530", "5500", "6000", "610", "620", "630",
+                        "uhd", "iris", "arc",
+                    )) and not any(ch.isdigit() for ch in gl.split("hd graphics", 1)[-1]):
+                        return False
+            except Exception:
+                pass
         return True
 
     def _setup_window(self) -> None:
@@ -4823,6 +4986,12 @@ class LowCoreShellWindow(QMainWindow):
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         if self._supports_translucent:
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        else:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+            self.setAutoFillBackground(True)
+            pal = self.palette()
+            pal.setColor(self.backgroundRole(), QColor("#090C10"))
+            self.setPalette(pal)
         self.setMouseTracking(True)
         # Old-PC & 720p/768p/150-200% DPI laptop-safe minimum & initial window dimensions
         min_w, min_h = 940, 560
@@ -4847,9 +5016,9 @@ class LowCoreShellWindow(QMainWindow):
                 avail.y() + max(0, (avail.height() - init_h) // 2),
             )
         self.setFont(_make_font(10, 500))
-        logo_pm = load_lowcore_logo(32)
-        if not logo_pm.isNull():
-            self.setWindowIcon(QIcon(logo_pm))
+        _win_ico = load_lowcore_icon(christmas=ThemeManager.should_use_christmas_logo(self._active_theme_name))
+        if not _win_ico.isNull():
+            self.setWindowIcon(_win_ico)
         self._resize_margin = 9
         self._resize_edges = Qt.Edge(0)
         self._last_cursor_edges = Qt.Edge(0)
@@ -4868,39 +5037,78 @@ class LowCoreShellWindow(QMainWindow):
 
     def _setup_tray(self) -> None:
         self.tray: Optional[QSystemTrayIcon] = None
-        if not QSystemTrayIcon.isSystemTrayAvailable():
-            return
-        self.tray = QSystemTrayIcon(self.windowIcon(), self)
-        self.tray.setToolTip("LowCore Launcher")
-        menu = QMenu(self)
-        act_show = QAction("Open LowCore", self)
-        act_show.triggered.connect(self._restore_from_tray)
-        act_quit = QAction("Quit LowCore", self)
-        act_quit.triggered.connect(self._quit_application)
-        menu.addAction(act_show)
-        menu.addSeparator()
-        menu.addAction(act_quit)
-        self.tray.setContextMenu(menu)
-        self.tray.activated.connect(
-            lambda reason: self._restore_from_tray()
-            if reason in (
-                QSystemTrayIcon.ActivationReason.Trigger,
-                QSystemTrayIcon.ActivationReason.DoubleClick,
+        try:
+            if not QSystemTrayIcon.isSystemTrayAvailable():
+                return
+            self.tray = QSystemTrayIcon(self.windowIcon(), self)
+            self.tray.setToolTip("LowCore Launcher")
+            menu = QMenu(self)
+            act_show = QAction("Open LowCore", self)
+            act_show.triggered.connect(self._restore_from_tray)
+            act_quit = QAction("Quit LowCore", self)
+            act_quit.triggered.connect(self._quit_application)
+            menu.addAction(act_show)
+            menu.addSeparator()
+            menu.addAction(act_quit)
+            self.tray.setContextMenu(menu)
+            self.tray.activated.connect(
+                lambda reason: self._restore_from_tray()
+                if reason in (
+                    QSystemTrayIcon.ActivationReason.Trigger,
+                    QSystemTrayIcon.ActivationReason.DoubleClick,
+                )
+                else None
             )
-            else None
-        )
-        self.tray.show()
+            self.tray.show()
+        except Exception:
+            self.tray = None
+
+    def ensure_visible_on_screen(self) -> None:
+        """Guarantee the window is un-minimized, inside a live monitor's work area, and raised."""
+        try:
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+            if not self.isVisible():
+                self.show()
+            screens = QApplication.screens() or []
+            if screens:
+                cur_rect = self.frameGeometry()
+                on_any = any(s.availableGeometry().intersects(cur_rect.adjusted(24, 24, -24, -24)) for s in screens)
+                if not on_any:
+                    target_screen = QApplication.primaryScreen() or screens[0]
+                    avail = target_screen.availableGeometry()
+                    w = min(self.width(), max(640, avail.width() - 32))
+                    h = min(self.height(), max(420, avail.height() - 32))
+                    self.resize(w, h)
+                    self.move(
+                        avail.x() + max(0, (avail.width() - w) // 2),
+                        avail.y() + max(0, (avail.height() - h) // 2),
+                    )
+            self.raise_()
+            self.activateWindow()
+            if sys.platform == "win32":
+                try:
+                    hwnd = int(self.winId())
+                    if hwnd:
+                        u32 = ctypes.WinDLL("user32", use_last_error=False)
+                        u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                        u32.SetForegroundWindow(hwnd)
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def _restore_from_tray(self) -> None:
+        self.setVisible(True)
         self.showNormal()
-        self.activateWindow()
-        self.raise_()
+        self.ensure_visible_on_screen()
         if hasattr(self, "hero_canvas"):
             self.hero_canvas.set_ambient_active(self.stack.currentIndex() == 0)
             if self.stack.currentIndex() == 0 and self.hero_canvas._curr_pm is None:
                 self.hero_canvas._reload_pixmap(animate=False)
         if hasattr(self, "spotify_bar"):
             self.spotify_bar.set_window_active(True)
+        if hasattr(self, "christmas_lights"):
+            self.christmas_lights.set_window_active(True)
         if self._rgb_stops and not self._rgb_timer.isActive():
             self._rgb_timer.start()
 
@@ -4912,6 +5120,8 @@ class LowCoreShellWindow(QMainWindow):
             self.hero_canvas.set_ambient_active(False)
         if hasattr(self, "spotify_bar"):
             self.spotify_bar.set_window_active(False)
+        if hasattr(self, "christmas_lights"):
+            self.christmas_lights.set_window_active(False)
         self.hide()
         if hasattr(self, "hero_canvas"):
             self.hero_canvas.release_buffers()
@@ -5227,6 +5437,12 @@ class LowCoreShellWindow(QMainWindow):
             cos_col = int(self.cfg.data.get("pro_cosmetic_color", 0xFFF59E0B)) & 0xFFFFFFFF
             ely_sync = bool(self.cfg.data.get("pro_elytra_sync", True))
             self.hero_canvas.set_pro_cosmetics(cos_3d, cos_col, ely_sync)
+        elif (
+            ThemeManager.is_christmas_free_window()
+            and isinstance(getattr(self.cfg, "data", None), dict)
+            and str(self.cfg.data.get("pro_cosmetic_3d") or "") == "Santa Hat"
+        ):
+            self.hero_canvas.set_pro_cosmetics("Santa Hat", 0xFFF59E0B, False)
         else:
             self.hero_canvas.set_pro_cosmetics("None", 0xFFF59E0B, False)
 
@@ -5589,7 +5805,7 @@ class LowCoreShellWindow(QMainWindow):
     # ------------------------------------------------------------------ UI Shell
 
     def _build_ui(self) -> None:
-        self.shell_frame = RoundedShellFrame()
+        self.shell_frame = RoundedShellFrame(translucent=getattr(self, "_supports_translucent", True))
         self.setCentralWidget(self.shell_frame)
 
         outer = QVBoxLayout(self.shell_frame)
@@ -5661,6 +5877,7 @@ class LowCoreShellWindow(QMainWindow):
             self._hydrate_home_character_from_cache()
 
         # Built-in Rounded Overlays (NO separate OS popups! Onboarding lazy-loaded only when needed)
+        self.christmas_lights = ChristmasLightsOverlay(self.shell_frame)
         self.modal = InAppModalOverlay(self.shell_frame, make_vector_pixmap)
         self.notif_drawer = NotificationsDrawer(self.shell_frame, make_vector_pixmap)
         self.notif_drawer.scan_risky_clicked.connect(self._scan_and_clean_risky_mods)
@@ -5863,14 +6080,29 @@ class LowCoreShellWindow(QMainWindow):
         brand_l.setSpacing(9)
 
         self.logo_lbl = QLabel()
-        self.logo_lbl.setFixedSize(30, 30)
-        self.logo_lbl.setPixmap(load_lowcore_logo(30))
-        brand_l.addWidget(self.logo_lbl)
+        self.logo_lbl.setFixedSize(36, 36)
+        self.logo_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.logo_lbl.setPixmap(
+            load_lowcore_logo(36, christmas=ThemeManager.should_use_christmas_logo(self._active_theme_name))
+        )
+        brand_l.addWidget(self.logo_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.wordmark_lbl = QLabel("LOWCORE")
         self.wordmark_lbl.setFont(_make_font(15, 800, letter_spacing=2.4))
         self.wordmark_lbl.setStyleSheet("color: #F8FAFC; background: transparent;")
-        brand_l.addWidget(self.wordmark_lbl)
+        brand_l.addWidget(self.wordmark_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.holiday_pill = QLabel("❄ Holiday")
+        self.holiday_pill.setFont(_make_font(8, 800))
+        self.holiday_pill.setFixedHeight(22)
+        self.holiday_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.holiday_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.holiday_pill.setStyleSheet(
+            "background: rgba(225, 29, 72, 0.22); color: #FDE68A; "
+            "border: 1px solid rgba(225, 29, 72, 0.52); border-radius: 7px; padding: 0px 9px;"
+        )
+        self.holiday_pill.setVisible(ThemeManager.should_use_christmas_logo(self._active_theme_name))
+        brand_l.addWidget(self.holiday_pill, 0, Qt.AlignmentFlag.AlignVCenter)
 
         lay.addWidget(brand_wrap)
 
@@ -6045,18 +6277,20 @@ class LowCoreShellWindow(QMainWindow):
 
         lay.addSpacing(10)
 
-        self.hero_title = QLabel("1.21.4 Fabric")
+        self.hero_title = _OutlinedTextLabel("1.21.4 Fabric", shadow_dy=2.0, shadow_alpha=210)
         self.hero_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.hero_title.setFont(_make_font(34, 800, letter_spacing=-0.6))
-        self.hero_title.setStyleSheet("color: #FFFFFF; background: transparent;")
+        self.hero_title.setTextColor("#FFFFFF")
+        self.hero_title.setStyleSheet("background: transparent;")
         lay.addWidget(self.hero_title)
 
         lay.addSpacing(6)
 
-        self.hero_sub = QLabel("4096 MB RAM  •  0 Mods  •  Safe Multiplayer Mode")
+        self.hero_sub = _OutlinedTextLabel("4096 MB RAM  •  0 Mods  •  Safe Multiplayer Mode", shadow_dy=1.5, shadow_alpha=220)
         self.hero_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hero_sub.setFont(_make_font(10, 500))
-        self.hero_sub.setStyleSheet("color: #CBD5E1; background: transparent;")
+        self.hero_sub.setFont(_make_font(10, 600))
+        self.hero_sub.setTextColor("#E2E8F0")
+        self.hero_sub.setStyleSheet("background: transparent;")
         lay.addWidget(self.hero_sub)
 
         lay.addSpacing(18)
@@ -6293,6 +6527,8 @@ class LowCoreShellWindow(QMainWindow):
                 int(color_argb or 0xFFF59E0B) & 0xFFFFFFFF,
                 bool(elytra_sync),
             )
+        elif ThemeManager.is_christmas_free_window() and str(cosmetic_3d or "None") == "Santa Hat":
+            self.hero_canvas.set_pro_cosmetics("Santa Hat", 0xFFF59E0B, False)
         else:
             self.hero_canvas.set_pro_cosmetics("None", 0xFFF59E0B, False)
 
@@ -6687,27 +6923,77 @@ class LowCoreShellWindow(QMainWindow):
         self.mod_scroll.setObjectName("modHubScroll")
         self.mod_scroll.setWidgetResizable(True)
         self.mod_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.mod_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.mod_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.mod_scroll.setStyleSheet("QScrollArea#modHubScroll { background: transparent; border: none; }")
         self.mod_grid_host = QWidget()
         self.mod_grid_host.setObjectName("modHubGridHost")
         self.mod_grid_host.setStyleSheet("QWidget#modHubGridHost { background: transparent; }")
         self.mod_grid = QGridLayout(self.mod_grid_host)
-        self.mod_grid.setContentsMargins(0, 0, 8, 12)
-        self.mod_grid.setSpacing(12)
+        self.mod_grid.setContentsMargins(0, 0, 10, 12)
+        self.mod_grid.setSpacing(10)
         self.mod_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.mod_scroll.setWidget(self.mod_grid_host)
         right_col.addWidget(self.mod_scroll, 1)
 
-        load_row = QHBoxLayout()
+        self.mod_pager_bar = QWidget()
+        self.mod_pager_bar.setObjectName("modPagerBar")
+        load_row = QHBoxLayout(self.mod_pager_bar)
+        load_row.setContentsMargins(0, 4, 0, 0)
+        load_row.setSpacing(8)
         load_row.addStretch()
-        self.btn_load_more = QPushButton("Load More")
-        self.btn_load_more.setObjectName("secondaryBtn")
-        self.btn_load_more.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_load_more.clicked.connect(lambda: self._fetch_mods(reset=False))
-        self.btn_load_more.hide()
-        load_row.addWidget(self.btn_load_more)
+
+        self.mod_prev_btn = QPushButton("‹ Prev")
+        self.mod_prev_btn.setObjectName("secondaryBtn")
+        self.mod_prev_btn.setFixedHeight(32)
+        self.mod_prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mod_prev_btn.clicked.connect(lambda: self._go_mod_page(self._mod_page - 1))
+        load_row.addWidget(self.mod_prev_btn)
+
+        self.mod_page_btns_host = QWidget()
+        self.mod_page_btns_host.setStyleSheet("background: transparent;")
+        self.mod_page_btns_layout = QHBoxLayout(self.mod_page_btns_host)
+        self.mod_page_btns_layout.setContentsMargins(0, 0, 0, 0)
+        self.mod_page_btns_layout.setSpacing(6)
+        load_row.addWidget(self.mod_page_btns_host)
+
+        self.mod_next_btn = QPushButton("Next ›")
+        self.mod_next_btn.setObjectName("secondaryBtn")
+        self.mod_next_btn.setFixedHeight(32)
+        self.mod_next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mod_next_btn.clicked.connect(lambda: self._go_mod_page(self._mod_page + 1))
+        load_row.addWidget(self.mod_next_btn)
+
+        self.mod_page_lbl = QLabel("Page 1 of 1")
+        self.mod_page_lbl.setFont(_make_font(9, 700))
+        self.mod_page_lbl.setStyleSheet("color: #94A3B8; padding: 0 8px; background: transparent;")
+        load_row.addWidget(self.mod_page_lbl)
+
+        self.mod_goto_lbl = QLabel("Go to")
+        self.mod_goto_lbl.setFont(_make_font(8, 700))
+        self.mod_goto_lbl.setStyleSheet("color: #94A3B8; padding-left: 4px; background: transparent;")
+        load_row.addWidget(self.mod_goto_lbl)
+
+        self.mod_page_in = QLineEdit()
+        self.mod_page_in.setObjectName("modPageInput")
+        self.mod_page_in.setFixedSize(62, 32)
+        self.mod_page_in.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.mod_page_in.setFont(_make_font(9, 700))
+        self.mod_page_in.setPlaceholderText("1")
+        self.mod_page_in.setValidator(QIntValidator(1, 999999, self))
+        self.mod_page_in.returnPressed.connect(self._jump_to_typed_mod_page)
+        load_row.addWidget(self.mod_page_in)
+
+        self.mod_page_go_btn = QPushButton("Go")
+        self.mod_page_go_btn.setObjectName("secondaryBtn")
+        self.mod_page_go_btn.setFixedHeight(32)
+        self.mod_page_go_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mod_page_go_btn.clicked.connect(self._jump_to_typed_mod_page)
+        load_row.addWidget(self.mod_page_go_btn)
+
         load_row.addStretch()
-        right_col.addLayout(load_row)
+        self.mod_pager_bar.hide()
+        right_col.addWidget(self.mod_pager_bar)
 
         body.addLayout(right_col, 1)
         root.addLayout(body, 1)
@@ -7221,7 +7507,26 @@ class LowCoreShellWindow(QMainWindow):
         if hasattr(self, "update_banner_lbl"):
             self.update_banner_lbl.setStyleSheet(f"color: {text}; background: transparent;")
 
-        # Sync dynamic labels with active theme palette
+        # Sync dynamic labels & seasonal holiday logo with active theme palette
+        use_xmas = ThemeManager.should_use_christmas_logo(self._active_theme_name)
+        if hasattr(self, "logo_lbl"):
+            self.logo_lbl.setPixmap(load_lowcore_logo(36, christmas=use_xmas))
+        if hasattr(self, "holiday_pill"):
+            self.holiday_pill.setVisible(use_xmas)
+        if hasattr(self, "christmas_lights"):
+            self.christmas_lights.set_radius(rad)
+            self.christmas_lights.set_active(
+                use_xmas,
+                window_live=bool(self.isActiveWindow() and not self.isMinimized() and self.isVisible()),
+            )
+        _win_ico = load_lowcore_icon(christmas=use_xmas)
+        if not _win_ico.isNull():
+            self.setWindowIcon(_win_ico)
+            app_inst = QApplication.instance()
+            if app_inst is not None:
+                app_inst.setWindowIcon(_win_ico)
+            if getattr(self, "tray", None) is not None:
+                self.tray.setIcon(_win_ico)
         self.wordmark_lbl.setStyleSheet(f"color: {text}; background: transparent;")
         self.profile_name_lbl.setStyleSheet(f"color: {text}; background: transparent;")
         self.profile_badge_lbl.setStyleSheet(f"color: {text_sub}; background: transparent;")
@@ -7351,6 +7656,9 @@ class LowCoreShellWindow(QMainWindow):
             QPushButton#segBtn {{ background-color: {btn_bg}; color: {text_sub}; border: 1px solid {btn_border}; border-radius: 8px; padding: 6px 12px; font-weight: 600; }}
             QPushButton#segBtn:hover {{ color: {text}; border-color: {self._accent}; }}
             QPushButton#segBtnActive {{ background-color: {_rgba_css(self._accent, 0.22)}; color: {self._accent}; border: 1px solid {_rgba_css(self._accent, 0.65)}; border-radius: 8px; padding: 6px 12px; font-weight: 700; }}
+            QPushButton#pagerBtn {{ background-color: {btn_bg}; color: {text_sub}; border: 1px solid {btn_border}; border-radius: 8px; padding: 0 10px; font-weight: 700; }}
+            QPushButton#pagerBtn:hover {{ color: {text}; border-color: {self._accent}; background-color: {btn_hover_bg}; }}
+            QPushButton#pagerBtnActive {{ background-color: {_rgba_css(self._accent, 0.22)}; color: {self._accent}; border: 1px solid {_rgba_css(self._accent, 0.70)}; border-radius: 8px; padding: 0 10px; font-weight: 800; }}
             QPushButton#catBtn {{ background: transparent; color: {text_sub}; border: 1px solid transparent; border-radius: 9px; padding: 9px 12px; text-align: left; font-weight: 600; }}
             QPushButton#catBtn:hover {{ background-color: {pill_hover}; color: {text}; border-color: {ghost_border}; }}
             QPushButton#catBtnActive {{ background-color: {_rgba_css(self._accent, 0.18)}; color: {self._accent}; border: 1px solid {_rgba_css(self._accent, 0.45)}; border-radius: 9px; padding: 9px 12px; text-align: left; font-weight: 700; }}
@@ -7362,6 +7670,7 @@ class LowCoreShellWindow(QMainWindow):
             QScrollBar:vertical {{ background: transparent; width: 7px; margin: 2px; }}
             QScrollBar::handle:vertical {{ background: {btn_border}; border-radius: 3px; min-height: 28px; }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+            QScrollBar:horizontal {{ background: transparent; height: 0px; }}
         """)
         for _acc_btn_attr in ("home_new_btn", "new_inst_btn", "det_btn_browse", "det_btn_save_ram", "btn_pick_cover_art"):
             _b = getattr(self, _acc_btn_attr, None)
@@ -7441,6 +7750,21 @@ class LowCoreShellWindow(QMainWindow):
             self.mod_inst_cb.set_theme(t)
         if hasattr(self, "mod_inst_tag"):
             self.mod_inst_tag.setStyleSheet(f"color: {text_sub}; background: transparent;")
+        if hasattr(self, "mod_page_lbl"):
+            self.mod_page_lbl.setStyleSheet(f"color: {text_sub}; padding: 0 8px; background: transparent;")
+        if hasattr(self, "mod_goto_lbl"):
+            self.mod_goto_lbl.setStyleSheet(f"color: {text_sub}; padding-left: 4px; background: transparent;")
+        if hasattr(self, "mod_page_in"):
+            is_l = bool(t.get("is_light", False))
+            bdr = "rgba(15, 23, 42, 0.22)" if is_l else t.get("border", "#1F2937")
+            inp_bg = t.get("input_bg", "#0D1117")
+            self.mod_page_in.setStyleSheet(
+                f"QLineEdit#modPageInput {{ background: {inp_bg}; color: {text}; border: 1px solid {bdr}; "
+                f"border-radius: 8px; padding: 0 6px; font-weight: 700; }}"
+                f"QLineEdit#modPageInput:focus {{ border-color: {self._accent}; }}"
+            )
+        if hasattr(self, "mod_pager_bar"):
+            self._update_mod_pager()
 
     def _apply_theme_to_detail_page(self) -> None:
         if self.detail_page is None:
@@ -7652,7 +7976,9 @@ class LowCoreShellWindow(QMainWindow):
         if not acc:
             self.profile_name_lbl.setText(self._tr("ui_sign_in", "Sign In"))
             self.profile_badge_lbl.setText(self._tr("ui_add_account", "Add Account"))
-            self.avatar_lbl.setPixmap(load_lowcore_logo(22))
+            self.avatar_lbl.setPixmap(
+                load_lowcore_logo(22, christmas=ThemeManager.should_use_christmas_logo(self._active_theme_name))
+            )
             return
 
         name = acc.get("name", "Player")
@@ -7749,13 +8075,22 @@ class LowCoreShellWindow(QMainWindow):
                 t = self._theme
                 self.nav_tabs[nav_i].set_theme_accent(c1, t.get("text", "#F8FAFC"), t.get("text_sub", "#94A3B8"))
 
+    def _effective_ram_mb(self, inst: Dict[str, Any]) -> int:
+        raw = int(inst.get("ram_mb") or self.cfg.data.get("allocated_ram_mb") or self.cfg.data.get("ram_mb") or 0)
+        if raw > 0:
+            return raw
+        try:
+            return int(OptimizationEngine.recommend_hardware_profile().get("recommended_ram_mb", 2048))
+        except Exception:
+            return 2048
+
     def _refresh_home(self, animate_hero: bool = True) -> None:
         inst = self._current_instance()
         name = inst.get("name", "Instance")
         ver = str(inst.get("version", "1.21.4"))
         loader = inst.get("loader", "Fabric")
         custom_img = str(inst.get("custom_image") or "")
-        ram_mb = int(inst.get("ram_mb") or self.cfg.data.get("allocated_ram_mb") or self.cfg.data.get("ram_mb") or 4096)
+        ram_mb = self._effective_ram_mb(inst)
         mods_cnt = self._count_mods(inst)
 
         self.hero_canvas.set_instance(self._selected_idx, custom_image=custom_img, mc_version=ver, animate=animate_hero)
@@ -7899,7 +8234,7 @@ class LowCoreShellWindow(QMainWindow):
         ver = str(inst.get("version", "1.21.4"))
         loader = inst.get("loader", "Fabric")
         custom_img = str(inst.get("custom_image") or "")
-        ram_mb = int(inst.get("ram_mb") or self.cfg.data.get("allocated_ram_mb") or self.cfg.data.get("ram_mb") or 4096)
+        ram_mb = self._effective_ram_mb(inst)
         mods_cnt = self._count_mods(inst)
 
         self.insp_banner.set_instance(self._selected_idx, custom_image=custom_img, mc_version=ver)
@@ -8152,7 +8487,7 @@ class LowCoreShellWindow(QMainWindow):
         if src == "CurseForge":
             self.mod_status_lbl.setText("CurseForge requires an external API key — switch to Modrinth for instant 1-click installs.")
             self._clear_mod_grid()
-            self.btn_load_more.hide()
+            self.mod_pager_bar.hide()
         else:
             self._fetch_mods(reset=True)
 
@@ -8393,44 +8728,156 @@ class LowCoreShellWindow(QMainWindow):
         except Exception:
             pass
 
-    def _fetch_mods(self, reset: bool = True) -> None:
+    def _go_mod_page(self, page: int) -> None:
+        total_pages = max(1, int(getattr(self, "_mod_total_pages", 1)))
+        target = max(1, min(total_pages, int(page)))
+        if target == self._mod_page and self._mod_hits:
+            return
+        self._fetch_mods(reset=False, page=target)
+
+    def _jump_to_typed_mod_page(self) -> None:
+        if not hasattr(self, "mod_page_in"):
+            return
+        raw = self.mod_page_in.text().strip()
+        if not raw:
+            self.mod_page_in.setFocus()
+            return
+        try:
+            typed = int(raw)
+        except ValueError:
+            self.mod_page_in.selectAll()
+            self.mod_page_in.setFocus()
+            return
+        total_pages = max(1, int(getattr(self, "_mod_total_pages", 1)))
+        target = max(1, min(total_pages, typed))
+        self.mod_page_in.setText(str(target))
+        self.mod_page_in.clearFocus()
+        self._go_mod_page(target)
+
+    def _update_mod_pager(self) -> None:
+        if not hasattr(self, "mod_pager_bar"):
+            return
+        total = max(0, int(getattr(self, "_mod_total_hits", 0)))
+        page_sz = max(1, int(getattr(self, "_mod_page_size", 12)))
+        total_pages = max(1, (total + page_sz - 1) // page_sz) if total > 0 else 1
+        self._mod_total_pages = total_pages
+        cur = max(1, min(total_pages, int(getattr(self, "_mod_page", 1))))
+        self._mod_page = cur
+
+        show_bar = (self._mod_source == "Modrinth") and total > 0 and (total_pages > 1 or len(self._mod_hits) > 0)
+        self.mod_pager_bar.setVisible(show_bar and total_pages > 1)
+        if not show_bar or total_pages <= 1:
+            return
+
+        self.mod_prev_btn.setText(self._tr("ui_prev_page", "‹ Prev"))
+        self.mod_next_btn.setText(self._tr("ui_next_page", "Next ›"))
+        self.mod_prev_btn.setEnabled(cur > 1)
+        self.mod_next_btn.setEnabled(cur < total_pages)
+        self.mod_page_lbl.setText(
+            self._tr("ui_page_of", "Page {page} of {total}", page=cur, total=total_pages)
+        )
+        if hasattr(self, "mod_goto_lbl"):
+            self.mod_goto_lbl.setText(self._tr("ui_go_to_page", "Go to"))
+        if hasattr(self, "mod_page_go_btn"):
+            self.mod_page_go_btn.setText(self._tr("ui_go", "Go"))
+        if hasattr(self, "mod_page_in"):
+            self.mod_page_in.setValidator(QIntValidator(1, total_pages, self))
+            self.mod_page_in.setPlaceholderText(str(cur))
+            if not self.mod_page_in.hasFocus():
+                self.mod_page_in.clear()
+
+        while self.mod_page_btns_layout.count():
+            it = self.mod_page_btns_layout.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+
+        # Compact page list: 1 ... cur-1 cur cur+1 ... total_pages
+        pages_to_show: List[Optional[int]] = []
+        if total_pages <= 7:
+            pages_to_show = list(range(1, total_pages + 1))
+        else:
+            pages_to_show.append(1)
+            win_start = max(2, cur - 1)
+            win_end = min(total_pages - 1, cur + 1)
+            if win_start > 2:
+                pages_to_show.append(None)
+            for p in range(win_start, win_end + 1):
+                pages_to_show.append(p)
+            if win_end < total_pages - 1:
+                pages_to_show.append(None)
+            pages_to_show.append(total_pages)
+
+        t = self._theme
+        text_sub = t.get("text_sub", "#94A3B8")
+        btn_font = _make_font(9, 700)
+        fm = QFontMetrics(btn_font)
+        for p in pages_to_show:
+            if p is None:
+                dots = QLabel("…")
+                dots.setStyleSheet(f"color: {text_sub}; padding: 0 4px; background: transparent;")
+                dots.setFont(_make_font(9, 700))
+                self.mod_page_btns_layout.addWidget(dots)
+            else:
+                lbl_txt = str(p)
+                pb = QPushButton(lbl_txt)
+                pb.setFont(btn_font)
+                pb.setFixedHeight(32)
+                pb.setMinimumWidth(max(36, fm.horizontalAdvance(lbl_txt) + 22))
+                pb.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+                pb.setCursor(Qt.CursorShape.PointingHandCursor)
+                pb.setObjectName("pagerBtnActive" if p == cur else "pagerBtn")
+                _repolish(pb)
+                pb.clicked.connect(lambda _c=False, target_p=p: self._go_mod_page(target_p))
+                self.mod_page_btns_layout.addWidget(pb)
+
+    def _fetch_mods(self, reset: bool = True, page: Optional[int] = None) -> None:
         if self._mod_source != "Modrinth":
             return
         inst = self._modhub_instance()
         mc_ver = str(inst.get("version", "1.21.4"))
         loader = str(inst.get("loader", "Fabric"))
         query = self.mod_search_in.text().strip()
-        cache_key = (self._mod_type, self._mod_category, query.lower(), mc_ver, loader)
+
+        if reset and page is None:
+            self._mod_page = 1
+        elif page is not None:
+            self._mod_page = max(1, int(page))
+
+        cache_key = (self._mod_type, self._mod_category, query.lower(), mc_ver, loader, self._mod_page)
 
         self._mod_request_seq += 1
         req_seq = self._mod_request_seq
 
-        if reset:
-            self._mod_offset = 0
-            cached = self._mod_query_cache.get(cache_key)
-            if cached is not None:
-                self._mod_query_cache.move_to_end(cache_key)
-                c_hits, c_total = cached
-                self._mod_hits = list(c_hits)
-                self._mod_total_hits = int(c_total)
-                self._mod_offset = len(self._mod_hits)
-                self.btn_load_more.setVisible(self._mod_offset < c_total)
-                self._render_mod_hits()
-                return
-            self._mod_hits = []
-            self._clear_mod_grid()
-            self.mod_status_lbl.setText(f"Searching Modrinth for {inst.get('name', 'Instance')} ({mc_ver} {loader})...")
-            self.btn_load_more.hide()
+        if hasattr(self, "mod_scroll"):
+            self.mod_scroll.verticalScrollBar().setValue(0)
 
+        cached = self._mod_query_cache.get(cache_key)
+        if cached is not None:
+            self._mod_query_cache.move_to_end(cache_key)
+            c_hits, c_total = cached
+            self._mod_hits = list(c_hits)
+            self._mod_total_hits = int(c_total)
+            self._update_mod_pager()
+            self._render_mod_hits()
+            return
+
+        self._mod_hits = []
+        self._clear_mod_grid()
+        self.mod_status_lbl.setText(
+            f"Loading page {self._mod_page} on Modrinth for {inst.get('name', 'Instance')} ({mc_ver} {loader})..."
+        )
+        self.mod_pager_bar.hide()
+
+        offset = (self._mod_page - 1) * self._mod_page_size
         w = ModHubFetchWorker(
             query=query,
             category=self._mod_category,
             mc_version=mc_ver,
             loader=loader,
             project_type=self._mod_type,
-            offset=self._mod_offset,
-            limit=12,
-            append=(not reset),
+            offset=offset,
+            limit=self._mod_page_size,
+            append=False,
             parent=self,
         )
         self._mod_worker = w
@@ -8456,22 +8903,18 @@ class LowCoreShellWindow(QMainWindow):
         total: int,
         append: bool,
         req_seq: int = 0,
-        cache_key: Optional[Tuple[str, str, str, str, str]] = None,
+        cache_key: Optional[Tuple[str, str, str, str, str, int]] = None,
     ) -> None:
         if req_seq and req_seq != self._mod_request_seq:
             return
-        if append:
-            self._mod_hits.extend(hits)
-        else:
-            self._mod_hits = list(hits)
-        self._mod_total_hits = total
-        self._mod_offset = len(self._mod_hits)
-        if cache_key is not None and not append:
+        self._mod_hits = list(hits)
+        self._mod_total_hits = int(total)
+        if cache_key is not None:
             self._mod_query_cache[cache_key] = (list(self._mod_hits), int(total))
             self._mod_query_cache.move_to_end(cache_key)
-            while len(self._mod_query_cache) > 24:
+            while len(self._mod_query_cache) > 48:
                 self._mod_query_cache.popitem(last=False)
-        self.btn_load_more.setVisible(self._mod_offset < total)
+        self._update_mod_pager()
         self._render_mod_hits()
 
     def _target_subfolder_for_type(self) -> str:
@@ -8495,7 +8938,10 @@ class LowCoreShellWindow(QMainWindow):
         is_light = bool(t.get("is_light", False))
         btn_outline = "rgba(15, 23, 42, 0.30)" if is_light else "rgba(255, 255, 255, 0.34)"
         is_list = (self._mod_view_mode == "list")
-        cols = 1 if is_list else 3
+        vp_w = self.mod_scroll.viewport().width() if (hasattr(self, "mod_scroll") and self.mod_scroll.viewport()) else 0
+        avail_w = vp_w if vp_w >= 300 else max(640, self.width() - 280)
+        cols = 1 if is_list else (2 if avail_w < 990 else 3)
+        self._mod_last_cols = cols
         pending_icons: List[Tuple[str, str]] = []
         matched_installed = 0
 
@@ -8526,11 +8972,11 @@ class LowCoreShellWindow(QMainWindow):
             desc_css = f"color: {t.get('text_sub', '#CBD5E1')}; background: transparent;"
             installed_btn_css = (
                 "QPushButton { background: rgba(16, 185, 129, 0.18); color: #34D399; "
-                "border: 1.5px solid rgba(16, 185, 129, 0.62); border-radius: 8px; padding: 0 12px; font-weight: 800; }"
+                "border: 1.5px solid rgba(16, 185, 129, 0.62); border-radius: 8px; padding: 0 10px; font-weight: 800; }"
             )
             install_btn_css = (
                 f"QPushButton {{ background: {ac}; color: {ink}; border: 1.5px solid {btn_outline}; "
-                f"border-radius: 8px; padding: 0 14px; font-weight: 800; }}"
+                f"border-radius: 8px; padding: 0 11px; font-weight: 800; }}"
                 f"QPushButton:hover {{ background: {ac_hov}; border-color: {ink}; }}"
             )
 
@@ -8546,10 +8992,11 @@ class LowCoreShellWindow(QMainWindow):
                     matched_installed += 1
 
                 card = ModHubCard(t, list_mode=is_list)
+                card.setMinimumWidth(0)
                 self._mod_cards[pid] = card
 
                 icon_lbl = QLabel()
-                icon_lbl.setFixedSize(46, 46)
+                icon_lbl.setFixedSize(44, 44)
                 icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 icon_lbl.setStyleSheet(icon_box_css)
                 icon_lbl.setPixmap(bolt_fallback)
@@ -8571,36 +9018,40 @@ class LowCoreShellWindow(QMainWindow):
                         pending_icons.append((pid, icon_url))
 
                 t_lbl = QLabel(title)
+                t_lbl.setMinimumWidth(0)
                 t_lbl.setFont(_make_font(11, 800))
                 t_lbl.setStyleSheet(title_css)
                 a_lbl = QLabel(f"{by_word} {author}")
+                a_lbl.setMinimumWidth(0)
                 a_lbl.setFont(_make_font(8, 600))
                 a_lbl.setStyleSheet(sub_css)
 
                 d_lbl = QLabel(desc[:108] + ("…" if len(desc) > 108 else ""))
+                d_lbl.setMinimumWidth(0)
                 d_lbl.setWordWrap(True)
                 d_lbl.setFont(_make_font(9, 500))
                 d_lbl.setStyleSheet(desc_css)
 
                 dl_lbl = QLabel(f"{dls} {downloads_word}")
+                dl_lbl.setMinimumWidth(0)
                 dl_lbl.setFont(_make_font(8, 700))
                 dl_lbl.setStyleSheet(sub_css)
 
                 act = QPushButton(installed_txt if is_installed else install_txt)
                 act.setEnabled(not is_installed)
                 act.setCursor(Qt.CursorShape.ArrowCursor if is_installed else Qt.CursorShape.PointingHandCursor)
-                act.setFixedHeight(32)
+                act.setFixedHeight(30)
                 act.setStyleSheet(installed_btn_css if is_installed else install_btn_css)
                 act.clicked.connect(lambda _c=False, h=hit, btn=act: self._install_mod(h, btn))
 
                 read_btn = QPushButton(read_more_txt)
                 read_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                read_btn.setFixedHeight(32)
+                read_btn.setFixedHeight(30)
                 read_btn.setFont(_make_font(8, 700))
                 read_btn.setStyleSheet(
                     f"QPushButton {{ background: {_rgba_css(t.get('pill_bg', '#161D29'), 0.85)}; "
                     f"color: {t.get('text', '#F8FAFC')}; border: 1px solid {t.get('border', '#1F2937')}; "
-                    f"border-radius: 8px; padding: 0 10px; }}"
+                    f"border-radius: 8px; padding: 0 8px; }}"
                     f"QPushButton:hover {{ border-color: {self._accent}; color: {self._accent}; }}"
                 )
                 read_btn.clicked.connect(
@@ -8625,7 +9076,7 @@ class LowCoreShellWindow(QMainWindow):
                     rl.addLayout(info, 1)
                     rl.addWidget(read_btn)
                     if slug:
-                        web_btn = IconTileButton("globe", open_modrinth_tip, size=32, icon_px=16, frosted=True)
+                        web_btn = IconTileButton("globe", open_modrinth_tip, size=30, icon_px=15, frosted=True)
                         web_btn.set_accent(self._accent)
                         ptype_url = self._mod_type
                         web_btn.clicked.connect(lambda _c=False, s=slug, pt=ptype_url: webbrowser.open(f"https://modrinth.com/{pt}/{s}"))
@@ -8633,7 +9084,7 @@ class LowCoreShellWindow(QMainWindow):
                     rl.addWidget(act)
                 else:
                     cl = QVBoxLayout(card)
-                    cl.setContentsMargins(14, 14, 14, 14)
+                    cl.setContentsMargins(12, 12, 12, 12)
                     cl.setSpacing(8)
                     top = QHBoxLayout()
                     top.setSpacing(10)
@@ -8648,12 +9099,12 @@ class LowCoreShellWindow(QMainWindow):
                     cl.addWidget(d_lbl)
                     cl.addStretch(1)
                     foot = QHBoxLayout()
-                    foot.setSpacing(6)
+                    foot.setSpacing(4)
                     foot.addWidget(dl_lbl)
                     foot.addStretch(1)
                     foot.addWidget(read_btn)
                     if slug:
-                        web_btn = IconTileButton("globe", open_modrinth_tip, size=32, icon_px=16, frosted=True)
+                        web_btn = IconTileButton("globe", open_modrinth_tip, size=30, icon_px=15, frosted=True)
                         web_btn.set_accent(self._accent)
                         ptype_url = self._mod_type
                         web_btn.clicked.connect(lambda _c=False, s=slug, pt=ptype_url: webbrowser.open(f"https://modrinth.com/{pt}/{s}"))
@@ -8952,15 +9403,15 @@ class LowCoreShellWindow(QMainWindow):
             body=(
                 f"Install LowCore's curated optimization suite into '{inst.get('name', 'Instance')}' "
                 f"(MC {inst.get('version', '1.21.4')} {inst.get('loader', 'Fabric')})?\n\n"
-                "Safe Multiplayer Mode (Recommended) skips mods like Debugify & BadOptimizations "
-                "that can trigger strict server anticheats."
+                "• Safe Multiplayer Boost includes Sodium, Lithium, MoreCulling, EntityCulling, BadOptimizations, ModernFix & EBE.\n"
+                "• Singleplayer / All Mods also adds C2ME, Fastload, Krypton, Debugify & RRLS for maximum singleplayer & LAN FPS."
             ),
             icon_kind="bolt",
             tone="accent",
-            width=520,
+            width=530,
             buttons=[
                 ("Cancel", "secondary", lambda: None),
-                ("Include Singleplayer Mods", "danger", lambda: self._start_full_optimize(inst, True)),
+                ("Singleplayer / All Mods", "secondary", lambda: self._start_full_optimize(inst, True)),
                 ("Safe Multiplayer Boost", "primary", lambda: self._start_full_optimize(inst, False)),
             ],
         )
@@ -8996,7 +9447,7 @@ class LowCoreShellWindow(QMainWindow):
         launch_now = self._opt_launch_after
         self._opt_launch_after = False
         self.launch_progress_wrap.hide()
-        added = len(res.get("installed") or [])
+        added = len(res.get("newly_added") or res.get("installed") or [])
         skipped = len(res.get("already_present") or [])
         self._load_instances()
         self._refresh_all_views(animate_hero=False)
@@ -9124,15 +9575,15 @@ class LowCoreShellWindow(QMainWindow):
                     body=(
                         f"This is your first time launching '{inst.get('name', 'Instance')}' "
                         f"(MC {inst.get('version', '1.21.4')} {inst.get('loader', 'Fabric')}).\n\n"
-                        "Would you like LowCore to install its Safe Multiplayer FPS Optimization suite "
-                        "before launching for smoother frames? (Skips anticheat-risky mods.)"
+                        "• Safe Boost & Play installs Sodium, Lithium, MoreCulling, EntityCulling, BadOptimizations & EBE.\n"
+                        "• Singleplayer / All Mods adds C2ME, Fastload, Krypton, Debugify & RRLS for maximum singleplayer & LAN FPS."
                     ),
                     icon_kind="bolt",
                     tone="accent",
-                    width=540,
+                    width=550,
                     buttons=[
                         ("Launch Without Optimizing", "secondary", lambda: self._launch_selected(skip_first_opt=True)),
-                        ("Include Singleplayer Mods", "danger", lambda: self._start_full_optimize(inst, True, launch_after=True)),
+                        ("Singleplayer / All Mods", "secondary", lambda: self._start_full_optimize(inst, True, launch_after=True)),
                         ("Safe Boost & Play", "primary", lambda: self._start_full_optimize(inst, False, launch_after=True)),
                     ],
                 )
@@ -9639,8 +10090,8 @@ class LowCoreShellWindow(QMainWindow):
         for ck, cb in getattr(self, "_cat_buttons", {}).items():
             tkey, tdef = cat_map.get(ck, ("", ck))
             cb.setText(self._tr(tkey, tdef))
-        if hasattr(self, "btn_load_more"):
-            self.btn_load_more.setText(self._tr("ui_load_more", "Load More"))
+        if hasattr(self, "mod_pager_bar"):
+            self._update_mod_pager()
         if self._mod_hits and self.stack.currentIndex() == 2:
             self._render_mod_hits()
 
@@ -9962,6 +10413,12 @@ class LowCoreShellWindow(QMainWindow):
             self.modal.sync_bounds()
         if self.onboarding is not None and self.onboarding.isVisible():
             self.onboarding.sync_bounds()
+        if hasattr(self, "stack") and self.stack.currentIndex() == 2 and self._mod_hits and self._mod_view_mode != "list":
+            vp_w = self.mod_scroll.viewport().width() if (hasattr(self, "mod_scroll") and self.mod_scroll.viewport()) else 0
+            avail_w = vp_w if vp_w >= 300 else max(640, self.width() - 280)
+            new_cols = 2 if avail_w < 990 else 3
+            if new_cols != getattr(self, "_mod_last_cols", 3):
+                self._render_mod_hits()
 
     # ------------------------------------------------------------------ Terms of Service, Warnings & First-Time Onboarding
 
@@ -10054,11 +10511,13 @@ class LowCoreShellWindow(QMainWindow):
             self.cfg.data["onboarding_completed"] = True
             _cfg_save(self.cfg)
             return
-        # Brand-new clean download: set original LowCore Red & Black theme and open onboarding!
-        self.cfg.data["theme_name"] = "Dark Mode"
-        self.cfg.data["theme"] = "Dark Mode"
-        _cfg_save(self.cfg)
-        self._apply_theme_styles(theme_override="Dark Mode")
+        # Brand-new clean download: default to Christmas during holiday window unless user already picked a theme
+        if not self.cfg.data.get("theme_user_selected", False):
+            init_theme = "Christmas" if ThemeManager.is_christmas_free_window() else "Dark Mode"
+            self.cfg.data["theme_name"] = init_theme
+            self.cfg.data["theme"] = init_theme
+            _cfg_save(self.cfg)
+            self._apply_theme_styles(theme_override=init_theme)
         self._ensure_onboarding().open_onboarding()
 
     def _continue_after_tos(self) -> None:
@@ -10103,6 +10562,8 @@ class LowCoreShellWindow(QMainWindow):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._begin_resize_guard()
+        if hasattr(self, "christmas_lights") and self.christmas_lights.isVisible():
+            self.christmas_lights.sync_bounds()
         if hasattr(self, "modal") and self.modal.isVisible():
             self.modal.sync_bounds()
         if self.onboarding is not None and self.onboarding.isVisible():
@@ -10118,6 +10579,10 @@ class LowCoreShellWindow(QMainWindow):
                 self.shell_frame.set_radius(rad)
             if hasattr(self, "hero_canvas"):
                 self.hero_canvas.set_corner_radius(rad)
+            if hasattr(self, "christmas_lights"):
+                self.christmas_lights.set_radius(rad)
+                if self.christmas_lights.isVisible():
+                    self.christmas_lights.sync_bounds()
             if self.onboarding is not None:
                 self.onboarding.set_radius(rad)
             win_live = not self.isMinimized() and self.isActiveWindow() and self.isVisible()
@@ -10125,6 +10590,8 @@ class LowCoreShellWindow(QMainWindow):
             self.hero_canvas.set_ambient_active(active_now)
             if hasattr(self, "spotify_bar"):
                 self.spotify_bar.set_window_active(win_live)
+            if hasattr(self, "christmas_lights"):
+                self.christmas_lights.set_window_active(win_live)
             if self.wardrobe_page is not None:
                 self.wardrobe_page.set_window_active(win_live and self.stack.currentIndex() == 3)
             if not win_live:
@@ -10143,6 +10610,8 @@ class LowCoreShellWindow(QMainWindow):
             self.hero_canvas.set_ambient_active(active_now)
             if hasattr(self, "spotify_bar"):
                 self.spotify_bar.set_window_active(win_live)
+            if hasattr(self, "christmas_lights"):
+                self.christmas_lights.set_window_active(win_live)
             if self.wardrobe_page is not None:
                 self.wardrobe_page.set_window_active(win_live and self.stack.currentIndex() == 3)
             if not win_live:

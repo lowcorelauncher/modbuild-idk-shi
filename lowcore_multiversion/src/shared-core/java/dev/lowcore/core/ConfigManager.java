@@ -101,7 +101,7 @@ public final class ConfigManager {
     private static boolean welcomeHintShown = false;
 
     private static boolean proElytraSync = false;
-    private static int proCosmetic3d = 0; // 0=None, 1=Halo, 2=Royal Crown, 3=Dragon Wings, 4=Angel Wings, 5=Shoulder Companion
+    private static int proCosmetic3d = 0; // 0=None, 1=Halo, 2=Royal Crown, 3=Dragon Wings, 4=Angel Wings, 5=Shoulder Companion, 6=Santa Hat
     private static int proCosmeticColor = 0xFFFFD447;
     private static boolean proCosmeticFirstPerson = true;
     private static int proPopEffect = 0; // 0=None, 1=Lightning Strike, 2=Firework Burst, 3=Ember Vortex, 4=Chroma Confetti
@@ -155,7 +155,7 @@ public final class ConfigManager {
 
     public static void setThemeId(String id) {
         Theme resolved = Theme.byId(id);
-        if (resolved.premium && !LauncherGuard.isPremium()) return;
+        if (resolved.isLockedForCurrentUser()) return;
         themeId = resolved.id;
         mainMenuDark = !resolved.light;
         syncMainMenuModule();
@@ -247,8 +247,16 @@ public final class ConfigManager {
         return proElytraSync && LauncherGuard.isPremium();
     }
 
+    public static boolean isCosmetic3dAllowed(int style) {
+        if (style <= 0 || style > 6) return false;
+        if (style == 6) {
+            return LauncherGuard.isPremium() || Theme.isChristmasFreeWindow();
+        }
+        return LauncherGuard.isPremium();
+    }
+
     public static int proCosmetic3d() {
-        return LauncherGuard.isPremium() ? proCosmetic3d : 0;
+        return isCosmetic3dAllowed(proCosmetic3d) ? proCosmetic3d : 0;
     }
 
     public static int proCosmeticColor() {
@@ -451,12 +459,15 @@ public final class ConfigManager {
     public static void setProCosmetics(boolean elytraSync, int cosmetic3d, int cosmeticColor,
                                        int popEffect, boolean hitColorEnabled, int hitColor,
                                        boolean glintEnabled, int glintColor, boolean glintChroma) {
+        int clamped3d = Math.max(0, Math.min(6, cosmetic3d));
         if (!LauncherGuard.isPremium()) {
             resetProCosmetics();
+            proCosmetic3d = isCosmetic3dAllowed(clamped3d) ? clamped3d : 0;
+            save();
             return;
         }
         proElytraSync = elytraSync;
-        proCosmetic3d = Math.max(0, Math.min(5, cosmetic3d));
+        proCosmetic3d = clamped3d;
         proCosmeticColor = cosmeticColor;
         proPopEffect = Math.max(0, Math.min(4, popEffect));
         proHitColorEnabled = hitColorEnabled;
@@ -469,13 +480,18 @@ public final class ConfigManager {
 
     public static void applyProCosmeticsFromModule(Module m) {
         if (m == null) return;
-        if (!LauncherGuard.isPremium() || !m.enabled) {
-            proElytraSync = false;
-            proCosmetic3d = 0;
-            proPopEffect = 0;
-            proHitColorEnabled = false;
-            proGlintEnabled = false;
-            proGlintChroma = false;
+        Setting s3dPre = m.setting("cosmetic3d");
+        int raw3d = s3dPre != null ? Math.max(0, Math.min(6, s3dPre.getInt())) : 0;
+        if (!m.enabled) {
+            resetProCosmetics();
+            if (!loading) save();
+            return;
+        }
+        if (!LauncherGuard.isPremium()) {
+            resetProCosmetics();
+            proCosmetic3d = isCosmetic3dAllowed(raw3d) ? raw3d : 0;
+            Setting sFp = m.setting("firstPerson");
+            if (sFp != null) proCosmeticFirstPerson = sFp.getBool();
             if (!loading) save();
             return;
         }
@@ -490,7 +506,7 @@ public final class ConfigManager {
         Setting sGlintCol = m.setting("glintColor");
         Setting sChroma = m.setting("glintChroma");
         proElytraSync = sEly != null && sEly.getBool();
-        proCosmetic3d = s3d != null ? Math.max(0, Math.min(5, s3d.getInt())) : 0;
+        proCosmetic3d = s3d != null ? Math.max(0, Math.min(6, s3d.getInt())) : 0;
         if (sCol != null) proCosmeticColor = sCol.getInt();
         if (sFp != null) proCosmeticFirstPerson = sFp.getBool();
         proPopEffect = sPop != null ? Math.max(0, Math.min(4, sPop.getInt())) : 0;
@@ -696,17 +712,19 @@ public final class ConfigManager {
                 }
             }
 
-            if (LauncherGuard.isPremium() && root.has("pro_cosmetics") && root.get("pro_cosmetics").isJsonObject()) {
+            if (root.has("pro_cosmetics") && root.get("pro_cosmetics").isJsonObject()) {
                 JsonObject pc = root.getAsJsonObject("pro_cosmetics");
-                final boolean pEly = readJsonBool(pc, "elytraSync", "elytra_sync", false);
-                final int p3d = parseCosmetic3d(pc, 0);
+                boolean isPro = LauncherGuard.isPremium();
+                final boolean pEly = isPro && readJsonBool(pc, "elytraSync", "elytra_sync", false);
+                final int raw3d = parseCosmetic3d(pc, 0);
+                final int p3d = isCosmetic3dAllowed(raw3d) ? raw3d : 0;
                 final int pCol = readJsonColor(pc, "cosmeticColor", "cosmetic_color", proCosmeticColor, true);
-                final int pPop = parsePopEffect(pc, 0);
-                final boolean pHit = readJsonBool(pc, "hitColorEnabled", "hit_color_enabled", false);
+                final int pPop = isPro ? parsePopEffect(pc, 0) : 0;
+                final boolean pHit = isPro && readJsonBool(pc, "hitColorEnabled", "hit_color_enabled", false);
                 final int pHitCol = readJsonColor(pc, "hitColor", "hit_color", proHitColor, false);
-                final boolean pGlint = readJsonBool(pc, "glintEnabled", "glint_enabled", false);
+                final boolean pGlint = isPro && readJsonBool(pc, "glintEnabled", "glint_enabled", false);
                 final int pGlintCol = readJsonColor(pc, "glintColor", "glint_color", proGlintColor, true);
-                final boolean pChroma = readJsonBool(pc, "glintChroma", "glint_chroma", false);
+                final boolean pChroma = isPro && readJsonBool(pc, "glintChroma", "glint_chroma", false);
                 final boolean anyActive = pEly || p3d > 0 || pPop > 0 || pHit || pGlint;
 
                 Module pcMod = ModuleManager.get("pro_cosmetics");
@@ -714,7 +732,7 @@ public final class ConfigManager {
                     boolean prevLoading = loading;
                     loading = true;
                     try {
-                        pcMod.setEnabled(anyActive);
+                        pcMod.setEnabled(isPro ? anyActive : (p3d == 6));
                         Setting sEly = pcMod.setting("elytraSync");
                         if (sEly != null) sEly.setValue(pEly);
                         Setting s3d = pcMod.setting("cosmetic3d");
@@ -998,7 +1016,7 @@ public final class ConfigManager {
         if (el == null || !el.isJsonPrimitive()) return def;
         try {
             var prim = el.getAsJsonPrimitive();
-            if (prim.isNumber()) return Math.max(0, Math.min(5, prim.getAsInt()));
+            if (prim.isNumber()) return Math.max(0, Math.min(6, prim.getAsInt()));
             if (prim.isString()) {
                 String s = prim.getAsString().trim().toLowerCase(java.util.Locale.ROOT);
                 return switch (s) {
@@ -1007,6 +1025,7 @@ public final class ConfigManager {
                     case "3", "dragon", "dragon wings", "dragon_wings" -> 3;
                     case "4", "angel", "angel wings", "angel_wings" -> 4;
                     case "5", "companion", "shoulder", "shoulder companion", "shoulder_companion" -> 5;
+                    case "6", "santa", "santa hat", "santa_hat", "christmas hat", "christmas_hat" -> 6;
                     default -> 0;
                 };
             }
@@ -1037,7 +1056,15 @@ public final class ConfigManager {
     }
 
     public static void load() {
-        if (!Files.exists(CONFIG_FILE)) return;
+        if (!Files.exists(CONFIG_FILE)) {
+            if (Theme.isChristmasFreeWindow()) {
+                themeId = "christmas_holiday";
+                mainMenuDark = true;
+                syncMainMenuModule();
+                flushImmediate();
+            }
+            return;
+        }
         loading = true;
         try {
             String raw = Files.readString(CONFIG_FILE, StandardCharsets.UTF_8);
@@ -1045,7 +1072,7 @@ public final class ConfigManager {
 
             if (root.has("theme") && root.get("theme").isJsonPrimitive()) {
                 Theme t = Theme.byId(root.get("theme").getAsString());
-                themeId = (t.premium && !LauncherGuard.isPremium()) ? "frosted_glass" : t.id;
+                themeId = t.isLockedForCurrentUser() ? "frosted_glass" : t.id;
             }
             if (root.has("chroma") && root.get("chroma").isJsonPrimitive()) {
                 chroma = LauncherGuard.isPremium() && root.get("chroma").getAsBoolean();
@@ -1070,12 +1097,13 @@ public final class ConfigManager {
                 if (sk.has("elyFallback")) skinElyFallback = sk.get("elyFallback").getAsBoolean();
             }
             if (root.has("proCosmetics") && root.get("proCosmetics").isJsonObject()) {
+                JsonObject pc = root.getAsJsonObject("proCosmetics");
+                int raw3d = pc.has("cosmetic3d") ? Math.max(0, Math.min(6, pc.get("cosmetic3d").getAsInt())) : 0;
+                if (pc.has("firstPerson")) proCosmeticFirstPerson = pc.get("firstPerson").getAsBoolean();
+                if (pc.has("cosmeticColor")) proCosmeticColor = pc.get("cosmeticColor").getAsInt();
                 if (LauncherGuard.isPremium()) {
-                    JsonObject pc = root.getAsJsonObject("proCosmetics");
                     if (pc.has("elytraSync")) proElytraSync = pc.get("elytraSync").getAsBoolean();
-                    if (pc.has("cosmetic3d")) proCosmetic3d = Math.max(0, Math.min(5, pc.get("cosmetic3d").getAsInt()));
-                    if (pc.has("cosmeticColor")) proCosmeticColor = pc.get("cosmeticColor").getAsInt();
-                    if (pc.has("firstPerson")) proCosmeticFirstPerson = pc.get("firstPerson").getAsBoolean();
+                    proCosmetic3d = raw3d;
                     if (pc.has("popEffect")) proPopEffect = Math.max(0, Math.min(4, pc.get("popEffect").getAsInt()));
                     if (pc.has("hitColorEnabled")) proHitColorEnabled = pc.get("hitColorEnabled").getAsBoolean();
                     if (pc.has("hitColor")) proHitColor = pc.get("hitColor").getAsInt();
@@ -1084,6 +1112,7 @@ public final class ConfigManager {
                     if (pc.has("glintChroma")) proGlintChroma = pc.get("glintChroma").getAsBoolean();
                 } else {
                     resetProCosmetics();
+                    proCosmetic3d = isCosmetic3dAllowed(raw3d) ? raw3d : 0;
                 }
             }
             if (root.has("mainMenu") && root.get("mainMenu").isJsonObject()) {
@@ -1138,9 +1167,18 @@ public final class ConfigManager {
                 Module pcMod = ModuleManager.get("pro_cosmetics");
                 if (pcMod != null) {
                     if (mods.has("pro_cosmetics")) {
-                        applyProCosmeticsFromModule(pcMod);
-                    } else if (LauncherGuard.isPremium() && (proElytraSync || proCosmetic3d > 0 || proPopEffect > 0 || proHitColorEnabled || proGlintEnabled)) {
+                        if (!LauncherGuard.isPremium() && isCosmetic3dAllowed(proCosmetic3d)) {
+                            pcMod.setEnabled(true);
+                            Setting s3 = pcMod.setting("cosmetic3d");
+                            if (s3 != null) s3.setValue(proCosmetic3d);
+                        } else {
+                            applyProCosmeticsFromModule(pcMod);
+                        }
+                    } else if ((LauncherGuard.isPremium() && (proElytraSync || proCosmetic3d > 0 || proPopEffect > 0 || proHitColorEnabled || proGlintEnabled))
+                            || (!LauncherGuard.isPremium() && isCosmetic3dAllowed(proCosmetic3d))) {
                         pcMod.setEnabled(true);
+                        Setting s3 = pcMod.setting("cosmetic3d");
+                        if (s3 != null) s3.setValue(proCosmetic3d);
                     } else {
                         resetProCosmetics();
                     }
@@ -1260,7 +1298,7 @@ public final class ConfigManager {
 
             JsonObject pc = new JsonObject();
             pc.addProperty("elytraSync", LauncherGuard.isPremium() && proElytraSync);
-            pc.addProperty("cosmetic3d", LauncherGuard.isPremium() ? proCosmetic3d : 0);
+            pc.addProperty("cosmetic3d", isCosmetic3dAllowed(proCosmetic3d) ? proCosmetic3d : 0);
             pc.addProperty("cosmeticColor", proCosmeticColor);
             pc.addProperty("firstPerson", proCosmeticFirstPerson);
             pc.addProperty("popEffect", LauncherGuard.isPremium() ? proPopEffect : 0);

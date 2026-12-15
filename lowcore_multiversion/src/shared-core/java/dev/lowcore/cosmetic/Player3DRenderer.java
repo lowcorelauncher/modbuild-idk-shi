@@ -1,7 +1,9 @@
 package dev.lowcore.cosmetic;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.util.Arrays;
+import java.util.WeakHashMap;
 
 /**
  * Software Z-buffered 3D perspective renderer for Minecraft player skins, animated capes,
@@ -9,13 +11,16 @@ import java.util.Arrays;
  * Produces smooth, panorama-blended ARGB BufferedImages shared by Main Menu and Wardrobe.
  */
 public final class Player3DRenderer {
-    public static final int DEFAULT_W = 192;
-    public static final int DEFAULT_H = 244;
+    public static final int DEFAULT_W = 280;
+    public static final int DEFAULT_H = 320;
 
     private static BufferedImage fallbackSkinCache;
+    private static int lastDefaultCapeAccent = Integer.MIN_VALUE;
+    private static BufferedImage lastDefaultCapeImg;
     private static BufferedImage lastAvatarSkinRef;
     private static int lastAvatarSize = -1;
     private static BufferedImage lastAvatarImg;
+    private static final WeakHashMap<BufferedImage, int[]> PIXEL_CACHE = new WeakHashMap<>();
 
     private final int width;
     private final int height;
@@ -30,6 +35,7 @@ public final class Player3DRenderer {
     private double headLookYawRad;
     private double headLookPitchRad;
     private double cx, cy, focal;
+    private double camDist = 58.0;
     private int rimGlowRgb;
 
     public Player3DRenderer() {
@@ -127,8 +133,10 @@ public final class Player3DRenderer {
         this.headLookYawRad = Math.toRadians(Math.max(-22f, Math.min(22f, lookYawDeg)));
         this.headLookPitchRad = Math.toRadians(Math.max(-16f, Math.min(16f, lookPitchDeg)));
         this.cx = ssW * 0.5;
-        this.cy = ssH * 0.52;
-        this.focal = ssH * 1.44;
+        this.cy = ssH * 0.53;
+        this.camDist = 58.0;
+        boolean hasWings = (accessoryId == 3 || accessoryId == 4);
+        this.focal = hasWings ? ssH * 1.06 : (accessoryId == 6 ? ssH * 1.13 : ssH * 1.22);
         this.rimGlowRgb = accentGlowArgb & 0x00FFFFFF;
 
         // Soft world-grounded contact shadow beneath feet
@@ -247,7 +255,11 @@ public final class Player3DRenderer {
         if (reusableOut == null || reusableOut.getWidth() != width || reusableOut.getHeight() != height) {
             reusableOut = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
         }
-        reusableOut.setRGB(0, 0, width, height, colorBuf, 0, width);
+        if (reusableOut.getRaster().getDataBuffer() instanceof DataBufferInt dbi) {
+            System.arraycopy(colorBuf, 0, dbi.getData(), 0, colorBuf.length);
+        } else {
+            reusableOut.setRGB(0, 0, width, height, colorBuf, 0, width);
+        }
         return reusableOut;
     }
 
@@ -260,8 +272,8 @@ public final class Player3DRenderer {
     }
 
     private void drawGroundShadow(int accentGlowArgb, float animSeconds) {
-        int baseY = (int) Math.round(cy + (16.4 / 54.0) * focal);
-        int rx = Math.max(32, (int) Math.round((8.2 / 54.0) * focal));
+        int baseY = (int) Math.round(cy + (16.4 / camDist) * focal);
+        int rx = Math.max(32, (int) Math.round((8.2 / camDist) * focal));
         int ry = Math.max(10, rx / 4);
         int cxI = ssW / 2;
         int accR = (accentGlowArgb >>> 16) & 0xFF;
@@ -456,7 +468,6 @@ public final class Player3DRenderer {
         float shade = (float) Math.max(0.68, Math.min(1.06, 0.78 + lightDot * 0.25)) * boost;
         float rimMix = (float) Math.max(0.0, Math.min(0.11, (1.0 - absNz) * 0.11));
 
-        double camDist = 54.0;
         double paX = cx + (a.x / (camDist - a.z)) * focal;
         double paY = cy + (a.y / (camDist - a.z)) * focal;
         double pbX = cx + (b.x / (camDist - b.z)) * focal;
@@ -476,6 +487,22 @@ public final class Player3DRenderer {
                 tex, ux, uy, uw, uh, solidColor, shade, rimMix, allowTransparency);
     }
 
+    private static int[] getCachedPixels(BufferedImage tex) {
+        if (tex == null) return null;
+        if (tex.getType() == BufferedImage.TYPE_INT_ARGB && tex.getRaster().getDataBuffer() instanceof DataBufferInt dbi) {
+            return dbi.getData();
+        }
+        synchronized (PIXEL_CACHE) {
+            int[] cached = PIXEL_CACHE.get(tex);
+            if (cached != null) return cached;
+            int w = tex.getWidth();
+            int h = tex.getHeight();
+            int[] data = tex.getRGB(0, 0, w, h, null, 0, w);
+            PIXEL_CACHE.put(tex, data);
+            return data;
+        }
+    }
+
     private void rasterizeTri(
             double x0, double y0, double z0, double u0, double v0,
             double x1, double y1, double z1, double u1, double v1,
@@ -487,65 +514,88 @@ public final class Player3DRenderer {
         int maxX = Math.min(ssW - 1, (int) Math.ceil(Math.max(x0, Math.max(x1, x2))));
         int minY = Math.max(0, (int) Math.floor(Math.min(y0, Math.min(y1, y2))));
         int maxY = Math.min(ssH - 1, (int) Math.ceil(Math.max(y0, Math.max(y1, y2))));
+        if (minX > maxX || minY > maxY) return;
         double area = edge(x0, y0, x1, y1, x2, y2);
         if (Math.abs(area) < 1e-4) return;
         double invArea = 1.0 / area;
-        double camDist = 54.0;
 
         double iw0 = 1.0 / Math.max(4.0, camDist - z0);
         double iw1 = 1.0 / Math.max(4.0, camDist - z1);
         double iw2 = 1.0 / Math.max(4.0, camDist - z2);
         int texW = tex != null ? tex.getWidth() : 0;
         int texH = tex != null ? tex.getHeight() : 0;
+        int[] texPixels = tex != null ? getCachedPixels(tex) : null;
         int rimR = (rimGlowRgb >>> 16) & 0xFF;
         int rimG = (rimGlowRgb >>> 8) & 0xFF;
         int rimB = rimGlowRgb & 0xFF;
 
+        double w0Dx = (y2 - y1) * invArea;
+        double w0Dy = -(x2 - x1) * invArea;
+        double w1Dx = (y0 - y2) * invArea;
+        double w1Dy = -(x0 - x2) * invArea;
+        double w2Dx = (y1 - y0) * invArea;
+        double w2Dy = -(x1 - x0) * invArea;
+
+        double startSx = minX + 0.5;
+        double startSy = minY + 0.5;
+        double w0Row = edge(x1, y1, x2, y2, startSx, startSy) * invArea;
+        double w1Row = edge(x2, y2, x0, y0, startSx, startSy) * invArea;
+        double w2Row = edge(x0, y0, x1, y1, startSx, startSy) * invArea;
+
+        double u0w = u0 * iw0, u1w = u1 * iw1, u2w = u2 * iw2;
+        double v0w = v0 * iw0, v1w = v1 * iw1, v2w = v2 * iw2;
+
         for (int py = minY; py <= maxY; py++) {
-            double sy = py + 0.5;
+            double w0 = w0Row;
+            double w1 = w1Row;
+            double w2 = w2Row;
+            int rowIdx = py * ssW;
             for (int px = minX; px <= maxX; px++) {
-                double sx = px + 0.5;
-                double w0 = edge(x1, y1, x2, y2, sx, sy) * invArea;
-                double w1 = edge(x2, y2, x0, y0, sx, sy) * invArea;
-                double w2 = edge(x0, y0, x1, y1, sx, sy) * invArea;
-                if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) continue;
+                if (w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4) {
+                    double wSum = w0 * iw0 + w1 * iw1 + w2 * iw2;
+                    double invW = 1.0 / wSum;
+                    float depth = (float) invW;
+                    int idx = rowIdx + px;
+                    if (depth < ssDepthBuf[idx]) {
+                        int raw;
+                        if (texPixels != null) {
+                            double u = (w0 * u0w + w1 * u1w + w2 * u2w) * invW;
+                            double vv = (w0 * v0w + w1 * v1w + w2 * v2w) * invW;
+                            int ix = Math.max(0, Math.min(texW - 1, tx + Math.min(Math.max(0, tw - 1), (int) (u * tw))));
+                            int iy = Math.max(0, Math.min(texH - 1, ty + Math.min(Math.max(0, th - 1), (int) (vv * th))));
+                            raw = texPixels[iy * texW + ix];
+                        } else {
+                            raw = solidColor;
+                        }
 
-                double wSum = w0 * iw0 + w1 * iw1 + w2 * iw2;
-                float depth = (float) (1.0 / wSum);
-                int idx = py * ssW + px;
-                if (depth >= ssDepthBuf[idx]) continue;
+                        int alpha = (raw >>> 24) & 0xFF;
+                        if (alpha >= 18) {
+                            int r = Math.min(255, Math.max(0, Math.round(((raw >>> 16) & 0xFF) * shade)));
+                            int g = Math.min(255, Math.max(0, Math.round(((raw >>> 8) & 0xFF) * shade)));
+                            int b = Math.min(255, Math.max(0, Math.round((raw & 0xFF) * shade)));
+                            if (rimMix > 0.01f) {
+                                r = Math.round(r + (rimR - r) * rimMix);
+                                g = Math.round(g + (rimG - g) * rimMix);
+                                b = Math.round(b + (rimB - b) * rimMix);
+                            }
+                            int shaded = (alpha << 24) | (r << 16) | (g << 8) | b;
 
-                int raw;
-                if (tex != null) {
-                    double u = ((w0 * u0 * iw0 + w1 * u1 * iw1 + w2 * u2 * iw2) / wSum);
-                    double vv = ((w0 * v0 * iw0 + w1 * v1 * iw1 + w2 * v2 * iw2) / wSum);
-                    int ix = Math.max(0, Math.min(texW - 1, tx + Math.min(Math.max(0, tw - 1), (int) (u * tw))));
-                    int iy = Math.max(0, Math.min(texH - 1, ty + Math.min(Math.max(0, th - 1), (int) (vv * th))));
-                    raw = tex.getRGB(ix, iy);
-                } else {
-                    raw = solidColor;
+                            if (allowTransparency && alpha < 245) {
+                                ssColorBuf[idx] = blendArgb(ssColorBuf[idx], shaded);
+                            } else {
+                                ssDepthBuf[idx] = depth;
+                                ssColorBuf[idx] = shaded | 0xFF000000;
+                            }
+                        }
+                    }
                 }
-
-                int alpha = (raw >>> 24) & 0xFF;
-                if (alpha < 18) continue;
-
-                int r = Math.min(255, Math.max(0, Math.round(((raw >>> 16) & 0xFF) * shade)));
-                int g = Math.min(255, Math.max(0, Math.round(((raw >>> 8) & 0xFF) * shade)));
-                int b = Math.min(255, Math.max(0, Math.round((raw & 0xFF) * shade)));
-                if (rimMix > 0.01f) {
-                    r = Math.round(r + (rimR - r) * rimMix);
-                    g = Math.round(g + (rimG - g) * rimMix);
-                    b = Math.round(b + (rimB - b) * rimMix);
-                }
-                int shaded = (alpha << 24) | (r << 16) | (g << 8) | b;
-
-                if (allowTransparency && alpha < 245) {
-                    ssColorBuf[idx] = blendArgb(ssColorBuf[idx], shaded);
-                } else {
-                    ssDepthBuf[idx] = depth;
-                    ssColorBuf[idx] = shaded | 0xFF000000;
-                }
+                w0 += w0Dx;
+                w1 += w1Dx;
+                w2 += w2Dx;
             }
+            w0Row += w0Dy;
+            w1Row += w1Dy;
+            w2Row += w2Dy;
         }
     }
 
@@ -648,10 +698,15 @@ public final class Player3DRenderer {
     }
 
     private static BufferedImage defaultCapeTex(int accent) {
+        if (lastDefaultCapeImg != null && lastDefaultCapeAccent == accent) {
+            return lastDefaultCapeImg;
+        }
         BufferedImage cp = new BufferedImage(64, 32, BufferedImage.TYPE_INT_ARGB);
         fillRect(cp, 0, 0, 24, 18, 0xFF141B2D);
         fillRect(cp, 1, 1, 10, 16, lerpArgb(0xFF141B2D, accent | 0xFF000000, 0.28f));
         fillRect(cp, 4, 4, 4, 5, accent | 0xFF000000);
+        lastDefaultCapeAccent = accent;
+        lastDefaultCapeImg = cp;
         return cp;
     }
 

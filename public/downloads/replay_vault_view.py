@@ -1955,12 +1955,108 @@ class ReplayVaultView(QWidget):
         else:
             self.player.set_frame(None, 0)
 
+    @staticmethod
+    def _extract_avi_pcm_wav(avi_path: str) -> Optional[str]:
+        """Extract 01wb PCM chunks from a two-stream AVI into a temporary WAV if Qt lacks AVI PCM demuxing."""
+        try:
+            if not avi_path.lower().endswith(".avi") or not os.path.isfile(avi_path):
+                return None
+            import hashlib
+            import tempfile
+            sig = f"{os.path.abspath(avi_path)}:{os.path.getsize(avi_path)}:{int(os.path.getmtime(avi_path))}"
+            digest = hashlib.sha1(sig.encode("utf-8", errors="ignore")).hexdigest()[:16]
+            wav_path = os.path.join(tempfile.gettempdir(), f"lowcore_avi_audio_{digest}.wav")
+            if os.path.isfile(wav_path) and os.path.getsize(wav_path) > 44:
+                return wav_path
+
+            with open(avi_path, "rb", buffering=65536) as f:
+                riff = f.read(12)
+                if len(riff) < 12 or riff[:4] != b"RIFF" or riff[8:12] != b"AVI ":
+                    return None
+                fsize = os.path.getsize(avi_path)
+                channels = 2
+                sample_rate = 44100
+                bits_per_sample = 16
+                stream_type = b""
+                pcm_parts: List[bytes] = []
+
+                pos = 12
+                while pos + 8 <= fsize:
+                    f.seek(pos)
+                    ch = f.read(8)
+                    if len(ch) < 8:
+                        break
+                    cid = ch[:4]
+                    csz = struct.unpack("<I", ch[4:8])[0]
+                    dstart = pos + 8
+                    if cid == b"LIST":
+                        ltype = f.read(4)
+                        if ltype in (b"hdrl", b"strl"):
+                            pos = dstart + 4
+                            continue
+                        if ltype == b"movi":
+                            pend = min(fsize, dstart + csz) if csz > 0 else fsize
+                            mp = dstart + 4
+                            while mp + 8 <= pend:
+                                f.seek(mp)
+                                mh = f.read(8)
+                                if len(mh) < 8:
+                                    break
+                                mcid = mh[:4]
+                                msz = struct.unpack("<I", mh[4:8])[0]
+                                if mcid == b"idx1":
+                                    break
+                                if mcid == b"01wb" and 0 < msz <= (pend - mp - 8):
+                                    pcm_parts.append(f.read(msz))
+                                step = 8 + msz + (msz & 1)
+                                if step <= 8:
+                                    break
+                                mp += step
+                            break
+                    elif cid == b"strh" and csz >= 8:
+                        stream_type = f.read(4)
+                    elif cid == b"strf" and stream_type == b"auds" and csz >= 16:
+                        raw = f.read(16)
+                        w_fmt, ch_n, sr, _br, _ba, bps = struct.unpack("<HHIIHH", raw)
+                        if w_fmt == 1 and ch_n in (1, 2) and sr >= 8000:
+                            channels = ch_n
+                            sample_rate = sr
+                            bits_per_sample = bps or 16
+                    pos = dstart + csz + (csz & 1)
+
+                if not pcm_parts:
+                    return None
+                pcm_data = b"".join(pcm_parts)
+                if not pcm_data:
+                    return None
+                block_align = channels * (bits_per_sample // 8)
+                byte_rate = sample_rate * block_align
+                hdr = struct.pack(
+                    "<4sI4s4sIHHIIHH4sI",
+                    b"RIFF", 36 + len(pcm_data), b"WAVE",
+                    b"fmt ", 16, 1, channels, sample_rate, byte_rate, block_align, bits_per_sample,
+                    b"data", len(pcm_data),
+                )
+                tmp = f"{wav_path}.{os.getpid()}.tmp"
+                with open(tmp, "wb") as wf:
+                    wf.write(hdr)
+                    wf.write(pcm_data)
+                os.replace(tmp, wav_path)
+                return wav_path
+        except Exception:
+            return None
+
     def _load_audio_source(self, path: str) -> None:
         if self._audio_player is None or self._audio_output is None:
             return
         try:
             self._audio_player.stop()
-            self._audio_player.setSource(QUrl.fromLocalFile(path))
+            audio_src = path
+            if path.lower().endswith(".avi"):
+                extracted = self._extract_avi_pcm_wav(path)
+                if extracted:
+                    audio_src = extracted
+            self._audio_player.setSource(QUrl.fromLocalFile(audio_src))
             self._audio_player.setPlaybackRate(self._speed)
             self._audio_output.setMuted(self._audio_muted)
         except Exception:

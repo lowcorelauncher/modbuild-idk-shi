@@ -119,6 +119,10 @@ public final class ClientState {
     }
 
     public static void recordFrame() {
+        if (!OptimizationEngine.isGraphHudActive()) {
+            lastFrameNs = 0L;
+            return;
+        }
         long nowNs = System.nanoTime();
         if (lastFrameNs != 0L) {
             float dtMs = (nowNs - lastFrameNs) / 1_000_000.0f;

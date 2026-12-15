@@ -1,7 +1,6 @@
 package dev.lowcore.client;
 
 import dev.lowcore.core.ConfigManager;
-import dev.lowcore.core.LauncherGuard;
 import dev.lowcore.cosmetic.CosmeticTextureAtlas;
 import dev.lowcore.cosmetic.LowCoreCosmeticGeometry;
 import dev.lowcore.cosmetic.LowCorePlayerState;
@@ -46,9 +45,8 @@ public final class LowCore3dCosmeticFeature
     public void render(MatrixStack matrices, VertexConsumerProvider vertexConsumers, int light,
                        PlayerEntityRenderState state, float limbAngle, float limbDistance) {
         if (!(state instanceof LowCorePlayerState lp && lp.lowcore$isLocal()) || state.invisible) return;
-        if (!LauncherGuard.isPremium()) return;
         int style = ConfigManager.proCosmetic3d();
-        if (style <= 0) return;
+        if (!ConfigManager.isCosmetic3dAllowed(style)) return;
 
         int tint = ConfigManager.proCosmeticColor();
         Identifier atlasTex = getAtlasTex(tint);

@@ -82,7 +82,9 @@ public final class ScreenWatermark {
         MinecraftClient mc = MinecraftClient.getInstance();
         String pName = (mc != null && mc.player != null) ? mc.player.getName().getString() : "";
         boolean isPro = LauncherGuard.isPremiumForPlayer(pName);
-        if (isPro) {
+        if (Theme.shouldUseChristmasLogo(ConfigManager.themeId())) {
+            GuiUtil.drawLogo(ctx, x + 13, y + (boxH - logoSize) / 2, logoSize, 1.0f, accent);
+        } else if (isPro) {
             GuiUtil.drawProLogo(ctx, x + 13, y + (boxH - logoSize) / 2, logoSize);
         } else {
             GuiUtil.drawWhiteLogo(ctx, x + 13, y + (boxH - logoSize) / 2, logoSize);
@@ -120,14 +122,16 @@ public final class ScreenWatermark {
         int x = screenW - boxW - 12;
         int y = screenH - boxH - 12;
 
-        int bgCol = isPro ? 0xC814110A : 0xBA0B0D14;
-        int rim = isPro ? 0x88FFD447 : 0x36FFFFFF;
+        int bgCol = 0xBA0B0D14;
+        int rim = isPro ? 0x56FFD447 : 0x36FFFFFF;
         GuiUtil.fillRounded(ctx, x, y, boxW, boxH, 8, bgCol);
         GuiUtil.drawRoundedBorder(ctx, x, y, boxW, boxH, 8, rim);
 
         int cx = x + padX;
         int logoY = y + (boxH - logoSize) / 2;
-        if (isPro) {
+        if (Theme.shouldUseChristmasLogo(ConfigManager.themeId())) {
+            GuiUtil.drawLogo(ctx, cx, logoY, logoSize, 1.0f, Theme.effectiveAccent(ModuleManager.theme(), 0L));
+        } else if (isPro) {
             GuiUtil.drawProLogo(ctx, cx, logoY, logoSize);
         } else {
             GuiUtil.drawWhiteLogo(ctx, cx, logoY, logoSize);
@@ -135,14 +139,14 @@ public final class ScreenWatermark {
         cx += logoSize + gap;
 
         int textY = y + (boxH - 8) / 2;
-        GuiUtil.heading(ctx, brand, cx, textY, isPro ? 0xFFFFF6D6 : 0xFFF2F5FA);
+        GuiUtil.heading(ctx, brand, cx, textY, 0xFFF2F5FA);
         cx += brandW + 6;
 
         int pillH = 14;
         int pillY = y + (boxH - pillH) / 2;
         if (isPro) {
-            GuiUtil.fillRounded(ctx, cx, pillY, badgePillW, pillH, 5, 0xFFF2C238);
-            GuiUtil.small(ctx, badge, cx + 5, pillY + 3, 0xFF171206);
+            GuiUtil.fillRounded(ctx, cx, pillY, badgePillW, pillH, 5, 0x26F2C238);
+            GuiUtil.small(ctx, badge, cx + 5, pillY + 3, 0xFFFDE68A);
         } else {
             GuiUtil.fillRounded(ctx, cx, pillY, badgePillW, pillH, 5, 0x22FFFFFF);
             GuiUtil.small(ctx, badge, cx + 5, pillY + 3, 0xFFD0D7E5);
@@ -150,8 +154,8 @@ public final class ScreenWatermark {
         cx += badgePillW;
 
         if (hintW > 0) {
-            ctx.fill(cx + 4, y + 8, cx + 5, y + boxH - 8, isPro ? 0x44FFD447 : 0x30FFFFFF);
-            GuiUtil.small(ctx, hint, cx + 10, y + (boxH - 8) / 2, isPro ? 0xCCFFE596 : 0xAAB8C2D6);
+            ctx.fill(cx + 4, y + 8, cx + 5, y + boxH - 8, 0x30FFFFFF);
+            GuiUtil.small(ctx, hint, cx + 10, y + (boxH - 8) / 2, 0xAAB8C2D6);
         }
     }
 }

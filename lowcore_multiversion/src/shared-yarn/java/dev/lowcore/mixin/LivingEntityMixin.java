@@ -15,7 +15,7 @@ public class LivingEntityMixin {
     private void lowcore$onEntityStatus(byte status, CallbackInfo ci) {
         if (status != 35 && status != 3) return;
         MinecraftClient mc = MinecraftClient.getInstance();
-        if (mc == null || !mc.isOnThread() || mc.world == null || Thread.currentThread().getName().contains("Server")) {
+        if (mc == null || !mc.isOnThread() || mc.world == null) {
             return;
         }
         if (status == 35) {

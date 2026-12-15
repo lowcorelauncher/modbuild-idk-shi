@@ -31,7 +31,8 @@ public class ParticleManagerMixin {
     @Inject(method = "addParticle(Lnet/minecraft/client/particle/Particle;)V",
             at = @At("HEAD"), cancellable = true, require = 0)
     private void lowcore$limitParticles(Particle particle, CallbackInfo ci) {
-        long now = System.currentTimeMillis();
+        if (!OptimizationEngine.isParticleLimitEnabled()) return;
+        long now = OptimizationEngine.cachedNowMs();
         if (now - lowcore$windowStart > 250L) {
             lowcore$windowStart = now;
             lowcore$windowSpawned = 0;

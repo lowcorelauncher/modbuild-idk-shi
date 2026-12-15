@@ -1,6 +1,5 @@
 package dev.lowcore.mixin;
 
-import dev.lowcore.core.ModuleManager;
 import dev.lowcore.core.OptimizationEngine;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -18,13 +17,13 @@ public class GuiMixin {
     @Inject(method = "extractCrosshair(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V",
             at = @At("HEAD"), cancellable = true, require = 0)
     private void lowcore$hideVanillaCrosshair(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo ci) {
-        if (ModuleManager.isEnabled("crosshair")) ci.cancel();
+        if (OptimizationEngine.shouldHideCrosshair()) ci.cancel();
     }
 
     @Inject(method = "extractScoreboardSidebar(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V",
             at = @At("HEAD"), cancellable = true, require = 0)
     private void lowcore$hideVanillaScoreboard(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo ci) {
-        if (ModuleManager.isEnabled("scoreboard_hud")) ci.cancel();
+        if (OptimizationEngine.shouldHideScoreboard()) ci.cancel();
     }
 
     @Inject(method = "extractVignette(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/Entity;)V",

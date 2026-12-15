@@ -24,6 +24,39 @@ def _ensure_std_streams() -> None:
         pass
 
 
+def _boot_log(msg: str) -> None:
+    """Write timestamped boot diagnostics to launcher_crash.log for startup triage."""
+    try:
+        if _CRASH_LOG_FH is not None:
+            _CRASH_LOG_FH.write(f"[boot {datetime.now().strftime('%H:%M:%S')}] {msg}\n")
+            _CRASH_LOG_FH.flush()
+    except Exception:
+        pass
+
+
+def _ensure_safe_cwd() -> None:
+    """Ensure working directory is not Windows System32/SysWOW64/Temp or an unwritable directory."""
+    try:
+        cur = os.path.abspath(os.getcwd())
+    except Exception:
+        cur = ""
+    low = cur.lower().replace("/", "\\")
+    bad_cwd = (not cur) or ("\\system32" in low) or ("\\syswow64" in low)
+    if not bad_cwd:
+        return
+    for cand in (
+        os.path.dirname(os.path.realpath(sys.executable)),
+        os.path.dirname(os.path.realpath(sys.argv[0])) if sys.argv else "",
+        os.path.dirname(os.path.abspath(__file__)),
+    ):
+        if cand and os.path.isdir(cand):
+            try:
+                os.chdir(cand)
+                return
+            except Exception:
+                pass
+
+
 def _install_crash_handlers() -> str:
     """Record native segfaults and uncaught Python exceptions to ~/.lowcorelauncher/launcher_crash.log."""
     global _CRASH_LOG_FH, _CRASH_LOG_PATH
@@ -37,6 +70,11 @@ def _install_crash_handlers() -> str:
             candidates.append(os.path.join(home_dir, ".lowcorelauncher", "launcher_crash.log"))
     except Exception:
         pass
+    if platform.system() == "Windows":
+        for env_k in ("LOCALAPPDATA", "APPDATA"):
+            val = str(os.environ.get(env_k) or "").strip()
+            if val:
+                candidates.append(os.path.join(val, "LowCoreLauncher", "launcher_crash.log"))
     candidates.append(os.path.join(tempfile.gettempdir(), "lowcore_launcher_crash.log"))
 
     for log_path in candidates:
@@ -246,6 +284,10 @@ def _configure_windows_qt_bootstrap() -> None:
         "QML2_IMPORT_PATH",
         "QT_QPA_PLATFORMTHEME",
         "QT_STYLE_OVERRIDE",
+        # Clear user-global QT_OPENGL/QSG_RHI_BACKEND if pointing to missing software opengl32sw.dll
+        "QT_OPENGL",
+        "QT_QUICK_BACKEND",
+        "QSG_RHI_BACKEND",
     ):
         os.environ.pop(stale_key, None)
 
@@ -273,9 +315,7 @@ def _configure_windows_qt_bootstrap() -> None:
         if "QT_PLUGIN_PATH" in os.environ:
             break
 
-    os.environ.setdefault("QT_OPENGL", "software")
-    os.environ.setdefault("QT_QUICK_BACKEND", "software")
-    os.environ.setdefault("QSG_RHI_BACKEND", "software")
+    # Pure QWidget/Fusion uses Qt's built-in CPU raster backing store without needing opengl32sw.dll
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
     # Prevent DirectWrite warnings from Windows legacy raster .FON fonts (e.g. 8514oem / Fixedsys)
@@ -289,24 +329,27 @@ def _configure_windows_qt_bootstrap() -> None:
 
 
 _ensure_std_streams()
+_ensure_safe_cwd()
 _install_crash_handlers()
+
+if "--safe-window" in sys.argv:
+    os.environ["LOWCORE_SAFE_WINDOW"] = "1"
+_FORCE_NEW_INSTANCE = ("--new-instance" in sys.argv) or (os.environ.get("LOWCORE_NEW_INSTANCE") == "1")
+_boot_log(f"Booting LowCore on {platform.system()} {platform.release()} ({platform.machine()}), py={platform.python_version()}")
 
 if platform.system() == "Windows":
     _configure_windows_qt_bootstrap()
 elif platform.system() == "Linux":
     _configure_linux_qt_bootstrap()
 else:
-    # Prevent broken legacy OpenGL drivers from crashing Qt
-    os.environ.setdefault("QT_OPENGL", "software")
-    os.environ.setdefault("QT_QUICK_BACKEND", "software")
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "1")
 
 import gc
 try:
-    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtCore import Qt, QTimer, qInstallMessageHandler
     from PyQt6.QtWidgets import QApplication
-    from PyQt6.QtGui import QFont, QIcon, QPixmapCache
+    from PyQt6.QtGui import QFont, QIcon, QImage, QPixmap, QPixmapCache
     from PyQt6.QtNetwork import QLocalServer, QLocalSocket
     from core.config import ConfigManager
 except Exception as _boot_exc:
@@ -429,6 +472,25 @@ def notify_running_instance(key: str) -> bool:
 
 def main():
     _install_crash_handlers()
+    _boot_log("Entering main()")
+
+    def _qt_msg_handler(msg_type, _ctx, msg_text):
+        try:
+            text = str(msg_text or "").strip()
+            if not text:
+                return
+            low = text.lower()
+            if "qt.qpa.fonts" in low or "directwrite" in low or "opengl" in low:
+                return
+            _boot_log(f"[Qt] {text}")
+        except Exception:
+            pass
+
+    try:
+        qInstallMessageHandler(_qt_msg_handler)
+    except Exception:
+        pass
+
     # Keep the official App ID so Windows binds the taskbar icon cleanly
     if platform.system() == "Windows":
         try:
@@ -458,6 +520,7 @@ def main():
             app.setFont(_default_font)
         app.setQuitOnLastWindowClosed(False)
         QPixmapCache.setCacheLimit(2048)  # 2 MB cap keeps low-CPU PCs smooth without excessive RAM use
+        _boot_log(f"QApplication created (platform={app.platformName()})")
     except Exception as exc:
         _log_startup_error("Qt Application Initialization Failure", exc)
         _show_fatal_startup_error(
@@ -469,7 +532,8 @@ def main():
 
     # ---- Single instance: a second launch just brings the first window back ----
     key = instance_key()
-    if notify_running_instance(key):
+    if not _FORCE_NEW_INSTANCE and notify_running_instance(key):
+        _boot_log("Signaled existing launcher instance; exiting cleanly.")
         sys.exit(0)
 
     state = {"window": None, "pending_show": False}
@@ -489,17 +553,27 @@ def main():
         if conn is None:
             return
         try:
+            if conn.waitForReadyRead(60):
+                conn.readAll()
+        except Exception:
+            pass
+        try:
             conn.write(b"ok")
             conn.flush()
             conn.waitForBytesWritten(300)
         except Exception:
             pass
-        show_existing_window()
+        QTimer.singleShot(0, show_existing_window)
         conn.disconnected.connect(conn.deleteLater)
         conn.disconnectFromServer()
 
     server.newConnection.connect(on_new_connection)
-    server.listen(key)
+    if not server.listen(key):
+        try:
+            QLocalServer.removeServer(key)
+            server.listen(key)
+        except Exception as srv_exc:
+            _boot_log(f"QLocalServer listen warning: {srv_exc}")
     app._lowcore_instance_server = server  # type: ignore[attr-defined]
     app._lowcore_instance_key = key  # type: ignore[attr-defined]
 
@@ -530,30 +604,92 @@ def main():
         os.path.dirname(os.path.realpath(sys.argv[0])),
         os.path.dirname(os.path.abspath(__file__)),
     ]
+    try:
+        config = ConfigManager()
+        _startup_theme = str(config.get("theme_name") or config.get("theme") or "Dark Mode")
+    except Exception:
+        config = None
+        _startup_theme = "Dark Mode"
+    try:
+        from core.theme_manager import ThemeManager as _TM
+        _use_xmas_icon = _TM.should_use_christmas_logo(_startup_theme)
+    except Exception:
+        _use_xmas_icon = False
+
     target_icon = ""
+    _icon_names = ("christmaslowcore.png", "logo.png", "logo.ico") if _use_xmas_icon else ("logo.png", "logo.ico")
     for root in candidate_roots:
         if not root:
             continue
-        for fname in ("logo.png", "logo.ico"):
+        for fname in _icon_names:
             p = os.path.join(root, "assets", fname)
             if os.path.isfile(p):
                 target_icon = p
                 break
         if target_icon:
             break
-    if target_icon:
-        app.setWindowIcon(QIcon(target_icon))
+
+    def _build_full_window_icon(path_str: str) -> QIcon:
+        ico = QIcon()
+        if not path_str or not os.path.isfile(path_str):
+            return ico
+        img = QImage(path_str)
+        if img.isNull():
+            return QIcon(path_str)
+        argb = img.convertToFormat(QImage.Format.Format_ARGB32)
+        iw, ih = argb.width(), argb.height()
+        if iw > 0 and ih > 0:
+            min_x, min_y = iw, ih
+            max_x, max_y = -1, -1
+            step = 2 if max(iw, ih) >= 256 else 1
+            for yy in range(0, ih, step):
+                for xx in range(0, iw, step):
+                    if ((argb.pixel(xx, yy) >> 24) & 0xFF) > 8:
+                        if xx < min_x:
+                            min_x = xx
+                        if xx > max_x:
+                            max_x = xx
+                        if yy < min_y:
+                            min_y = yy
+                        if yy > max_y:
+                            max_y = yy
+            if max_x >= min_x and max_y >= min_y:
+                bw = (max_x - min_x + 1) + step * 2
+                bh = (max_y - min_y + 1) + step * 2
+                side = int(round(max(bw, bh) * 1.04))
+                if 0 < side < max(iw, ih) * 0.94:
+                    cx = (min_x + max_x) * 0.5
+                    cy = (min_y + max_y) * 0.5
+                    sx = max(0, min(iw - side, int(round(cx - side * 0.5))))
+                    sy = max(0, min(ih - side, int(round(cy - side * 0.5))))
+                    sw = min(side, iw - sx)
+                    sh = min(side, ih - sy)
+                    if sw > 16 and sh > 16:
+                        argb = argb.copy(sx, sy, sw, sh)
+        for sz in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+            scaled = argb.scaled(sz, sz, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            ico.addPixmap(QPixmap.fromImage(scaled))
+        return ico
+
+    startup_qicon = _build_full_window_icon(target_icon) if target_icon else QIcon()
+    if not startup_qicon.isNull():
+        app.setWindowIcon(startup_qicon)
 
     try:
-        config = ConfigManager()
+        if config is None:
+            config = ConfigManager()
         from ui.lowcore_shell import LowCoreShellWindow
+        _boot_log("Constructing LowCoreShellWindow")
         window = LowCoreShellWindow(config)
         state["window"] = window
 
-        if window.windowIcon().isNull() and target_icon and os.path.exists(target_icon):
-            window.setWindowIcon(QIcon(target_icon))
+        if window.windowIcon().isNull() and not startup_qicon.isNull():
+            window.setWindowIcon(startup_qicon)
 
         window.show()
+        _boot_log(f"Window shown (translucent={getattr(window, '_supports_translucent', True)})")
+        if hasattr(window, "ensure_visible_on_screen"):
+            QTimer.singleShot(150, window.ensure_visible_on_screen)
         if state["pending_show"]:
             window.show_from_tray()
     except Exception as exc:

@@ -1,7 +1,6 @@
 package dev.lowcore.client;
 
 import dev.lowcore.core.ConfigManager;
-import dev.lowcore.core.LauncherGuard;
 import dev.lowcore.cosmetic.CosmeticTextureAtlas;
 import dev.lowcore.cosmetic.LowCoreCosmeticGeometry;
 import net.minecraft.client.MinecraftClient;
@@ -48,9 +47,8 @@ public final class LowCore3dCosmeticFeature
                        float tickDelta, float animationProgress, float headYaw, float headPitch) {
         MinecraftClient mc = MinecraftClient.getInstance();
         if (mc == null || player != mc.player || player.isInvisible()) return;
-        if (!LauncherGuard.isPremium()) return;
         int style = ConfigManager.proCosmetic3d();
-        if (style <= 0) return;
+        if (!ConfigManager.isCosmetic3dAllowed(style)) return;
 
         int tint = ConfigManager.proCosmeticColor();
         Identifier atlasTex = getAtlasTex(tint);

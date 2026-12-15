@@ -610,6 +610,8 @@ class OptimizationEngine:
             prop = s[2:].split("=", 1)[0]
             if prop:
                 return f"D:{prop}"
+        if s.startswith("--add-modules="):
+            return f"ADDMOD:{s.split('=', 1)[1]}"
         return ""
 
     @staticmethod
@@ -751,20 +753,28 @@ class OptimizationEngine:
         if sys.maxsize <= 2**32 and os.environ.get("PROCESSOR_ARCHITEW6432", "") == "":
             ram_mb = min(ram_mb, 1280)
 
-        # Use a modest initial heap (-Xms) so 4-8 GB laptops don't fail VirtualAlloc on startup
-        init_ram_mb = min(ram_mb, 1024 if ram_mb >= 4096 else 512)
+        # Use enough initial heap (-Xms) for singleplayer client+integrated server headroom when RAM allows
+        if ram_mb >= 4096 and (not avail_mb or avail_mb >= 3584):
+            init_ram_mb = min(ram_mb, 2048)
+        else:
+            init_ram_mb = min(ram_mb, 1024 if ram_mb >= 4096 else 512)
         if avail_mb and avail_mb < init_ram_mb + 384:
             init_ram_mb = max(256, min(init_ram_mb, max(256, int(avail_mb * 0.45))))
 
         java_major = OptimizationEngine.detect_java_major(java_bin) if java_bin else 0
+        is_64bit = not (sys.maxsize <= 2**32 and os.environ.get("PROCESSOR_ARCHITEW6432", "") == "")
         norm_gc = str(gc_mode or "auto").strip().lower()
+        # Match Poly+/OneLauncher: ZGC only wins on >=12-core CPUs with >=8 GB heap and 3x system RAM headroom;
+        # on 4-11 core CPUs, G1GC avoids ZGC load-barrier CPU overhead and delivers higher peak & average FPS.
         use_zgc = (
             norm_gc == "zgc"
             or (
                 norm_gc == "auto"
                 and multicore_enabled
-                and ram_mb >= 6144
-                and active_cores >= 4
+                and is_64bit
+                and total_cores >= 12
+                and ram_mb >= 8192
+                and (not total_mb or (total_mb // 3) >= ram_mb)
                 and java_major >= 21
             )
         )
@@ -780,18 +790,28 @@ class OptimizationEngine:
         if java_major == 0 or java_major >= 11:
             args.append(f"-XX:ActiveProcessorCount={active_cores}")
 
+        # Project Lilliput Compact Object Headers (Java 24+ 64-bit) shrinks objects & improves L1/L2/L3 cache density
+        if is_64bit and java_major >= 24:
+            args.append("-XX:+UseCompactObjectHeaders")
+
+        # Enable Java SIMD Vector API on Java 21+ (accelerates zFastNoise, C2ME & vectorized math mods)
+        if java_major >= 21:
+            args.append("--add-modules=jdk.incubator.vector")
+
         if use_zgc:
-            # Generational ZGC: sub-millisecond GC pauses (eliminates 1% low PvP stutters on Java 21+)
+            # Generational ZGC: sub-millisecond pauses on >=12-core rigs (Java 21+)
             args.append("-XX:+UseZGC")
             if 21 <= java_major <= 22:
-                # Java 23+ made Generational ZGC the default and deprecated/removed -XX:+ZGenerational
+                # Java 23+ made Generational ZGC default and Java 26+ removed -XX:+ZGenerational
                 args.append("-XX:+ZGenerational")
             args.append(f"-XX:ConcGCThreads={conc_threads}")
+            args.append(f"-XX:SoftMaxHeapSize={max(512, ram_mb // 2)}M")
+            args.append("-XX:ZUncommitDelay=30")
             if avail_mb and avail_mb > init_ram_mb + 1536:
                 args.append("-XX:+AlwaysPreTouch")
             args.append("-Dlowcore.gc=zgc")
         else:
-            # Modern low-pause G1GC tuned for Minecraft client frame pacing
+            # Modern low-pause G1GC tuned for Minecraft client + integrated server frame pacing
             if ram_mb <= 2048:
                 g1_region = "4M"
             elif ram_mb <= 4096:
@@ -805,18 +825,20 @@ class OptimizationEngine:
                 "-XX:+UseG1GC",
                 f"-XX:ParallelGCThreads={threads}",
                 f"-XX:ConcGCThreads={conc_threads}",
-                "-XX:G1NewSizePercent=30",
-                "-XX:G1MaxNewSizePercent=40",
+                "-XX:G1NewSizePercent=35",
+                "-XX:G1MaxNewSizePercent=55",
                 "-XX:G1ReservePercent=15",
                 f"-XX:G1HeapRegionSize={g1_region}",
-                "-XX:InitiatingHeapOccupancyPercent=15",
+                "-XX:InitiatingHeapOccupancyPercent=30",
+                "-XX:G1MixedGCCountTarget=4",
+                "-XX:G1HeapWastePercent=5",
                 "-XX:G1MixedGCLiveThresholdPercent=90",
-                "-XX:MaxTenuringThreshold=1",
                 "-XX:SurvivorRatio=32",
-                "-XX:+UseStringDeduplication",
-                "-XX:MaxGCPauseMillis=20",
+                "-XX:MaxGCPauseMillis=25",
                 "-Dlowcore.gc=g1gc",
             ]
+            if avail_mb and avail_mb > ram_mb + 2048:
+                args.append("-XX:+AlwaysPreTouch")
 
         if multicore_enabled and active_cores >= 2:
             args += [
@@ -858,20 +880,74 @@ class OptimizationEngine:
             return applied
 
         legacy_gpu = bool(OptimizationEngine.detect_legacy_gpu())
+        tuned_v3_marker = os.path.join(cfg_dir, ".lowcore_perf_tuned_v3")
+        allow_upgrade_patch = not os.path.exists(tuned_v3_marker)
 
-        def write_json_if_missing(filename: str, payload: dict, label: str):
+        def write_or_upgrade_json(filename: str, payload: dict, upgrader, label: str):
             path = os.path.join(cfg_dir, filename)
-            if os.path.exists(path):
+            if not os.path.exists(path):
+                try:
+                    tmp = path + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(payload, f, indent=2)
+                    os.replace(tmp, path)
+                    applied.append(label)
+                except OSError:
+                    pass
+                return
+            if not allow_upgrade_patch or upgrader is None:
                 return
             try:
-                with open(path, "w", encoding="utf-8") as f:
-                    json.dump(payload, f, indent=2)
-                applied.append(label)
-            except OSError:
+                with open(path, "r", encoding="utf-8") as f:
+                    existing = json.load(f)
+                if isinstance(existing, dict) and upgrader(existing):
+                    tmp = path + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(existing, f, indent=2)
+                    os.replace(tmp, path)
+                    applied.append(label)
+            except Exception:
                 pass
 
-        # 1. Sodium optimal defaults
-        write_json_if_missing(
+        # 1. Sodium optimal defaults (supports Sodium 0.5 through 0.8+ keys)
+        def _upgrade_sodium(d: dict) -> bool:
+            changed = False
+            q = d.setdefault("quality", {}) if isinstance(d.get("quality"), dict) or "quality" not in d else None
+            if isinstance(q, dict):
+                if q.get("enable_vignette") is not False:
+                    q["enable_vignette"] = False
+                    changed = True
+                if q.get("weather_quality") in (None, "DEFAULT", "FANCY"):
+                    q["weather_quality"] = "FAST"
+                    changed = True
+                if q.get("leaves_quality") in (None, "DEFAULT", "FANCY"):
+                    q["leaves_quality"] = "FAST"
+                    changed = True
+            adv = d.setdefault("advanced", {}) if isinstance(d.get("advanced"), dict) or "advanced" not in d else None
+            if isinstance(adv, dict):
+                if adv.get("enable_memory_tracing") is True:
+                    adv["enable_memory_tracing"] = False
+                    changed = True
+                if "cpu_render_ahead_limit" not in adv:
+                    adv["cpu_render_ahead_limit"] = 3
+                    changed = True
+            perf = d.setdefault("performance", {}) if isinstance(d.get("performance"), dict) or "performance" not in d else None
+            if isinstance(perf, dict):
+                for pk, pv in (
+                    ("always_defer_chunk_updates", True),
+                    ("always_defer_chunk_updates_v2", True),
+                    ("use_compact_vertex_format", True),
+                    ("animate_only_visible_textures", True),
+                    ("use_entity_culling", True),
+                    ("use_fog_occlusion", True),
+                    ("use_block_face_culling", True),
+                ):
+                    if perf.get(pk) is not pv:
+                        perf[pk] = pv
+                        changed = True
+            return changed
+
+        write_or_upgrade_json(
             "sodium-options.json",
             {
                 "quality": {
@@ -886,7 +962,9 @@ class OptimizationEngine:
                 },
                 "performance": {
                     "chunk_builder_threads": 0,
+                    "always_defer_chunk_updates": True,
                     "always_defer_chunk_updates_v2": True,
+                    "use_compact_vertex_format": True,
                     "animate_only_visible_textures": True,
                     "use_entity_culling": True,
                     "use_fog_occlusion": True,
@@ -894,11 +972,12 @@ class OptimizationEngine:
                     "use_no_error_g_l_context": False,
                 },
             },
+            _upgrade_sodium,
             "Sodium",
         )
 
         # 2. EntityCulling optimal defaults
-        write_json_if_missing(
+        write_or_upgrade_json(
             "entityculling.json",
             {
                 "configVersion": 7,
@@ -910,12 +989,13 @@ class OptimizationEngine:
                 "skipMarkerArmorStands": True,
                 "disableF3": False,
             },
+            None,
             "EntityCulling",
         )
 
         # 3. ImmediatelyFast optimal defaults (skipped on legacy GPUs)
         if not legacy_gpu:
-            write_json_if_missing(
+            write_or_upgrade_json(
                 "immediatelyfast.json",
                 {
                     "font_atlas_resizing": True,
@@ -928,12 +1008,24 @@ class OptimizationEngine:
                     "experimental_sign_text_buffering": False,
                     "experimental_screen_batching": False,
                 },
+                None,
                 "ImmediatelyFast",
             )
 
-        # 4. MoreCulling optimal defaults
+        # 4. MoreCulling optimal defaults ("CHECK" enables interior leaf face culling in forests!)
         if not legacy_gpu:
-            write_json_if_missing(
+            def _upgrade_moreculling(d: dict) -> bool:
+                changed = False
+                if d.get("leavesCullingMode") in (None, "DEFAULT"):
+                    d["leavesCullingMode"] = "CHECK"
+                    changed = True
+                for mk in ("cloudCulling", "signTextCulling", "rainCulling", "beaconBeamCulling", "useBlockStateCulling"):
+                    if mk not in d:
+                        d[mk] = True
+                        changed = True
+                return changed
+
+            write_or_upgrade_json(
                 "moreculling.json",
                 {
                     "enableSodiumMenu": True,
@@ -944,8 +1036,9 @@ class OptimizationEngine:
                     "useBlockStateCulling": True,
                     "useCustomItemFrameRenderer": True,
                     "itemFrameMapCulling": True,
-                    "leavesCullingMode": "DEFAULT",
+                    "leavesCullingMode": "CHECK",
                 },
+                _upgrade_moreculling,
                 "MoreCulling",
             )
 
@@ -969,13 +1062,14 @@ class OptimizationEngine:
             except OSError:
                 pass
 
-        # 6. Safe options.txt starter / gentle FPS tuning (never touches keybinds, FOV, sensitivity, or audio)
+        # 6. Safe options.txt starter / one-time gentle FPS tuning (never touches keybinds, FOV, sensitivity, or audio)
         opts_path = os.path.join(instance_dir, "options.txt")
         try:
             if not os.path.exists(opts_path):
                 with open(opts_path, "w", encoding="utf-8") as f:
                     f.write(
                         "biomeBlendRadius:1\n"
+                        "simulationDistance:8\n"
                         "entityShadows:false\n"
                         "enableVsync:false\n"
                         "maxFps:260\n"
@@ -989,27 +1083,48 @@ class OptimizationEngine:
                     lines = f.readlines()
                 changed = False
                 new_lines = []
-                seen = set()
                 for line in lines:
                     if line.startswith("entityShadows:true"):
                         new_lines.append("entityShadows:false\n")
-                        seen.add("entityShadows")
                         changed = True
+                    elif allow_upgrade_patch and line.startswith("enableVsync:true"):
+                        new_lines.append("enableVsync:false\n")
+                        changed = True
+                    elif allow_upgrade_patch and line.startswith("particles:0"):
+                        new_lines.append("particles:1\n")
+                        changed = True
+                    elif allow_upgrade_patch and line.startswith("simulationDistance:"):
+                        try:
+                            sval = int(line.split(":", 1)[1].strip())
+                        except ValueError:
+                            sval = 8
+                        if sval > 8:
+                            new_lines.append("simulationDistance:8\n")
+                            changed = True
+                        else:
+                            new_lines.append(line)
+                    elif allow_upgrade_patch and line.startswith("mipmapLevels:"):
+                        try:
+                            mval = int(line.split(":", 1)[1].strip())
+                        except ValueError:
+                            mval = 2
+                        if mval > 2:
+                            new_lines.append("mipmapLevels:2\n")
+                            changed = True
+                        else:
+                            new_lines.append(line)
                     elif line.startswith("biomeBlendRadius:"):
-                        seen.add("biomeBlendRadius")
                         try:
                             val = int(line.split(":", 1)[1].strip())
                         except ValueError:
                             val = 2
-                        if val > 2:
+                        if val > 2 or (allow_upgrade_patch and val > 1):
                             new_lines.append("biomeBlendRadius:1\n")
                             changed = True
                         else:
                             new_lines.append(line)
                     else:
                         new_lines.append(line)
-                if "entityShadows" not in seen and any(l.startswith("entityShadows:") for l in lines):
-                    seen.add("entityShadows")
                 if changed:
                     tmp = opts_path + ".tmp"
                     with open(tmp, "w", encoding="utf-8") as f:
@@ -1018,6 +1133,13 @@ class OptimizationEngine:
                     applied.append("options.txt")
         except OSError:
             pass
+
+        if allow_upgrade_patch:
+            try:
+                with open(tuned_v3_marker, "w", encoding="utf-8") as mf:
+                    mf.write("3\n")
+            except OSError:
+                pass
 
         return applied
 
@@ -1156,9 +1278,30 @@ class OptimizationEngine:
                                     mask |= (1 << idx)
                             if mask:
                                 k32.SetProcessAffinityMask(handle, ctypes.c_size_t(mask))
-                        # Only elevate priority on 4+ core CPUs so 1-2 core older PCs never starve audio/input/OS
-                        prio = ABOVE_NORMAL_PRIORITY_CLASS if (multicore_enabled and total_cores >= 4) else NORMAL_PRIORITY_CLASS
+                        # Elevate priority cleanly on 4+ core CPUs (HIGH on >=6 cores, ABOVE_NORMAL on 4-5 cores)
+                        HIGH_PRIORITY_CLASS = 0x00000080
+                        if multicore_enabled and total_cores >= 6:
+                            prio = HIGH_PRIORITY_CLASS
+                        elif multicore_enabled and total_cores >= 4:
+                            prio = ABOVE_NORMAL_PRIORITY_CLASS
+                        else:
+                            prio = NORMAL_PRIORITY_CLASS
                         k32.SetPriorityClass(handle, prio)
+                        # Disable Windows 11 EcoQoS / Efficiency Mode throttling so chunk & server threads stay on P-cores
+                        if multicore_enabled and total_cores >= 4:
+                            try:
+                                class _POWER_THROTTLING(ctypes.Structure):
+                                    _fields_ = [
+                                        ("Version", wintypes.ULONG),
+                                        ("ControlMask", wintypes.ULONG),
+                                        ("StateMask", wintypes.ULONG),
+                                    ]
+                                pt = _POWER_THROTTLING(Version=1, ControlMask=1, StateMask=0)
+                                k32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+                                k32.SetProcessInformation.restype = wintypes.BOOL
+                                k32.SetProcessInformation(handle, 4, ctypes.byref(pt), ctypes.sizeof(pt))
+                            except Exception:
+                                pass
                     finally:
                         k32.CloseHandle(handle)
                 return len(core_list)

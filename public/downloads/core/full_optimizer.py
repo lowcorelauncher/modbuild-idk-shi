@@ -103,18 +103,75 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["moreculling", "more-culling"],
         "alt_slugs": [],
         "category": "Block & Face Culling",
-        "server_risk": True,
-        "risk_reason": "Aggressively culls block faces, signs, and item frames; can conflict with server resource packs or Sodium versions.",
     },
     {
-        "slug": "enhanced-block-entities",
-        "name": "Enhanced Block Entities",
-        "loaders": ["fabric", "quilt"],
-        "mod_ids": ["enhancedblockentities", "enhanced-block-entities"],
-        "alt_slugs": [],
+        "slug": "cull-fewer-leaves",
+        "name": "Cull Fewer Leaves",
+        "loaders": ["fabric"],
+        "mod_ids": ["cull-fewer-leaves", "cullfewerleaves", "cullleaves", "cull-leaves"],
+        "alt_slugs": ["cull-leaves"],
+        "conflicts_with": ["moreculling"],
+        "category": "Leaf Culling",
+    },
+    {
+        "slug": "obe",
+        "name": "Optimized Block Entities (OBE)",
+        "loaders": ["fabric", "quilt", "neoforge", "forge"],
+        "mod_ids": ["obe", "enhancedblockentities", "enhanced-block-entities"],
+        "alt_slugs": ["ebe-reloaded", "ebe"],
+        "conflicts_with": ["ebe", "ebe-reloaded", "enhanced-block-entities"],
         "category": "Tile Entity Baking",
-        "server_risk": True,
-        "risk_reason": "Replaces chest, sign, and bed rendering pipelines; can crash on multiplayer hubs or custom server resource packs.",
+    },
+    {
+        "slug": "gnetum",
+        "name": "Gnetum",
+        "loaders": ["fabric", "neoforge", "forge"],
+        "mod_ids": ["gnetum"],
+        "alt_slugs": [],
+        "category": "HUD Frame Pacing",
+    },
+    {
+        "slug": "ixeris",
+        "name": "Ixeris",
+        "loaders": ["fabric", "quilt", "neoforge", "forge"],
+        "mod_ids": ["ixeris"],
+        "alt_slugs": [],
+        "conflicts_with": ["rawinputbuffer"],
+        "category": "Threaded Input Polling",
+    },
+    {
+        "slug": "optipainting-reloaded",
+        "name": "OptiPainting Reloaded",
+        "loaders": ["fabric"],
+        "mod_ids": ["optipainting-reloaded", "optipainting"],
+        "alt_slugs": [],
+        "category": "Painting Rendering",
+    },
+    {
+        "slug": "asynclogger",
+        "name": "Async Logger",
+        "loaders": ["fabric", "quilt", "neoforge", "forge"],
+        "mod_ids": ["asynclogger", "async-logger"],
+        "alt_slugs": [],
+        "category": "Async Logging",
+    },
+    {
+        "slug": "quick-pack",
+        "name": "Quick Pack",
+        "loaders": ["fabric", "quilt", "neoforge", "forge"],
+        "mod_ids": ["quick-pack", "quickpack"],
+        "alt_slugs": [],
+        "conflicts_with": ["caxton"],
+        "category": "Pack Load Speed",
+    },
+    {
+        "slug": "windows-priority-boost",
+        "name": "Windows Priority Boost",
+        "loaders": ["fabric", "quilt"],
+        "mod_ids": ["windows-priority-boost", "windowspriorityboost"],
+        "alt_slugs": [],
+        "windows_only": True,
+        "category": "OS Game Priority",
     },
     {
         "slug": "dynamic-fps",
@@ -133,8 +190,6 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "alt_slugs": [],
         "conflicts_with": ["radium"],
         "category": "Tick & Physics Engine",
-        "server_risk": True,
-        "risk_reason": "Modifies physics & collision math (primarily helps singleplayer; some strict PvP anticheats flag physics-altering mods).",
     },
     {
         "slug": "radium",
@@ -158,12 +213,55 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "risk_reason": "Concurrent chunk threading can crash or desync on multiplayer servers, older CPUs, or newer Minecraft versions.",
     },
     {
+        "slug": "zfastnoise",
+        "name": "Fast Noise (SIMD Worldgen)",
+        "loaders": ["fabric", "quilt", "neoforge", "forge"],
+        "mod_ids": ["zfastnoise"],
+        "alt_slugs": [],
+        "conflicts_with": ["noisium", "noisiumed", "anti-xray", "moonrise"],
+        "category": "Worldgen Optimization",
+        "server_risk": True,
+        "risk_reason": "Optimizes worldgen noise via Java Vector SIMD; intended for singleplayer integrated servers.",
+    },
+    {
+        "slug": "zmaterial-rule-compiler",
+        "name": "Material Rule Compiler",
+        "loaders": ["fabric", "quilt"],
+        "mod_ids": ["zmaterial-rule-compiler", "zmatcomp"],
+        "alt_slugs": [],
+        "conflicts_with": ["moonrise"],
+        "category": "Worldgen Optimization",
+        "server_risk": True,
+        "risk_reason": "Compiles vanilla surface material rules to bytecode for faster singleplayer chunk generation.",
+    },
+    {
         "slug": "noisium",
         "name": "Noisium",
         "loaders": ["fabric", "quilt", "neoforge", "forge"],
-        "mod_ids": ["noisium"],
-        "alt_slugs": [],
+        "mod_ids": ["noisium", "noisiumed"],
+        "alt_slugs": ["noisiumed"],
+        "conflicts_with": ["zfastnoise"],
         "category": "Worldgen Optimization",
+    },
+    {
+        "slug": "servercore",
+        "name": "ServerCore",
+        "loaders": ["fabric", "neoforge", "forge"],
+        "mod_ids": ["servercore"],
+        "alt_slugs": [],
+        "category": "Integrated Server TPS",
+        "server_risk": True,
+        "risk_reason": "Modifies entity activation range and server tick scheduling; intended for singleplayer integrated servers.",
+    },
+    {
+        "slug": "structure-layout-optimizer",
+        "name": "Structure Layout Optimizer",
+        "loaders": ["fabric", "neoforge", "forge"],
+        "mod_ids": ["structure_layout_optimizer", "structure-layout-optimizer"],
+        "alt_slugs": [],
+        "category": "Structure Generation",
+        "server_risk": True,
+        "risk_reason": "Optimizes Jigsaw structure & NBT generation during singleplayer worldgen.",
     },
     {
         "slug": "scalablelux",
@@ -217,8 +315,6 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["modernfix"],
         "alt_slugs": [],
         "category": "Memory & Startup",
-        "server_risk": True,
-        "risk_reason": "Injects deep core game & entity mixins; occasionally flagged by strict server modlists or anticheats.",
     },
     {
         "slug": "memoryleakfix",
@@ -254,8 +350,6 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "mod_ids": ["badoptimizations", "bad_optimizations"],
         "alt_slugs": [],
         "category": "Micro-Optimizations",
-        "server_risk": True,
-        "risk_reason": "Modifies client tick & update loops; some competitive servers disallow or flag tick-altering mods.",
     },
     {
         "slug": "krypton",
@@ -284,11 +378,11 @@ FULL_OPTIMIZATION_CATALOG: List[dict] = [
         "category": "Particle Culling",
     },
     {
-        "slug": "let-me-despawn",
+        "slug": "lmd",
         "name": "Let Me Despawn",
         "loaders": ["fabric", "quilt", "neoforge", "forge"],
-        "mod_ids": ["letmedespawn", "let-me-despawn"],
-        "alt_slugs": [],
+        "mod_ids": ["letmedespawn", "let-me-despawn", "lmd"],
+        "alt_slugs": ["let-me-despawn"],
         "category": "Entity Cleanup",
     },
     {
@@ -336,6 +430,8 @@ COMMON_DEPENDENCY_MOD_IDS: Dict[str, List[str]] = {
     "cloth-config": ["cloth-config", "cloth-config2", "cloth_config"],
     "yacl": ["yet_another_config_lib_v3", "yacl", "yet-another-config-lib"],
     "fzzy-config": ["fzzy_config", "fzzy-config"],
+    "resourcefulconfig": ["resourcefulconfig", "resourceful_config"],
+    "zconfig": ["zconfig"],
     "architectury-api": ["architectury"],
     "placeholder-api": ["placeholder-api"],
     "collective": ["collective"],
@@ -741,7 +837,7 @@ def apply_full_optimization(
                         "modules": {
                             "fps_booster": {"enabled": True, "settings": {"fastMath": True, "entityCulling": True, "itemCulling": True, "blockEntityCulling": True, "particleLimit": True, "ambientParticleCull": True}},
                             "render_optimizer": {"enabled": True, "settings": {"disableShadows": True, "signCulling": True}},
-                            "chunk_optimizer": {"enabled": True, "settings": {"behindCamCull": True, "wallOcclusion": True, "lightmapCache": True, "halfRateTextures": True, "noShadows": True, "lowBiomeBlend": True}},
+                            "chunk_optimizer": {"enabled": True, "settings": {"behindCamCull": True, "wallOcclusion": False, "lightmapCache": True, "halfRateTextures": True, "noShadows": True, "lowBiomeBlend": True}},
                             "memory_optimizer": {"enabled": True},
                             "multi_core": {"enabled": True},
                         },
@@ -768,8 +864,12 @@ def apply_full_optimization(
     except Exception:
         legacy_gpu = ""
 
-    legacy_skip_slugs = {"immediatelyfast", "rrls", "moreculling", "enhanced-block-entities", "c2me-fabric"}
-    catalog = [m for m in FULL_OPTIMIZATION_CATALOG if loader_key in m.get("loaders", [])]
+    legacy_skip_slugs = {"immediatelyfast", "rrls", "moreculling", "enhanced-block-entities", "c2me-fabric", "gnetum"}
+    is_windows = os.name == "nt"
+    catalog = [
+        m for m in FULL_OPTIMIZATION_CATALOG
+        if loader_key in m.get("loaders", []) and (is_windows or not m.get("windows_only"))
+    ]
     skipped_risky: List[str] = []
     if not include_risky_mods:
         skipped_risky = [m["name"] for m in catalog if m.get("server_risk")]
@@ -782,7 +882,7 @@ def apply_full_optimization(
     if legacy_gpu:
         emit_log(
             f"[GPU] Legacy GPU detected ({legacy_gpu}) — skipping OpenGL 4.4+/heavy-thread mods "
-            f"(ImmediatelyFast, RRLS, MoreCulling, EBE, C2ME) for crash-free stability."
+            f"(ImmediatelyFast, RRLS, MoreCulling, EBE, C2ME, Gnetum) for crash-free stability."
         )
         catalog = [m for m in catalog if m.get("slug") not in legacy_skip_slugs]
     total_steps = max(1, len(catalog))
@@ -1099,8 +1199,8 @@ def sanitize_legacy_gpu_mods(instance_dir: str, log_cb: Optional[Callable[[str],
 def scan_instances_for_risky_mods(instances: List[dict]) -> List[dict]:
     """
     Scan all provided instances' mods/ folders for enabled .jar files matching any
-    server/anticheat-sensitive optimization mod (Debugify, BadOptimizations, Krypton,
-    ModernFix, Lithium/Radium, Remove Reloading Screen, Fastload).
+    server/anticheat-sensitive optimization mod (Debugify, Krypton, Radium, C2ME,
+    VMP, Remove Reloading Screen, Fastload).
     Returns list of dicts: {instance_name, instance_dir, mod_name, slug, file_name, reason}.
     """
     risk_specs = [m for m in FULL_OPTIMIZATION_CATALOG if m.get("server_risk")]

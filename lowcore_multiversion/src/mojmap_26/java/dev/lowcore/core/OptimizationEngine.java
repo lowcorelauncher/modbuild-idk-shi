@@ -87,17 +87,21 @@ public final class OptimizationEngine {
     private static volatile boolean cClearPortal;
     private static volatile boolean cClearSpyglass;
     private static volatile boolean cClearOverlay;
+    private static volatile long cTimeOverride = -1L;
+    private static volatile boolean cGraphHudActive;
+    private static volatile boolean cHideCrosshair;
+    private static volatile boolean cHideScoreboard;
 
     private static volatile double cCamX, cCamY, cCamZ;
     private static volatile double cLookX, cLookY, cLookZ = 1.0;
     private static volatile boolean cHasPlayer;
     private static volatile int cAnimTickCounter;
+    private static volatile long cNowMs = System.currentTimeMillis();
     private static int cLightmapSkipCounter;
-    private static final AtomicInteger cItemsRenderedWindow = new AtomicInteger();
-    private static volatile long cItemsWindowMs;
-    private static final AtomicInteger cParticlesThisTick = new AtomicInteger();
+    private static int cItemsRenderedWindow;
+    private static int cParticlesThisTick;
     private static int cLastLightmapSignature;
-    private static final AtomicInteger cRaycastsThisTick = new AtomicInteger();
+    private static int cRaycastsThisTick;
     private static final int MAX_RAYCASTS_PER_TICK = 4;
 
     public static volatile float dynamicScaleFactor = 1.0f;
@@ -212,6 +216,12 @@ public final class OptimizationEngine {
     public static boolean shouldClearScreenOverlay() { return cClearOverlay; }
     public static int getUnfocusedFpsLimit() { return cUnfocusedFps; }
     public static int getMenuFpsLimit() { return cMenuFps; }
+    public static long timeOverride() { return cTimeOverride; }
+    public static boolean isGraphHudActive() { return cGraphHudActive; }
+    public static boolean shouldHideCrosshair() { return cHideCrosshair; }
+    public static boolean shouldHideScoreboard() { return cHideScoreboard; }
+    public static long cachedNowMs() { return cNowMs; }
+    public static boolean isParticleLimitEnabled() { return cParticleLimit && !bypassParticleCull; }
 
     private static boolean isPointBlockedByWall(ClientLevel level, double tx, double ty, double tz, double dist) {
         if (level == null || dist < 6.0) return false;
@@ -259,7 +269,7 @@ public final class OptimizationEngine {
         if (level == null) return false;
 
         int slot = (key * 0x9E3779B9) & OCC_CACHE_MASK;
-        long now = System.currentTimeMillis();
+        long now = cNowMs;
         synchronized (OCC_LOCK) {
             if (OCC_KEYS[slot] == key && now < OCC_EXPIRE[slot]) {
                 return OCC_RESULT[slot] == 2;
@@ -267,7 +277,7 @@ public final class OptimizationEngine {
         }
 
         // Strict per-tick raycast budget prevents single-frame stutter spikes
-        if (cRaycastsThisTick.getAndIncrement() >= MAX_RAYCASTS_PER_TICK) {
+        if (cRaycastsThisTick++ >= MAX_RAYCASTS_PER_TICK) {
             return false;
         }
 
@@ -304,12 +314,7 @@ public final class OptimizationEngine {
                     return true;
                 }
                 if (isDropped) {
-                    long now = System.currentTimeMillis();
-                    if (now - cItemsWindowMs > 16L) {
-                        cItemsWindowMs = now;
-                        cItemsRenderedWindow.set(0);
-                    }
-                    if (cItemsRenderedWindow.getAndIncrement() >= cMaxItemsPerFrame && distSq > 49.0) {
+                    if (cItemsRenderedWindow++ >= (cMaxItemsPerFrame << 1) && distSq > 49.0) {
                         ClientState.entitiesCulledThisFrame++;
                         return true;
                     }
@@ -328,7 +333,7 @@ public final class OptimizationEngine {
                         return true;
                     }
                 }
-                if (frustum != null) {
+                if (!SODIUM_LOADED && frustum != null) {
                     AABB box = entity.getBoundingBox();
                     if (box != null && !frustum.isVisible(box)) {
                         ClientState.entitiesCulledThisFrame++;
@@ -351,11 +356,10 @@ public final class OptimizationEngine {
     }
 
     public static boolean shouldSkipBlockEntity(BlockEntity blockEntity) {
-        if (!cHasPlayer || blockEntity == null || blockEntity instanceof BeaconBlockEntity) {
+        if (!cHasPlayer || blockEntity == null || (!cBlockEntityCull && !cSignCull && !cWallOcclusion) || blockEntity instanceof BeaconBlockEntity) {
             return false;
         }
         try {
-            if (!cBlockEntityCull && !cSignCull && !cWallOcclusion) return false;
             BlockPos pos = blockEntity.getBlockPos();
             double bx = pos.getX() + 0.5;
             double by = pos.getY() + 0.5;
@@ -391,10 +395,10 @@ public final class OptimizationEngine {
     }
 
     public static boolean shouldCullParticle(ParticleOptions options, double x, double y, double z) {
-        if (bypassParticleCull || !cHasPlayer) return false;
+        if (!cBoostEnabled || bypassParticleCull || !cHasPlayer) return false;
         try {
             if (cParticleLimit) {
-                if (cParticlesThisTick.get() >= cMaxParticlesPerTick) {
+                if (cParticlesThisTick >= cMaxParticlesPerTick) {
                     ClientState.particlesSkippedThisSec++;
                     return true;
                 }
@@ -430,7 +434,7 @@ public final class OptimizationEngine {
                     return true;
                 }
             }
-            cParticlesThisTick.incrementAndGet();
+            cParticlesThisTick++;
         } catch (Throwable ignored) {
             return false;
         }
@@ -451,11 +455,15 @@ public final class OptimizationEngine {
         if (!cAuthorized) {
             cFastMath = false;
             cBoostEnabled = false;
+            cTimeOverride = -1L;
+            cGraphHudActive = false;
             return;
         }
+        cNowMs = System.currentTimeMillis();
         cAnimTickCounter++;
-        cParticlesThisTick.set(0);
-        cRaycastsThisTick.set(0);
+        cItemsRenderedWindow = 0;
+        cParticlesThisTick = 0;
+        cRaycastsThisTick = 0;
         ClientState.entitiesCulledThisFrame = 0;
         ClientState.blockEntitiesCulledThisFrame = 0;
         cLevel = client != null ? client.level : null;
@@ -584,6 +592,25 @@ public final class OptimizationEngine {
             cWeatherThunder = -1.0f;
         }
 
+        // Cached Time Changer + Graph HUD active flags (avoids per-frame HashMap / System.nanoTime work)
+        Module timeMod = ModuleManager.get("time_changer");
+        if (timeMod != null && timeMod.enabled) {
+            int mode = timeMod.setting("mode").getInt();
+            cTimeOverride = switch (mode) {
+                case 0 -> 1000L;
+                case 1 -> 6000L;
+                case 2 -> 12000L;
+                case 3 -> 13000L;
+                case 4 -> 18000L;
+                default -> Math.round(timeMod.number("custom"));
+            };
+        } else {
+            cTimeOverride = -1L;
+        }
+        cGraphHudActive = ModuleManager.isEnabled("fps_graph") || ModuleManager.isEnabled("cps_graph");
+        cHideCrosshair = ModuleManager.isEnabled("crosshair");
+        cHideScoreboard = ModuleManager.isEnabled("scoreboard_hud");
+
         Module clearOv = ModuleManager.get("clear_overlays");
         boolean ovOn = clearOv != null && clearOv.enabled;
         cClearPortal = ovOn && clearOv.bool("portal");
@@ -668,7 +695,7 @@ public final class OptimizationEngine {
             boost.setting("unfocusedCap").setValue(true);
             boost.setting("unfocusedFps").setValue(15.0);
             boost.setting("menuFpsCap").setValue(true);
-            boost.setting("menuFps").setValue(30.0);
+            boost.setting("menuFps").setValue(60.0);
         }
         Module renderOpt = ModuleManager.get("render_optimizer");
         if (renderOpt != null) {

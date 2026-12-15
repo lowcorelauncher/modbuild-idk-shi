@@ -1,3 +1,6 @@
+import datetime
+
+
 class ThemeManager:
     THEMES = {
         "Dark Mode": {
@@ -405,11 +408,32 @@ class ThemeManager:
             "is_rgb": True,
             "bg_glow_alpha": 70,
             "rgb_stops": ["#10B981", "#22C55E", "#84CC16", "#14B8A6", "#06B6D4", "#34D399"]
+        },
+        "Christmas": {
+            "bg": "#09130F",
+            "card_bg": "#102019",
+            "border": "#274D3C",
+            "text": "#F8FAF9",
+            "text_sub": "#9EC0B0",
+            "accent": "#E11D48",
+            "accent_hover": "#F43F5E",
+            "pill_bg": "#162C22",
+            "pill_hover": "#1F3D30",
+            "input_bg": "#07100C",
+            "dropdown_popup_bg": "#102019",
+            "item_hover": "#1B362A",
+            "status_text": "#FDE68A",
+            "accent_text": "#FFFFFF",
+            "is_light": False,
+            "is_seasonal": True
         }
     }
 
     # Hidden themes: not listed in Settings until the player unlocks them (see main_window easter eggs).
     SECRET_THEMES = ("Leclerc",)
+
+    # Seasonal themes free during holiday window, then retained permanently for PRO users.
+    SEASONAL_THEMES = ("Christmas",)
 
     # Exclusive Pro themes unlocked when Premium is active.
     PREMIUM_THEMES = (
@@ -426,14 +450,40 @@ class ThemeManager:
     DEFAULT_THEME = "Dark Mode"
 
     @classmethod
-    def get_theme_names(cls, unlocked=None, include_premium: bool = False) -> list:
+    def is_christmas_free_window(cls, today=None) -> bool:
+        """True during the holiday event through January 2 inclusive; expires for free users on Jan 3."""
+        d = today or datetime.date.today()
+        return d.month == 12 or (d.month == 1 and d.day <= 2)
+
+    @classmethod
+    def is_theme_allowed(
+        cls,
+        theme_name: str,
+        include_premium: bool = False,
+        unlocked=None,
+        today=None,
+    ) -> bool:
+        if theme_name not in cls.THEMES:
+            return False
+        if theme_name in cls.SECRET_THEMES:
+            return theme_name in set(unlocked or [])
+        if theme_name == "Christmas":
+            return bool(include_premium or cls.is_christmas_free_window(today))
+        if theme_name in cls.PREMIUM_THEMES:
+            return bool(include_premium)
+        return True
+
+    @classmethod
+    def should_use_christmas_logo(cls, theme_name: str = "", today=None) -> bool:
+        return bool(cls.is_christmas_free_window(today) or theme_name == "Christmas")
+
+    @classmethod
+    def get_theme_names(cls, unlocked=None, include_premium: bool = False, today=None) -> list:
         """Theme names in display order (used to fill the Settings dropdown). Secret themes only
-        appear when their name is in `unlocked`, and Premium themes require `include_premium`."""
-        unlocked = set(unlocked or [])
+        appear when their name is in `unlocked`, and Premium / expired seasonal themes require `include_premium`."""
         return [
             n for n in cls.THEMES
-            if (n not in cls.SECRET_THEMES or n in unlocked)
-            and (n not in cls.PREMIUM_THEMES or include_premium)
+            if cls.is_theme_allowed(n, include_premium=include_premium, unlocked=unlocked, today=today)
         ]
 
     @classmethod
@@ -441,7 +491,9 @@ class ThemeManager:
         return theme_name in cls.SECRET_THEMES
 
     @classmethod
-    def is_premium(cls, theme_name: str) -> bool:
+    def is_premium(cls, theme_name: str, today=None) -> bool:
+        if theme_name == "Christmas":
+            return not cls.is_christmas_free_window(today)
         return theme_name in cls.PREMIUM_THEMES
 
     @classmethod

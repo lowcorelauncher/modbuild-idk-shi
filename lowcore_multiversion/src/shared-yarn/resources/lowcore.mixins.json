@@ -16,7 +16,6 @@
     "LightmapTextureManagerMixin",
     "LivingEntityMixin",
     "LivingEntityRendererAccessor",
-    "MathHelperMixin",
     "MinecraftClientMixin",
     "MouseMixin",
     "NameTagMixin",

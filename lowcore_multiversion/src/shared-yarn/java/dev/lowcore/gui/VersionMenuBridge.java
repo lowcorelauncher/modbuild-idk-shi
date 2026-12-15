@@ -57,6 +57,10 @@ public final class VersionMenuBridge {
     }
 
     public static void joinRecentServer(Screen parent, String name, String address) {
+        joinServerDirect(parent, name, address);
+    }
+
+    public static void joinServerDirect(Screen parent, String name, String address) {
         MinecraftClient mc = MinecraftClient.getInstance();
         if (mc == null || address == null || address.isBlank()) {
             openMultiplayer(parent);
@@ -91,6 +95,65 @@ public final class VersionMenuBridge {
         } catch (Throwable ignored) {
         }
         openMultiplayer(parent);
+    }
+
+    public static boolean isServerInList(String address) {
+        if (address == null || address.isBlank()) return false;
+        String cleanAddr = address.trim();
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc == null) return false;
+        try {
+            ServerList list = new ServerList(mc);
+            list.loadFile();
+            for (int i = 0; i < list.size(); i++) {
+                ServerInfo entry = list.get(i);
+                if (entry != null && entry.address != null && entry.address.equalsIgnoreCase(cleanAddr)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    public static boolean addServerToList(String name, String address) {
+        if (address == null || address.isBlank()) return false;
+        String cleanAddr = address.trim();
+        String cleanName = (name == null || name.isBlank()) ? cleanAddr : name.trim();
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc == null) return false;
+        try {
+            ServerList list = new ServerList(mc);
+            list.loadFile();
+            for (int i = 0; i < list.size(); i++) {
+                ServerInfo entry = list.get(i);
+                if (entry != null && entry.address != null && entry.address.equalsIgnoreCase(cleanAddr)) {
+                    return false;
+                }
+            }
+            ServerInfo info = new ServerInfo(cleanName, cleanAddr, ServerInfo.ServerType.OTHER);
+            boolean added = false;
+            try {
+                Method m = ServerList.class.getMethod("add", ServerInfo.class, boolean.class);
+                m.invoke(list, info, false);
+                added = true;
+            } catch (Throwable ignored) {
+            }
+            if (!added) {
+                try {
+                    Method m = ServerList.class.getMethod("add", ServerInfo.class);
+                    m.invoke(list, info);
+                    added = true;
+                } catch (Throwable ignored) {
+                }
+            }
+            if (added) {
+                list.saveFile();
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     public static void invalidateRecentServerCache() {

@@ -1,5 +1,7 @@
 package dev.lowcore.core;
 
+import java.time.LocalDate;
+import java.time.Month;
 import java.util.List;
 
 /**
@@ -11,6 +13,7 @@ public final class Theme {
     public final String name;
     public final boolean light;
     public final boolean premium;
+    public final boolean seasonal;
     public final int bg;
     public final int panel;
     public final int panelBottom;
@@ -138,6 +141,13 @@ public final class Theme {
                     0xFF2AA198, 0xFF57D1C7, 0xFF001E24,
                     0xFF859900, 0xFFB58900, 0xFFDC322F, 0x7400141A),
 
+            // Seasonal Holiday Theme (Free Dec 1 - Jan 2, PRO Year-Round)
+            new Theme("christmas_holiday", "Christmas", false, true, true,
+                    0xFF09130F, 0xFF11211A, 0xFF0B1611, 0xFF193026, 0xFF0D1B15,
+                    0xFF284739, 0x58FB7185, 0xFFF8FAFC, 0xFFA7B8B0,
+                    0xFFE11D48, 0xFFFB7185, 0xFFFFFFFF,
+                    0xFF34D399, 0xFFFBBF24, 0xFFF43F5E, 0x7A050B08),
+
             // Curated PRO Luxury Glass Themes
             new Theme("crimson_pro", "Crimson Sovereign", false, true,
                     0xFF10060A, 0xFF1E0B12, 0xFF14070C, 0xFF2C111B, 0xFF18090F,
@@ -181,10 +191,23 @@ public final class Theme {
                  int border, int glassRim, int text, int muted,
                  int accent, int accentGlow, int accentText,
                  int success, int warning, int danger, int overlay) {
+        this(id, name, light, premium, false,
+                bg, panel, panelBottom, surface, header,
+                border, glassRim, text, muted,
+                accent, accentGlow, accentText,
+                success, warning, danger, overlay);
+    }
+
+    public Theme(String id, String name, boolean light, boolean premium, boolean seasonal,
+                 int bg, int panel, int panelBottom, int surface, int header,
+                 int border, int glassRim, int text, int muted,
+                 int accent, int accentGlow, int accentText,
+                 int success, int warning, int danger, int overlay) {
         this.id = id;
         this.name = name;
         this.light = light;
         this.premium = premium;
+        this.seasonal = seasonal;
         this.bg = bg;
         this.panel = panel;
         this.panelBottom = panelBottom;
@@ -201,6 +224,27 @@ public final class Theme {
         this.warning = warning;
         this.danger = danger;
         this.overlay = overlay;
+    }
+
+    public static boolean isChristmasFreeWindow() {
+        try {
+            LocalDate today = LocalDate.now();
+            Month m = today.getMonth();
+            return m == Month.DECEMBER || (m == Month.JANUARY && today.getDayOfMonth() <= 2);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public boolean isLockedForCurrentUser() {
+        if (seasonal) {
+            return !isChristmasFreeWindow() && !LauncherGuard.isPremium();
+        }
+        return premium && !LauncherGuard.isPremium();
+    }
+
+    public static boolean shouldUseChristmasLogo(String activeThemeId) {
+        return isChristmasFreeWindow() || "christmas_holiday".equals(activeThemeId);
     }
 
     public static int rgb(int color) {
@@ -248,8 +292,9 @@ public final class Theme {
 
     public static Theme byId(String id) {
         if (id == null) return ALL.get(0);
+        String key = "christmas".equalsIgnoreCase(id.trim()) ? "christmas_holiday" : id;
         for (Theme theme : ALL) {
-            if (theme.id.equals(id)) return theme;
+            if (theme.id.equals(key)) return theme;
         }
         return ALL.get(0);
     }

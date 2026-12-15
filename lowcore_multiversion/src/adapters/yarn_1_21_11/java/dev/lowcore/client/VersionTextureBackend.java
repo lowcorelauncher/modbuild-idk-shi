@@ -8,6 +8,7 @@ import net.minecraft.client.texture.NativeImageBackedTexture;
 import net.minecraft.util.Identifier;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.io.ByteArrayInputStream;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -48,9 +49,13 @@ public final class VersionTextureBackend implements TextureBackend {
             NativeImage img = existing.getImage();
             int w = image.getWidth();
             int h = image.getHeight();
+            int[] src = (image.getType() == BufferedImage.TYPE_INT_ARGB && image.getRaster().getDataBuffer() instanceof DataBufferInt dbi)
+                    ? dbi.getData()
+                    : image.getRGB(0, 0, w, h, null, 0, w);
             for (int y = 0; y < h; y++) {
+                int row = y * w;
                 for (int x = 0; x < w; x++) {
-                    img.setColorArgb(x, y, image.getRGB(x, y));
+                    img.setColorArgb(x, y, src[row + x]);
                 }
             }
             existing.upload();

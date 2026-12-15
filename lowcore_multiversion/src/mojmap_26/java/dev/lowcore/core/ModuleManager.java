@@ -16,11 +16,15 @@ import java.util.Set;
 
 public final class ModuleManager {
     private static final List<Module> MODULES = new ArrayList<>();
+    private static final List<Module> HUD_MODULES = new ArrayList<>();
     private static final Map<String, Module> BY_ID = new HashMap<>();
     private static final Set<Integer> PRESSED = new HashSet<>();
     private static final Set<Integer> NEXT_PRESSED = new HashSet<>();
     private static boolean initialized;
     private static boolean initialSynced;
+    private static Module cachedZoomMod;
+    private static Module cachedAutoTextMod;
+    private static Module cachedHitboxMod;
     public static volatile boolean renderingHudEditor;
 
     private ModuleManager() {
@@ -37,6 +41,12 @@ public final class ModuleManager {
     public static Module register(Module module) {
         MODULES.add(module);
         BY_ID.put(module.id, module);
+        if (module.hud && module.hasHudRenderer()) {
+            HUD_MODULES.add(module);
+        }
+        if ("zoom".equals(module.id)) cachedZoomMod = module;
+        else if ("auto_text".equals(module.id)) cachedAutoTextMod = module;
+        else if ("hitbox".equals(module.id)) cachedHitboxMod = module;
         return module;
     }
 
@@ -68,7 +78,7 @@ public final class ModuleManager {
         if (!LauncherGuard.checkGate(0x3F)) return;
         if (!initialSynced && client.debugEntries != null) {
             initialSynced = true;
-            Module hitbox = get("hitbox");
+            Module hitbox = cachedHitboxMod != null ? cachedHitboxMod : get("hitbox");
             if (hitbox != null && hitbox.enabled) {
                 Modules.setEntityHitboxes(client, true);
             }
@@ -97,7 +107,7 @@ public final class ModuleManager {
             }
         }
 
-        Module zoom = get("zoom");
+        Module zoom = cachedZoomMod != null ? cachedZoomMod : get("zoom");
         float targetZoom = (zoom != null && zoom.enabled)
                 ? (float) Math.max(1.2, zoom.number("level"))
                 : 1.0f;
@@ -107,7 +117,7 @@ public final class ModuleManager {
             ClientState.currentZoomFactor = targetZoom;
         }
 
-        Module autoText = get("auto_text");
+        Module autoText = cachedAutoTextMod != null ? cachedAutoTextMod : get("auto_text");
         if (autoText != null && autoText.enabled && inGame) {
             long now = System.currentTimeMillis();
             for (ConfigManager.Macro macro : ConfigManager.macros) {
@@ -157,15 +167,18 @@ public final class ModuleManager {
 
         int sw = graphics.guiWidth();
         int sh = graphics.guiHeight();
-        for (Module m : MODULES) {
-            if (!m.enabled || !m.hud || !m.hasHudRenderer()) continue;
+        for (int i = 0, n = HUD_MODULES.size(); i < n; i++) {
+            Module m = HUD_MODULES.get(i);
+            if (!m.enabled) continue;
             if (!m.shouldRenderHud(client)) continue;
             if (doMeasure || m.hudWidth <= 0) m.measureHud(client);
             int rx = m.resolvedX(sw);
             int ry = m.resolvedY(sh);
             drawHudModule(graphics, m, rx, ry, m.scale, m.hudPanel, false);
         }
-        ScreenWatermark.renderFirstLaunchHint(graphics, sw, sh, true);
+        if (!ConfigManager.hasSeenWelcomeHint()) {
+            ScreenWatermark.renderFirstLaunchHint(graphics, sw, sh, true);
+        }
     }
 
     public static void drawHudModule(GuiGraphicsExtractor graphics, Module m, int x, int y, float scale, boolean drawPanel, boolean selectedInEditor) {

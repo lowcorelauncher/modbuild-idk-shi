@@ -4597,12 +4597,12 @@ class ServerRiskWarningDialog(FramelessDialog):
             btn_proceed.clicked.connect(self._choose_all)
             btn_row.addWidget(btn_proceed)
         else:
-            btn_all = AnimatedButton("Install All (Accept Risk)")
+            btn_all = AnimatedButton("Singleplayer / All Mods")
             btn_all.setFixedHeight(38)
             btn_all.clicked.connect(self._choose_all)
             btn_row.addWidget(btn_all)
 
-            btn_safe = AnimatedButton("Safe Multiplayer Only (Recommended)")
+            btn_safe = AnimatedButton("Safe Multiplayer Boost (Recommended)")
             btn_safe.setObjectName("PlayButton")
             btn_safe.setFixedHeight(38)
             btn_safe.clicked.connect(self._choose_safe)
@@ -4646,9 +4646,9 @@ class LegacyRiskyModsCleanupDialog(FramelessDialog):
         lay.addWidget(hdr)
 
         desc = QLabel(
-            "Earlier LowCore versions automatically installed optimization mods such as Debugify, BadOptimizations, "
-            "Krypton, ModernFix, Lithium/Radium, Remove Reloading Screen, and Fastload. Some multiplayer servers "
-            "(Hypixel, DonutSMP, strict PvP anticheats) may flag or ban for mods that alter ticks, networking, physics, "
+            "Earlier LowCore versions automatically installed optimization mods such as Debugify, Krypton, "
+            "C2ME, VMP, Remove Reloading Screen, and Fastload. Some strict multiplayer servers "
+            "(Hypixel, DonutSMP, PvP anticheats) may flag or ban for mods that alter networking, chunk packets, "
             "or vanilla bug fixes."
         )
         desc.setWordWrap(True)
@@ -12941,9 +12941,9 @@ class MainWindow(QMainWindow):
             theme_name=self.current_theme,
             title="Optimization Mod Safety Check",
             intro_text=(
-                "Some optimization mods modify client ticks, networking, physics, or vanilla bug behavior and "
-                "may trigger anticheats or be bannable on multiplayer servers. Choose Safe Multiplayer Mode "
-                "(recommended for Hypixel, DonutSMP, PvP servers) to skip them, or accept the risk to install all mods:"
+                "Safe Multiplayer Boost already includes Sodium, Lithium, MoreCulling, EntityCulling, BadOptimizations, "
+                "ModernFix & EBE. For Singleplayer/LAN worlds, choose 'Singleplayer / All Mods' to also include C2ME, "
+                "Fastload, Krypton, Debugify & RRLS:"
             ),
             risk_items=risk_mods,
             single_mod_mode=False,
