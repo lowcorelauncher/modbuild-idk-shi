@@ -95,6 +95,7 @@ from ui.shell_overlays import (
     ChristmasLightsOverlay,
     InAppModalOverlay,
     InAppToast,
+    LagSlayerOverlay,
     NotificationsDrawer,
     RoundedShellFrame,
     SmoothAnimatedStack,
@@ -5878,6 +5879,7 @@ class LowCoreShellWindow(QMainWindow):
 
         # Built-in Rounded Overlays (NO separate OS popups! Onboarding lazy-loaded only when needed)
         self.christmas_lights = ChristmasLightsOverlay(self.shell_frame)
+        self.lag_slayer = LagSlayerOverlay(self.shell_frame)
         self.modal = InAppModalOverlay(self.shell_frame, make_vector_pixmap)
         self.notif_drawer = NotificationsDrawer(self.shell_frame, make_vector_pixmap)
         self.notif_drawer.scan_risky_clicked.connect(self._scan_and_clean_risky_mods)
@@ -9416,8 +9418,30 @@ class LowCoreShellWindow(QMainWindow):
             ],
         )
 
+    def _play_lag_slayer_fx(self, mode: str, subtitle: str = "") -> None:
+        overlay = getattr(self, "lag_slayer", None)
+        if overlay is None:
+            return
+        try:
+            rad = 0 if (self.isMaximized() or not getattr(self, "_supports_translucent", True)) else 16
+            use_xmas = ThemeManager.should_use_christmas_logo(self._active_theme_name)
+            logo_pm = load_lowcore_logo(96, christmas=use_xmas)
+            overlay.trigger(
+                mode=mode,
+                logo_pm=logo_pm,
+                accent=self._accent,
+                subtitle=subtitle,
+                radius=rad,
+            )
+        except Exception:
+            pass
+
     def _start_full_optimize(self, inst: dict, include_risky: bool, launch_after: bool = False) -> None:
         self._opt_launch_after = bool(launch_after)
+        self._play_lag_slayer_fx(
+            "optimize",
+            "LAG ELIMINATED  •  ALL FPS MODS" if include_risky else "LAG ELIMINATED  •  SAFE BOOST",
+        )
         self.launch_progress_wrap.show()
         self.launch_bar.reset_for_run("Running LowCore FPS Optimizer...")
         self.launch_bar.setValue(5)
@@ -9590,6 +9614,10 @@ class LowCoreShellWindow(QMainWindow):
                 return
 
         is_pro = self._is_premium_user()
+        self._play_lag_slayer_fx(
+            "launch",
+            f"LAG DESTROYED  •  LAUNCHING {inst.get('version', 'MC')}",
+        )
         starting_txt = self._tr("ui_launching", "Launching...")
         self.hero_launch_btn.set_busy(True, starting_txt)
         if self.instances_page is not None:
@@ -9650,6 +9678,8 @@ class LowCoreShellWindow(QMainWindow):
             self._rgb_timer.stop()
         if hasattr(self, "spotify_bar"):
             self.spotify_bar.set_window_active(False)
+        if hasattr(self, "lag_slayer"):
+            self.lag_slayer.shutdown()
         self.hero_canvas.release_buffers()
         self.pix_cache.clear_all()
         _trim_process_memory()
@@ -10409,6 +10439,8 @@ class LowCoreShellWindow(QMainWindow):
         if self._rgb_stops and self.isVisible() and not self.isMinimized() and self.isActiveWindow():
             if not self._rgb_timer.isActive():
                 self._rgb_timer.start()
+        if hasattr(self, "lag_slayer") and self.lag_slayer.isVisible():
+            self.lag_slayer.sync_bounds()
         if hasattr(self, "modal") and self.modal.isVisible():
             self.modal.sync_bounds()
         if self.onboarding is not None and self.onboarding.isVisible():
@@ -10564,6 +10596,8 @@ class LowCoreShellWindow(QMainWindow):
         self._begin_resize_guard()
         if hasattr(self, "christmas_lights") and self.christmas_lights.isVisible():
             self.christmas_lights.sync_bounds()
+        if hasattr(self, "lag_slayer") and self.lag_slayer.isVisible():
+            self.lag_slayer.sync_bounds()
         if hasattr(self, "modal") and self.modal.isVisible():
             self.modal.sync_bounds()
         if self.onboarding is not None and self.onboarding.isVisible():
@@ -10583,6 +10617,10 @@ class LowCoreShellWindow(QMainWindow):
                 self.christmas_lights.set_radius(rad)
                 if self.christmas_lights.isVisible():
                     self.christmas_lights.sync_bounds()
+            if hasattr(self, "lag_slayer"):
+                self.lag_slayer.set_radius(rad)
+                if self.lag_slayer.isVisible():
+                    self.lag_slayer.sync_bounds()
             if self.onboarding is not None:
                 self.onboarding.set_radius(rad)
             win_live = not self.isMinimized() and self.isActiveWindow() and self.isVisible()
@@ -10709,6 +10747,7 @@ class LowCoreShellWindow(QMainWindow):
         for widget, method in (
             (getattr(self, "hero_canvas", None), "set_ambient_active"),
             (getattr(self, "hero_canvas", None), "shutdown"),
+            (getattr(self, "lag_slayer", None), "shutdown"),
             (getattr(self, "spotify_bar", None), "shutdown"),
             (getattr(self, "wardrobe_page", None), "shutdown_workers"),
             (getattr(self, "replay_page", None), "shutdown_workers"),

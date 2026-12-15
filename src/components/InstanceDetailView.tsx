@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Timer,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { LauncherInstance, formatMinutes } from '../data/launcherData';
 import { EmeraldBarChart } from './AnalyticsCharts';
@@ -24,6 +25,7 @@ interface InstanceDetailViewProps {
   launchingId: string | null;
   onBack: () => void;
   onLaunch: (inst: LauncherInstance) => void;
+  onOptimize: (inst: LauncherInstance) => void;
   onToggleInstalledItem: (
     instId: string,
     kind: 'mods' | 'shaders' | 'resourcePacks',
@@ -48,6 +50,7 @@ export const InstanceDetailView: React.FC<InstanceDetailViewProps> = ({
   launchingId,
   onBack,
   onLaunch,
+  onOptimize,
   onToggleInstalledItem,
   onRemoveInstalledItem,
   onUpdateInstanceSettings,
@@ -216,6 +219,16 @@ export const InstanceDetailView: React.FC<InstanceDetailViewProps> = ({
               >
                 <FolderOpen className="w-4 h-4" />
                 <span>Folder</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOptimize(instance)}
+                title="1-Click Optimize FPS"
+                className="h-[42px] px-4 inline-flex items-center gap-2 rounded-lg bg-[#121721]/90 hover:bg-[#1B2433] border border-[#1F2937] hover:border-[var(--lc-accent)]/70 text-xs font-bold text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Zap className="w-4 h-4 text-[var(--lc-accent)]" />
+                <span>Optimize FPS</span>
               </button>
 
               <button

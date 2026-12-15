@@ -16,10 +16,10 @@ import java.util.function.Consumer;
 
 @Mixin(ScreenshotRecorder.class)
 public class ScreenshotRecorderMixin {
-    @Inject(method = "saveScreenshot(Ljava/io/File;Ljava/lang/String;Lnet/minecraft/client/gl/Framebuffer;ILjava/util/function/Consumer;)V",
+    @Inject(method = "saveScreenshot(Ljava/io/File;Ljava/lang/String;Lnet/minecraft/client/gl/Framebuffer;Ljava/util/function/Consumer;)V",
             at = @At("TAIL"), require = 0)
     private static void lowcore$afterSave(File gameDirectory, String fileName, Framebuffer framebuffer,
-                                          int downscale, Consumer<Text> messageReceiver, CallbackInfo info) {
+                                          Consumer<Text> messageReceiver, CallbackInfo info) {
         Module module = ModuleManager.get("screenshot_utility");
         if (module == null || !module.enabled) return;
         MinecraftClient client = MinecraftClient.getInstance();

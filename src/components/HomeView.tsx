@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutGrid, Play, SlidersHorizontal, ShieldCheck } from 'lucide-react';
+import { LayoutGrid, Play, SlidersHorizontal, ShieldCheck, Zap } from 'lucide-react';
 import { LauncherInstance } from '../data/launcherData';
 
 interface HomeViewProps {
@@ -8,6 +8,7 @@ interface HomeViewProps {
   launchingId: string | null;
   onSelectInstance: (id: string) => void;
   onLaunch: (inst: LauncherInstance) => void;
+  onOptimize: (inst: LauncherInstance) => void;
   onConfigure: (inst: LauncherInstance) => void;
   onOpenAllInstances: () => void;
 }
@@ -18,6 +19,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   launchingId,
   onSelectInstance,
   onLaunch,
+  onOptimize,
   onConfigure,
   onOpenAllInstances,
 }) => {
@@ -79,7 +81,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </span>
         </p>
 
-        {/* Primary Launch CTA + Quick Settings icon button */}
+        {/* Primary Launch CTA + Quick Optimize & Settings icon buttons */}
         <div className="mt-6 flex items-center gap-3">
           <button
             type="button"
@@ -94,6 +96,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
           >
             <Play className="w-4 h-4 fill-current" />
             <span>{isLaunching ? 'Launching...' : 'Launch'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOptimize(selectedInstance)}
+            title="1-Click Optimize FPS"
+            aria-label="1-Click Optimize FPS"
+            className="h-[44px] px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[#121721]/85 hover:bg-[#1B2433] border border-[#1F2937] hover:border-[var(--lc-accent)]/70 text-xs font-bold text-white transition-colors cursor-pointer shrink-0"
+          >
+            <Zap className="w-4 h-4 text-[var(--lc-accent)]" />
+            <span>Optimize</span>
           </button>
 
           <button

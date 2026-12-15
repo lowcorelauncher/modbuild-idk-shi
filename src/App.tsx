@@ -24,6 +24,7 @@ import {
   ServerRiskModal,
   SettingsModal,
 } from './components/LauncherOverlays';
+import { LagSlayerBurstEvent, LagSlayerOverlay } from './components/LagSlayerOverlay';
 
 type PrimaryView = 'home' | 'instances' | 'detail' | 'modhub' | 'stats' | 'store';
 
@@ -70,6 +71,7 @@ export default function App() {
   const [showNewInstance, setShowNewInstance] = useState(false);
   const [pendingRiskMod, setPendingRiskMod] = useState<{ instId: string; mod: ModHubEntry } | null>(null);
   const [toast, setToast] = useState<string>('');
+  const [lagBurst, setLagBurst] = useState<LagSlayerBurstEvent | null>(null);
 
   const [notifications, setNotifications] = useState([
     {
@@ -110,9 +112,37 @@ export default function App() {
     }, 3600);
   };
 
+  const triggerLagSlayer = (mode: 'launch' | 'optimize', subtitle: string) => {
+    setLagBurst({
+      id: Date.now() + Math.random(),
+      mode,
+      subtitle,
+    });
+  };
+
+  const handleOptimize = (inst: LauncherInstance) => {
+    triggerLagSlayer('optimize', `LAG ELIMINATED  •  ${inst.name.toUpperCase()} OPTIMIZED`);
+    setInstances((prev) =>
+      prev.map((item) =>
+        item.id === inst.id
+          ? {
+              ...item,
+              lowEndBoost: true,
+              logs: [
+                ...item.logs,
+                `[${new Date().toTimeString().slice(0, 8)}] [LowCore/OPT]: Applied 1-Click FPS optimization suite to ${inst.name}.`,
+              ],
+            }
+          : item
+      )
+    );
+    pushToast(`Optimized ${inst.name} — Safe Multiplayer FPS mods & JVM tuning active!`);
+  };
+
   const handleLaunch = (inst: LauncherInstance) => {
     if (launchingId) return;
     setLaunchingId(inst.id);
+    triggerLagSlayer('launch', `LAG DESTROYED  •  LAUNCHING ${inst.version}`);
     pushToast(
       `Launching ${inst.name} (${inst.ramMb} MB RAM, ${inst.javaVersion}) as ${activeAccount.username}...`
     );
@@ -572,6 +602,7 @@ export default function App() {
                 setModHubTargetId(id);
               }}
               onLaunch={handleLaunch}
+              onOptimize={handleOptimize}
               onConfigure={(inst) => {
                 setSelectedId(inst.id);
                 setView('detail');
@@ -596,6 +627,7 @@ export default function App() {
                 pushToast(`Opened ${folderLabel} folder for ${inst.name}.`)
               }
               onLaunch={handleLaunch}
+              onOptimize={handleOptimize}
               onConfigure={(inst) => {
                 setSelectedId(inst.id);
                 setView('detail');
@@ -610,6 +642,7 @@ export default function App() {
               launchingId={launchingId}
               onBack={() => setView('instances')}
               onLaunch={handleLaunch}
+              onOptimize={handleOptimize}
               onToggleInstalledItem={handleToggleInstalledItem}
               onRemoveInstalledItem={handleRemoveInstalledItem}
               onUpdateInstanceSettings={handleUpdateInstanceSettings}
@@ -707,6 +740,12 @@ export default function App() {
           }
           setPendingRiskMod(null);
         }}
+      />
+
+      <LagSlayerOverlay
+        burst={lagBurst}
+        accentHex={activeTheme.accent}
+        onComplete={(id) => setLagBurst((cur) => (cur && cur.id === id ? null : cur))}
       />
     </div>
   );

@@ -1569,13 +1569,15 @@ public class ClickGuiScreen extends LowCoreScreen {
                 int ry = listY + i * (rowH + gap) - serversScroll;
                 if (ry + rowH < listY || ry > listY + listH) continue;
 
-                ServerDirectory.PingState ps = ServerDirectory.getOrQueuePing(e.address());
+                ServerDirectory.PingInfo ps = ServerDirectory.getOrQueuePing(e.address());
+                boolean isOnline = ps.status() == ServerDirectory.PingStatus.ONLINE;
+                boolean isPending = ps.status() == ServerDirectory.PingStatus.PENDING;
                 boolean rowHov = GuiUtil.hover(mx, my, gx, ry, cardW, rowH);
                 int rim = rowHov ? GuiUtil.alpha(accent, 185) : glassRim(t);
                 drawFrostedBox(ctx, t, gx, ry, cardW, rowH, 8,
                         rowHov ? (t.light ? 228 : 156) : (t.light ? 204 : 122), rim);
 
-                int dotCol = ps.online ? t.success : (ps.pinging ? t.warning : t.danger);
+                int dotCol = isOnline ? t.success : (isPending ? t.warning : t.danger);
                 GuiUtil.fillCircle(ctx, gx + 12, ry + 12, 3, dotCol);
 
                 int joinW = 40;
@@ -1583,10 +1585,13 @@ public class ClickGuiScreen extends LowCoreScreen {
                 int joinX = gx + cardW - 6 - joinW;
                 int addX = joinX - 5 - addW;
 
-                String liveStr = ps.online
-                        ? (ps.playersOnline + "/" + ps.playersMax + " · " + ps.latencyMs + "ms")
-                        : (ps.pinging ? "Pinging..." : "Offline");
-                int liveCol = ps.online ? t.success : (ps.pinging ? t.warning : t.muted);
+                String playersStr = (ps.online() >= 0 && ps.max() > 0)
+                        ? (ps.online() + "/" + ps.max())
+                        : (ps.online() >= 0 ? String.valueOf(ps.online()) : "Online");
+                String liveStr = isOnline
+                        ? (playersStr + " · " + ps.latencyMs() + "ms")
+                        : (isPending ? "Pinging..." : "Offline");
+                int liveCol = isOnline ? t.success : (isPending ? t.warning : t.muted);
                 int liveW = GuiUtil.smallWidth(liveStr);
                 int nameRightMax = addX - 10 - liveW;
                 int catW = GuiUtil.smallWidth(e.category()) + 10;
@@ -2271,7 +2276,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         int vanX = gx + gw - vanW;
         int refX = vanX - 5 - refW;
         if (GuiUtil.hover(mx, my, refX, actionY, refW, 18)) {
-            ServerDirectory.refreshAll();
+            ServerDirectory.refreshAll(ServerDirectory.filter(selectedServerCategory, searchQuery));
             showToast("Refreshing server ping status...");
             return true;
         }
