@@ -1242,7 +1242,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                 }
                 : new String[][]{
                         {"Custom Cape", CapeManager.enabled() ? "Equipped" : "Disabled", "toggle"},
-                        {"Browse Custom Cape", isPro ? "Local PNG or GIF" : "Local PNG (GIF = PRO)", "browse"},
+                        {"Browse Custom Cape", "Local PNG or GIF · Free", "browse"},
                         {"Import URL", isPro ? "From clipboard" : "Requires LowCore PRO", "url"},
                         {"Sync Launcher", "Reload from app", "launcher"},
                         {"Capes Folder", "Open local directory", "folder"},
@@ -1267,7 +1267,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.fillRounded(ctx, tx + 6, ty + 6, tileW - 12, bandH, 6, bandFill);
             String badgeTxt = switch (tiles[i][2]) {
                 case "toggle" -> (isSkins ? SkinManager.enabled() : CapeManager.enabled()) ? "ACTIVE" : "OFF";
-                case "browse" -> isSkins ? "PNG SKIN" : (isPro ? "PNG / GIF" : "PNG FREE");
+                case "browse" -> isSkins ? "PNG SKIN" : "PNG / GIF";
                 case "launcher" -> "LAUNCHER";
                 case "url" -> isPro ? "HTTP URL" : "PRO";
                 case "folder" -> "OPEN DIR";

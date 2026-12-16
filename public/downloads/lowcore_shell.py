@@ -104,6 +104,7 @@ from ui.shell_overlays import (
     NotificationsDrawer,
     RoundedShellFrame,
     SmoothAnimatedStack,
+    has_active_dropdown_popup,
 )
 
 DISCORD_INVITE_URL = "https://discord.gg/VK8eZZY8T7"
@@ -2125,32 +2126,84 @@ class SmoothNavTab(QPushButton):
         self._icon_kind = icon_kind
         self._has_arrow = has_arrow
         self._popup_open = False
+        self._icon_only = False
+        self._full_tooltip = ""
         self._icon_px = 13
         self._text_col = "#F8FAFC"
         self._sub_col = "#8B98A9"
         self._active = False
         self._underline = 0.0
+        self._hover_val = 0.0
+        self._chev_val = 0.0
+        self._badge_count = 0
+        self._suppress_reopen_until = 0.0
+        self._last_close_ts = 0.0
+
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(170)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._on_anim)
+
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(140)
+        self._hover_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._hover_anim.valueChanged.connect(self._on_hover_anim)
+
+        self._chev_anim = QVariantAnimation(self)
+        self._chev_anim.setDuration(150)
+        self._chev_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._chev_anim.valueChanged.connect(self._on_chev_anim)
+
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFont(_make_font(9, 600))
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setFixedHeight(38)
         self.setFlat(True)
         self.setStyleSheet("background: transparent; border: none;")
 
-    def sizeHint(self) -> QSize:
+    def setToolTip(self, tip: str) -> None:  # type: ignore[override]
+        self._full_tooltip = str(tip or "")
+        super().setToolTip(self._full_tooltip)
+
+    def set_badge_count(self, count: int) -> None:
+        c = max(0, int(count or 0))
+        if c == self._badge_count:
+            return
+        self._badge_count = c
+        self.updateGeometry()
+        self.update()
+
+    def expanded_width(self) -> int:
         lines = [ln for ln in self.text().split("\n") if ln] or [self.text()]
         multi = len(lines) > 1
         fm = QFontMetrics(_make_font(8 if multi else 9, 700))
         tw = max(fm.horizontalAdvance(ln) for ln in lines)
-        arrow_w = 13 if self._has_arrow else 0
+        arrow_w = 16 if self._has_arrow else 0
+        badge_w = 16 if self._badge_count > 0 else 0
         if self._icon_kind:
-            w = self._icon_px + 5 + tw + arrow_w + 16
+            w = self._icon_px + 5 + tw + arrow_w + badge_w + 16
         else:
-            w = tw + arrow_w + 18
-        return QSize(max(48, w), 38)
+            w = tw + arrow_w + badge_w + 16
+        return max(48, w)
+
+    def set_icon_only(self, icon_only: bool) -> None:
+        want = bool(icon_only and self._icon_kind)
+        if want == self._icon_only:
+            return
+        self._icon_only = want
+        if self._icon_only:
+            lbl = " ".join(self.text().split())
+            super().setToolTip(self._full_tooltip or lbl)
+        else:
+            super().setToolTip(self._full_tooltip)
+        self.updateGeometry()
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        if self._icon_only and self._icon_kind:
+            return QSize(50 if self._has_arrow else (44 if self._badge_count > 0 else 38), 38)
+        return QSize(self.expanded_width(), 38)
 
     def minimumSizeHint(self) -> QSize:
         return self.sizeHint()
@@ -2162,7 +2215,23 @@ class SmoothNavTab(QPushButton):
         self.update()
 
     def set_popup_open(self, opened: bool) -> None:
-        self._popup_open = bool(opened)
+        opened = bool(opened)
+        if not opened:
+            self.setDown(False)
+            try:
+                if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+                    self._hover_anim.stop()
+                    self._hover_val = 0.0
+            except Exception:
+                pass
+        if self._popup_open == opened:
+            self.update()
+            return
+        self._popup_open = opened
+        self._chev_anim.stop()
+        self._chev_anim.setStartValue(self._chev_val)
+        self._chev_anim.setEndValue(1.0 if opened else 0.0)
+        self._chev_anim.start()
         self.update()
 
     def set_active(self, active: bool) -> None:
@@ -2179,68 +2248,146 @@ class SmoothNavTab(QPushButton):
         self._underline = float(val)
         self.update()
 
+    def _on_hover_anim(self, val: Any) -> None:
+        self._hover_val = float(val)
+        self.update()
+
+    def _on_chev_anim(self, val: Any) -> None:
+        self._chev_val = float(val)
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._hover_val)
+        self._hover_anim.setEndValue(1.0)
+        self._hover_anim.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._hover_val)
+        self._hover_anim.setEndValue(0.0)
+        self._hover_anim.start()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if self._has_arrow and event.button() == Qt.MouseButton.LeftButton:
+            now = time.monotonic()
+            if now < max(self._suppress_reopen_until, self._last_close_ts + 0.12):
+                self._suppress_reopen_until = 0.0
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         r = self.rect()
         hovered = self.underMouse()
-        if hovered and not self._active:
-            p.setPen(Qt.PenStyle.NoPen)
+        mix = max(self._hover_val, 1.0 if self._popup_open else 0.0)
+
+        if mix > 0.01 and (not self._active or self._has_arrow):
             if self._hover_accent:
-                p.setBrush(_hex_to_qcolor(self._hover_accent, 36))
+                fill_c = _hex_to_qcolor(self._hover_accent, int(36 * mix))
             else:
-                p.setBrush(_hex_to_qcolor(self._text_col, 16))
-            p.drawRoundedRect(r.adjusted(1, 5, -1, -5), 8, 8)
+                fill_c = _hex_to_qcolor(self._text_col, int(18 * mix))
+            p.setBrush(fill_c)
+            if self._has_arrow:
+                bd_col = _hex_to_qcolor(self._accent, int(170 * mix)) if self._popup_open else _hex_to_qcolor(self._text_col, int(38 * mix))
+                p.setPen(QPen(bd_col, 1.1))
+            else:
+                p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(QRectF(r).adjusted(1.5, 4.0, -1.5, -4.0), 8.5, 8.5)
 
         if self._active:
             txt_col_str = self._text_col
             ico_col_str = self._accent
-        elif hovered:
+        elif hovered or self._popup_open:
             txt_col_str = self._text_col
-            ico_col_str = self._hover_accent or self._text_col
+            ico_col_str = self._accent if self._popup_open else (self._hover_accent or self._text_col)
         else:
             txt_col_str = self._sub_col
             ico_col_str = self._hover_accent if (self._hover_accent and self._icon_kind == "discord") else self._sub_col
 
-        lines = [ln for ln in self.text().split("\n") if ln] or [self.text()]
-        multi = len(lines) > 1
-        font = _make_font(8 if multi else 9, 700 if (self._active or self._popup_open) else 600)
-        p.setFont(font)
-        p.setPen(QColor(txt_col_str))
-
-        arrow_w = 11 if self._has_arrow else 0
-        if self._icon_kind:
-            fm = QFontMetrics(font)
-            tw = max(fm.horizontalAdvance(ln) for ln in lines)
-            gap = 5
-            total_w = self._icon_px + gap + tw + (4 + arrow_w if arrow_w else 0)
-            start_x = (r.width() - total_w) / 2.0
-            ico_y = (r.height() - self._icon_px) / 2.0
-            pm = make_vector_pixmap(self._icon_kind, ico_col_str, self._icon_px)
-            p.drawPixmap(QRectF(start_x, ico_y, self._icon_px, self._icon_px), pm, QRectF(pm.rect()))
-            txt_rect = QRectF(start_x + self._icon_px + gap, 1.0 if multi else 0.0, tw + 4.0, float(r.height()) - (3.0 if multi else 0.0))
-            p.drawText(txt_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
+        if self._icon_only and self._icon_kind:
+            ico_sz = 16
             if self._has_arrow:
-                ax = start_x + self._icon_px + gap + tw + 6.0
-                ay = r.height() / 2.0 + (-1.5 if not self._popup_open else 1.5)
-                dy = 3.2 if not self._popup_open else -3.2
-                ap = QPainterPath()
-                ap.moveTo(ax - 3.2, ay)
-                ap.lineTo(ax, ay + dy)
-                ap.lineTo(ax + 3.2, ay)
+                total_w = ico_sz + 14
+                start_x = (r.width() - total_w) / 2.0
+                ico_y = (r.height() - ico_sz) / 2.0
+                pm = make_vector_pixmap(self._icon_kind, ico_col_str, ico_sz)
+                p.drawPixmap(QRectF(start_x, ico_y, ico_sz, ico_sz), pm, QRectF(pm.rect()))
+                ax = start_x + ico_sz + 8.0
+                ay = r.height() / 2.0
+                p.save()
+                p.translate(ax, ay)
+                p.rotate(180.0 * self._chev_val)
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.setPen(QPen(QColor(ico_col_str), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-                p.drawPath(ap)
+                p.drawLine(QPointF(-3.2, -1.5), QPointF(0.0, 1.7))
+                p.drawLine(QPointF(0.0, 1.7), QPointF(3.2, -1.5))
+                p.restore()
+            else:
+                ico_x = (r.width() - ico_sz) / 2.0
+                ico_y = (r.height() - ico_sz) / 2.0
+                pm = make_vector_pixmap(self._icon_kind, ico_col_str, ico_sz)
+                p.drawPixmap(QRectF(ico_x, ico_y, ico_sz, ico_sz), pm, QRectF(pm.rect()))
         else:
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.text())
+            lines = [ln for ln in self.text().split("\n") if ln] or [self.text()]
+            multi = len(lines) > 1
+            font = _make_font(8 if multi else 9, 700 if (self._active or self._popup_open) else 600)
+            p.setFont(font)
+            p.setPen(QColor(txt_col_str))
+
+            arrow_w = 12 if self._has_arrow else 0
+            if self._icon_kind:
+                fm = QFontMetrics(font)
+                tw = max(fm.horizontalAdvance(ln) for ln in lines)
+                gap = 5
+                total_w = self._icon_px + gap + tw + (4 + arrow_w if arrow_w else 0)
+                badge_pad = 14.0 if self._badge_count > 0 else 0.0
+                start_x = (r.width() - badge_pad - total_w) / 2.0
+                ico_y = (r.height() - self._icon_px) / 2.0
+                pm = make_vector_pixmap(self._icon_kind, ico_col_str, self._icon_px)
+                p.drawPixmap(QRectF(start_x, ico_y, self._icon_px, self._icon_px), pm, QRectF(pm.rect()))
+                txt_rect = QRectF(start_x + self._icon_px + gap, 1.0 if multi else 0.0, tw + 4.0, float(r.height()) - (3.0 if multi else 0.0))
+                p.drawText(txt_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
+                if self._has_arrow:
+                    ax = start_x + self._icon_px + gap + tw + 7.5
+                    ay = r.height() / 2.0
+                    p.save()
+                    p.translate(ax, ay)
+                    p.rotate(180.0 * self._chev_val)
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.setPen(QPen(QColor(ico_col_str), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                    p.drawLine(QPointF(-3.2, -1.5), QPointF(0.0, 1.7))
+                    p.drawLine(QPointF(0.0, 1.7), QPointF(3.2, -1.5))
+                    p.restore()
+            else:
+                p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.text())
 
         if self._underline > 0.01:
-            bar_w = max(12.0, (r.width() - 14) * self._underline)
+            bar_w = max(12.0, (r.width() - 12) * self._underline)
             x0 = (r.width() - bar_w) / 2.0
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(_hex_to_qcolor(self._accent))
             p.drawRoundedRect(QRectF(x0, r.height() - 3.2, bar_w, 2.6), 1.3, 1.3)
+
+        if self._badge_count > 0:
+            b_txt = "99+" if self._badge_count > 99 else str(self._badge_count)
+            bf = _make_font(7, 800)
+            bfm = QFontMetrics(bf)
+            bw = max(16.0, float(bfm.horizontalAdvance(b_txt) + 8))
+            bh = 15.0
+            bx = float(r.width()) - bw - 1.5
+            by = 2.0
+            p.setBrush(QColor("#EF4444"))
+            p.setPen(QPen(QColor("#0D1117"), 1.2))
+            p.drawRoundedRect(QRectF(bx, by, bw, bh), bh / 2.0, bh / 2.0)
+            p.setFont(bf)
+            p.setPen(QColor("#FFFFFF"))
+            p.drawText(QRectF(bx, by - 0.3, bw, bh), Qt.AlignmentFlag.AlignCenter, b_txt)
         p.end()
 
 
@@ -4997,6 +5144,7 @@ class LowCoreShellWindow(QMainWindow):
         self.replay_page: Any = None
         self.premium_page: Any = None
         self.settings_page: Any = None
+        self.support_page: Any = None
         self.onboarding: Any = None
 
         self._drag_pos: Optional[QPoint] = None
@@ -5083,6 +5231,7 @@ class LowCoreShellWindow(QMainWindow):
         QTimer.singleShot(90, self._setup_tray)
         QTimer.singleShot(260, self._maybe_start_first_run_onboarding)
         QTimer.singleShot(650, self._sync_discord_menu_rpc)
+        QTimer.singleShot(900, self._init_support_background_state)
         QTimer.singleShot(1800, self._post_startup_checks)
 
         # Trim OS working set ONLY after window loses focus/minimizes (NEVER while foreground active -> zero lag after 1 min!)
@@ -5183,6 +5332,7 @@ class LowCoreShellWindow(QMainWindow):
             pal.setColor(self.backgroundRole(), QColor("#090C10"))
             self.setPalette(pal)
         self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
         # Old-PC & 720p/768p/150-200% DPI laptop-safe minimum & initial window dimensions
         min_w, min_h = 940, 560
         init_w, init_h = 1340, 780
@@ -5598,10 +5748,9 @@ class LowCoreShellWindow(QMainWindow):
                             cp = cand_fp
                             break
                 if cp and os.path.isfile(cp):
-                    if not (cp.lower().endswith(".gif") and not self._is_premium_user()):
-                        cimg = QImage(cp)
-                        if not cimg.isNull():
-                            cape_img = cimg
+                    cimg = QImage(cp)
+                    if not cimg.isNull():
+                        cape_img = cimg
             meta_fp = os.path.join(cdir, "meta.json")
             if os.path.isfile(meta_fp):
                 with open(meta_fp, "r", encoding="utf-8") as f:
@@ -6054,8 +6203,9 @@ class LowCoreShellWindow(QMainWindow):
         self._premium_slot = self._make_lazy_slot()
         self._settings_slot = self._make_lazy_slot()
         self._replay_slot = self._make_lazy_slot()
+        self._support_slot = self._make_lazy_slot()
 
-        # Indices: 0=Home, 1=Instances, 2=Mod Hub, 3=Wardrobe, 4=Stats, 5=Console, 6=Premium & Donations, 7=Settings, 8=Replays
+        # Indices: 0=Home, 1=Instances, 2=Mod Hub, 3=Wardrobe, 4=Stats, 5=Console, 6=Premium & Donations, 7=Settings, 8=Replays, 9=Contact Us / Support Tickets
         self.stack.addWidget(self.home_page)
         self.stack.addWidget(self._instances_slot)
         self.stack.addWidget(self._modhub_slot)
@@ -6065,6 +6215,7 @@ class LowCoreShellWindow(QMainWindow):
         self.stack.addWidget(self._premium_slot)
         self.stack.addWidget(self._settings_slot)
         self.stack.addWidget(self._replay_slot)
+        self.stack.addWidget(self._support_slot)
         outer.addWidget(self.stack, 1)
 
         # Configure floating Launch-screen Spotify Spinning Vinyl Card visibility & RPC state (Premium-only!)
@@ -6250,6 +6401,76 @@ class LowCoreShellWindow(QMainWindow):
             page.apply_language()
         return self.settings_page
 
+    def _init_support_background_state(self) -> None:
+        try:
+            ticket_path = os.path.join(self.cfg.config_dir, "active_ticket.json")
+            if os.path.isfile(ticket_path):
+                page = self._ensure_support_page()
+                if page is not None and getattr(page, "_active_ticket", None) is not None:
+                    status = str(page._active_ticket.get("status") or "open").lower()
+                    if status != "closed":
+                        QTimer.singleShot(250, lambda p=page: p._poll_messages(initial=False))
+        except Exception:
+            pass
+
+    def _on_support_unread_changed(self, count: int) -> None:
+        c = max(0, int(count or 0))
+        if hasattr(self, "contact_btn"):
+            self.contact_btn.set_badge_count(c)
+            base_tip = self._tr("ui_tip_contact", "Support Tickets & Contact LowCore Support")
+            if c > 0:
+                self.contact_btn.setToolTip(f"{base_tip} ({c} unread)")
+            else:
+                self.contact_btn.setToolTip(base_tip)
+            self._sync_responsive_nav()
+
+    def _show_support_desktop_notification(self, title: str, message: str) -> None:
+        tray = getattr(self, "tray", None)
+        if tray is None:
+            try:
+                if QSystemTrayIcon.isSystemTrayAvailable():
+                    self._setup_tray()
+                    tray = getattr(self, "tray", None)
+            except Exception:
+                tray = None
+        if tray is not None:
+            try:
+                tray.showMessage(
+                    str(title or "LowCore Support"),
+                    str(message or "New reply from LowCore Support staff."),
+                    QSystemTrayIcon.MessageIcon.Information,
+                    5000,
+                )
+                return
+            except Exception:
+                pass
+        if self.isVisible() and not self.isMinimized():
+            self._show_toast(f"{title}: {message}")
+
+    def _ensure_support_page(self) -> Any:
+        if self.support_page is None:
+            from ui.support_tickets_view import SupportTicketsView
+            page = SupportTicketsView(
+                cfg_mgr=self.cfg,
+                theme=self._theme,
+                icon_fn=make_vector_pixmap,
+                logo_fn=load_lowcore_logo,
+                get_active_account=lambda: _cfg_get_active_account(self.cfg),
+                get_active_instance=self._current_instance,
+                get_instances=lambda: self._instances,
+                base_dir=self.base_dir,
+                show_modal_fn=self.modal.show_message,
+            )
+            page.toast_requested.connect(self._show_toast)
+            page.support_email_requested.connect(self._open_contact_modal)
+            page.unread_count_changed.connect(self._on_support_unread_changed)
+            page.staff_reply_notification.connect(self._show_support_desktop_notification)
+            self._support_slot.layout().addWidget(page)
+            self.support_page = page
+            page.apply_language()
+            self._on_support_unread_changed(getattr(page, "_unread_staff_count", 0))
+        return self.support_page
+
     def _ensure_onboarding(self) -> Any:
         if self.onboarding is None:
             from ui.onboarding_overlay import FirstRunOnboardingOverlay
@@ -6274,12 +6495,14 @@ class LowCoreShellWindow(QMainWindow):
     def _build_title_bar(self) -> QWidget:
         bar = QFrame()
         bar.setObjectName("titleBar")
-        bar.setFixedHeight(60)
+        bar.setFixedHeight(62)
         lay = QHBoxLayout(bar)
-        lay.setContentsMargins(16, 0, 12, 0)
+        lay.setContentsMargins(16, 12, 12, 0)
         lay.setSpacing(6)
 
         brand_wrap = QWidget()
+        self._brand_wrap = brand_wrap
+        self._compact_nav_active = False
         brand_l = QHBoxLayout(brand_wrap)
         brand_l.setContentsMargins(0, 0, 0, 0)
         brand_l.setSpacing(9)
@@ -6363,8 +6586,8 @@ class LowCoreShellWindow(QMainWindow):
             self._accent,
             icon_kind="mail",
         )
-        self.contact_btn.setToolTip("Contact LowCore Support")
-        self.contact_btn.clicked.connect(self._open_contact_modal)
+        self.contact_btn.setToolTip("Support Tickets & Contact LowCore Support")
+        self.contact_btn.clicked.connect(lambda: self._switch_tab(9))
         lay.addWidget(self.contact_btn)
 
         self.discord_nav_btn = IconTileButton(
@@ -7693,6 +7916,8 @@ class LowCoreShellWindow(QMainWindow):
             self.premium_page.set_theme(t)
         if self.settings_page is not None:
             self.settings_page.set_theme(t)
+        if self.support_page is not None:
+            self.support_page.set_theme(t)
         if hasattr(self, "launch_bar"):
             self.launch_bar.set_theme_colors(t, rgb_stops=self._rgb_stops)
         self.modal.set_theme(t)
@@ -7742,6 +7967,7 @@ class LowCoreShellWindow(QMainWindow):
             self.logo_lbl.setPixmap(load_lowcore_logo(36, christmas=use_xmas))
         if hasattr(self, "holiday_pill"):
             self.holiday_pill.setVisible(use_xmas)
+        self._sync_responsive_nav()
         if hasattr(self, "christmas_lights"):
             self.christmas_lights.set_radius(rad)
             self.christmas_lights.set_active(
@@ -8048,10 +8274,17 @@ class LowCoreShellWindow(QMainWindow):
         now = time.monotonic()
         if self._tools_popup is not None and self._tools_popup.isVisible():
             self._tools_suppress_until = now + 0.30
+            self.tools_nav_btn.setDown(False)
             self._tools_popup.close()
             return
-        if now < self._tools_suppress_until:
+        sup_until = max(
+            self._tools_suppress_until,
+            getattr(self.tools_nav_btn, "_suppress_reopen_until", 0.0),
+            getattr(self.tools_nav_btn, "_last_close_ts", 0.0) + 0.12,
+        )
+        if now < sup_until:
             self._tools_suppress_until = 0.0
+            self.tools_nav_btn._suppress_reopen_until = 0.0
             return
 
         pop = AnimatedDropdownPopup(self._theme, self.tools_nav_btn)
@@ -8073,7 +8306,7 @@ class LowCoreShellWindow(QMainWindow):
         self._tools_popup = pop
         self.tools_nav_btn.set_popup_open(True)
         anchor = self.tools_nav_btn.mapToGlobal(QPoint(0, self.tools_nav_btn.height()))
-        pop.open_animated(anchor, max(168, self.tools_nav_btn.width() + 44), target_h)
+        pop.open_animated(anchor, max(168, self.tools_nav_btn.expanded_width() + 44), target_h)
 
     def _open_discord_community(self) -> None:
         webbrowser.open(DISCORD_INVITE_URL)
@@ -8109,8 +8342,8 @@ class LowCoreShellWindow(QMainWindow):
     def _open_premium_duration_picker(self) -> None:
         self._switch_tab(6)
         page = self._ensure_premium_page()
-        if hasattr(page, "focus_pro_durations"):
-            QTimer.singleShot(80, page.focus_pro_durations)
+        if hasattr(page, "focus_donations_section"):
+            QTimer.singleShot(80, page.focus_donations_section)
 
     def prompt_pro_required(self, feature_name: str, detail: str = "") -> None:
         desc = f"{detail}\n\n" if detail else ""
@@ -8119,15 +8352,14 @@ class LowCoreShellWindow(QMainWindow):
             body=(
                 f"This requires LowCore Pro ({feature_name}).\n\n"
                 f"{desc}"
-                "Reminder: If you want LowCore Pro features, select a Pro duration "
-                "(1 Month, 3 Months, 6 Months, or Lifetime) in the Premium & Donations tab."
+                "You can unlock LowCore Pro via Patreon or Discord #paid-donations in the Premium & Donations tab."
             ),
             icon_kind="lock",
             tone="warn",
             width=500,
             buttons=[
                 ("No Thanks", "secondary", lambda: None),
-                ("Buy LowCore Pro", "primary", self._open_premium_duration_picker),
+                ("Get LowCore Pro", "primary", self._open_premium_duration_picker),
             ],
         )
 
@@ -8187,15 +8419,19 @@ class LowCoreShellWindow(QMainWindow):
             self._ensure_settings_page()
         elif index == 8:
             self._ensure_replay_page()
+        elif index == 9:
+            self._ensure_support_page()
 
         nav_map = getattr(self, "_nav_stack_indices", list(range(len(self.nav_tabs))))
-        if index in nav_map or index in (4, 8, 5):
+        if index in nav_map or index in (4, 8, 5, 9):
             self._prev_tab_before_settings = index
         for i, tab in enumerate(self.nav_tabs):
             tab_stack_idx = nav_map[i] if i < len(nav_map) else i
             tab.set_active(tab_stack_idx == index)
         if hasattr(self, "tools_nav_btn"):
             self.tools_nav_btn.set_active(index in (4, 8, 5))
+        if hasattr(self, "contact_btn"):
+            self.contact_btn.set_active(index == 9)
 
         self.stack.setCurrentIndex(index, animate=animate)
         win_live = self.isActiveWindow() and not self.isMinimized()
@@ -8204,6 +8440,8 @@ class LowCoreShellWindow(QMainWindow):
             self.wardrobe_page.set_window_active(index == 3 and win_live)
         if self.replay_page is not None and hasattr(self.replay_page, "set_tab_active"):
             self.replay_page.set_tab_active(index == 8)
+        if self.support_page is not None and hasattr(self.support_page, "set_tab_active"):
+            self.support_page.set_tab_active(index == 9)
 
         if index == 0:
             if self._home_dirty:
@@ -8325,6 +8563,7 @@ class LowCoreShellWindow(QMainWindow):
                 _on_avatar(pm)
         except Exception:
             pass
+        self._sync_responsive_nav()
 
     def _sync_rgb_engine(self) -> None:
         """Starts or stops the ultra-optimized RGB animation engine whenever the active theme changes."""
@@ -8391,6 +8630,8 @@ class LowCoreShellWindow(QMainWindow):
                 self.nav_tabs[nav_i].set_theme_accent(c1, t.get("text", "#F8FAFC"), t.get("text_sub", "#94A3B8"))
         elif cur in (4, 8, 5) and hasattr(self, "tools_nav_btn"):
             self.tools_nav_btn.set_theme_accent(c1, t.get("text", "#F8FAFC"), t.get("text_sub", "#94A3B8"))
+        elif cur == 9 and hasattr(self, "contact_btn"):
+            self.contact_btn.set_theme_accent(c1, t.get("text", "#F8FAFC"), t.get("text_sub", "#94A3B8"))
 
     def _effective_ram_mb(self, inst: Dict[str, Any]) -> int:
         raw = int(inst.get("ram_mb") or self.cfg.data.get("allocated_ram_mb") or self.cfg.data.get("ram_mb") or 0)
@@ -10524,6 +10765,55 @@ class LowCoreShellWindow(QMainWindow):
         if hasattr(self, "det_btn_reset_art"):
             self.det_btn_reset_art.setText(self._tr("ui_reset_mojang_art", "Reset to Mojang Default"))
 
+    def _sync_responsive_nav(self) -> None:
+        if not hasattr(self, "nav_tabs"):
+            return
+        tabs: List[SmoothNavTab] = list(self.nav_tabs)
+        if hasattr(self, "tools_nav_btn"):
+            tabs.append(self.tools_nav_btn)
+        if hasattr(self, "contact_btn"):
+            tabs.append(self.contact_btn)
+        if not tabs:
+            return
+
+        brand_w = 0
+        if hasattr(self, "_brand_wrap"):
+            if hasattr(self, "logo_lbl") and hasattr(self, "wordmark_lbl"):
+                brand_w = self.logo_lbl.width() + 9 + self.wordmark_lbl.sizeHint().width()
+                if hasattr(self, "holiday_pill") and not self.holiday_pill.isHidden():
+                    brand_w += 9 + self.holiday_pill.sizeHint().width()
+            else:
+                brand_w = self._brand_wrap.sizeHint().width()
+
+        nav_wrap_tabs = list(self.nav_tabs)
+        if hasattr(self, "tools_nav_btn"):
+            nav_wrap_tabs.append(self.tools_nav_btn)
+        nav_wrap_w = sum(t.expanded_width() for t in nav_wrap_tabs) + max(0, len(nav_wrap_tabs) - 1) * 6
+        contact_w = self.contact_btn.expanded_width() if hasattr(self, "contact_btn") else 0
+
+        right_widgets = [
+            getattr(self, attr, None)
+            for attr in ("discord_nav_btn", "btn_alerts", "btn_settings", "profile_chip", "btn_min", "btn_max", "btn_close")
+        ]
+        visible_right = [w for w in right_widgets if w is not None and not w.isHidden()]
+        right_w = sum(w.sizeHint().width() for w in visible_right) + 1
+
+        top_gaps = (2 + len(visible_right) + (1 if hasattr(self, "contact_btn") else 0) + 1) * 6
+        needed_w = 28 + brand_w + nav_wrap_w + contact_w + right_w + top_gaps + 16
+        cur_w = self.title_bar.width() if (hasattr(self, "title_bar") and self.title_bar.width() > 0) else self.width()
+
+        if self._compact_nav_active:
+            compact = cur_w < (needed_w + 20)
+        else:
+            compact = cur_w < needed_w
+
+        if compact != self._compact_nav_active:
+            self._compact_nav_active = compact
+            for t in tabs:
+                t.set_icon_only(compact)
+            if hasattr(self, "title_bar") and self.title_bar.layout() is not None:
+                self.title_bar.layout().activate()
+
     def _apply_language_texts(self, refresh_views: bool = True) -> None:
         i18n_mod = _get_i18n_mod()
         if i18n_mod is None:
@@ -10561,6 +10851,7 @@ class LowCoreShellWindow(QMainWindow):
                 self.contact_btn.setText(self._tr("ui_nav_contact", "Contact Us"))
                 self.contact_btn.setToolTip(self._tr("ui_tip_contact", "Contact LowCore Support"))
                 self.contact_btn.updateGeometry()
+            self._sync_responsive_nav()
             if hasattr(self, "btn_alerts"):
                 self.btn_alerts.setToolTip(self._tr("ui_tip_notifications", "Notifications & Changelog"))
             if hasattr(self, "btn_settings"):
@@ -10610,6 +10901,8 @@ class LowCoreShellWindow(QMainWindow):
                 self.premium_page.apply_language()
             if self.settings_page is not None:
                 self.settings_page.apply_language()
+            if self.support_page is not None:
+                self.support_page.apply_language()
         except Exception:
             pass
 
@@ -10727,9 +11020,23 @@ class LowCoreShellWindow(QMainWindow):
         self._resize_start_geom = None
         if self._last_cursor_edges != Qt.Edge(0):
             self._last_cursor_edges = Qt.Edge(0)
-            self.unsetCursor()
+            self.setCursor(Qt.CursorShape.ArrowCursor)
         if had_state and self._is_resizing:
             self._resize_settle_timer.start()
+
+    def _refresh_cursor_after_popup(self) -> None:
+        self._cancel_window_resize_drag()
+        if QApplication.activePopupWidget() is None and not has_active_dropdown_popup():
+            try:
+                hovered = QApplication.widgetAt(QCursor.pos())
+                self.setCursor(AnimatedDropdownPopup._resolve_target_cursor_shape(hovered))
+            except Exception:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+            try:
+                while QApplication.overrideCursor() is not None:
+                    QApplication.restoreOverrideCursor()
+            except Exception:
+                pass
 
     def _is_interactive_target(self, w: Any) -> bool:
         cur = w
@@ -10797,7 +11104,7 @@ class LowCoreShellWindow(QMainWindow):
     def eventFilter(self, watched: Any, event: Any) -> bool:
         et = event.type()
         if et in (QEvent.Type.MouseButtonRelease, QEvent.Type.WindowDeactivate, QEvent.Type.Hide):
-            if self._resize_edges != Qt.Edge(0) or self._drag_pos is not None:
+            if self._resize_edges != Qt.Edge(0) or self._drag_pos is not None or self._last_cursor_edges != Qt.Edge(0):
                 self._cancel_window_resize_drag()
             return False
         if et not in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
@@ -10807,6 +11114,7 @@ class LowCoreShellWindow(QMainWindow):
                 return False
             if (
                 QApplication.activePopupWidget() is not None
+                or has_active_dropdown_popup()
                 or (hasattr(self, "modal") and self.modal.isVisible())
                 or (hasattr(self, "notif_drawer") and self.notif_drawer.isVisible())
             ):
@@ -10837,13 +11145,13 @@ class LowCoreShellWindow(QMainWindow):
                 if self.isMaximized() or (event.buttons() & Qt.MouseButton.LeftButton):
                     if self._last_cursor_edges != Qt.Edge(0):
                         self._last_cursor_edges = Qt.Edge(0)
-                        self.unsetCursor()
+                        self.setCursor(Qt.CursorShape.ArrowCursor)
                     return False
 
                 if self._is_interactive_target(watched):
                     if self._last_cursor_edges != Qt.Edge(0):
                         self._last_cursor_edges = Qt.Edge(0)
-                        self.unsetCursor()
+                        self.setCursor(Qt.CursorShape.ArrowCursor)
                     return False
                 gpos = event.globalPosition().toPoint()
                 geom = self.geometry()
@@ -10863,7 +11171,7 @@ class LowCoreShellWindow(QMainWindow):
                     if edges != Qt.Edge(0):
                         self.setCursor(self._cursor_for_edges(edges))
                     else:
-                        self.unsetCursor()
+                        self.setCursor(Qt.CursorShape.ArrowCursor)
 
             elif et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
                 gpos = event.globalPosition().toPoint()
@@ -11077,12 +11385,14 @@ class LowCoreShellWindow(QMainWindow):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self._sync_responsive_nav()
         if hasattr(self, "christmas_lights") and (self.christmas_lights.isVisible() or ThemeManager.should_use_christmas_logo(self._active_theme_name)):
             self.christmas_lights.sync_bounds()
             QTimer.singleShot(0, self.christmas_lights.sync_bounds)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._sync_responsive_nav()
         self._begin_resize_guard()
         if hasattr(self, "christmas_lights") and self.christmas_lights.isVisible():
             self.christmas_lights.sync_bounds()
@@ -11122,6 +11432,8 @@ class LowCoreShellWindow(QMainWindow):
                 self.christmas_lights.set_window_active(win_live)
             if self.wardrobe_page is not None:
                 self.wardrobe_page.set_window_active(win_live and self.stack.currentIndex() == 3)
+            if win_live and self.support_page is not None and self.stack.currentIndex() == 9 and hasattr(self.support_page, "on_window_activated"):
+                self.support_page.on_window_activated()
             if not win_live:
                 self._cancel_window_resize_drag()
                 if self._rgb_timer.isActive():
@@ -11143,6 +11455,8 @@ class LowCoreShellWindow(QMainWindow):
                 self.christmas_lights.set_window_active(win_live)
             if self.wardrobe_page is not None:
                 self.wardrobe_page.set_window_active(win_live and self.stack.currentIndex() == 3)
+            if win_live and self.support_page is not None and self.stack.currentIndex() == 9 and hasattr(self.support_page, "on_window_activated"):
+                self.support_page.on_window_activated()
             if not win_live:
                 self._cancel_window_resize_drag()
                 if self._rgb_timer.isActive():
@@ -11156,7 +11470,7 @@ class LowCoreShellWindow(QMainWindow):
                     self._rgb_timer.start()
 
     def mousePressEvent(self, event) -> None:
-        if QApplication.activePopupWidget() is not None:
+        if QApplication.activePopupWidget() is not None or has_active_dropdown_popup():
             self._cancel_window_resize_drag()
             super().mousePressEvent(event)
             return
@@ -11174,7 +11488,8 @@ class LowCoreShellWindow(QMainWindow):
                 self._resize_start_pos = event.globalPosition().toPoint()
                 self._resize_start_geom = self.geometry()
                 return
-            if pos.y() <= 60:
+            tb_h = self.title_bar.height() if hasattr(self, "title_bar") else 62
+            if pos.y() <= tb_h:
                 self._cancel_window_resize_drag()
                 wh = self.windowHandle()
                 if not self.isMaximized() and wh is not None and wh.startSystemMove():
@@ -11206,7 +11521,8 @@ class LowCoreShellWindow(QMainWindow):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
-        if event.position().y() <= 60 and not self._is_interactive_target(self.childAt(event.position().toPoint())):
+        tb_h = self.title_bar.height() if hasattr(self, "title_bar") else 62
+        if event.position().y() <= tb_h and not self._is_interactive_target(self.childAt(event.position().toPoint())):
             self._cancel_window_resize_drag()
             self._toggle_maximize()
         super().mouseDoubleClickEvent(event)
@@ -11235,6 +11551,7 @@ class LowCoreShellWindow(QMainWindow):
             (getattr(self, "wardrobe_page", None), "shutdown_workers"),
             (getattr(self, "replay_page", None), "shutdown_workers"),
             (getattr(self, "settings_page", None), "shutdown_workers"),
+            (getattr(self, "support_page", None), "shutdown_workers"),
             (getattr(self, "onboarding", None), "shutdown_workers"),
             (getattr(self, "modal", None), "shutdown_workers"),
         ):

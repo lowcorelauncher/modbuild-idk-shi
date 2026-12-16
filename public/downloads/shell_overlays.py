@@ -4,16 +4,19 @@ futurestic city say gex
 
 from __future__ import annotations
 
+import ctypes
 from functools import lru_cache
 import math
 import os
 import random
+import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
+    QParallelAnimationGroup,
     QPoint,
     QPointF,
     QPropertyAnimation,
@@ -27,6 +30,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QColor,
+    QCursor,
     QFont,
     QFontMetrics,
     QIcon,
@@ -222,7 +226,7 @@ class ChristmasLightsOverlay(QWidget):
         self._enabled: bool = False
         self._window_live: bool = True
         self._phase: float = 0.0
-        self._band_h: int = 24
+        self._band_h: int = 17
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -337,12 +341,12 @@ class ChristmasLightsOverlay(QWidget):
             x0 = start_x + s * swag_w
             x1 = x0 + swag_w
             xm = (x0 + x1) * 0.5
-            sag_y = 14.5 if (s % 2 == 0) else 12.0
-            wire_path.quadTo(xm, sag_y, x1, 2.5)
+            sag_y = 9.5 if (s % 2 == 0) else 7.5
+            wire_path.quadTo(xm, sag_y, x1, 2.0)
             for t_pos in (0.28, 0.52, 0.76):
                 mt = 1.0 - t_pos
                 bx = (mt * mt * x0) + (2.0 * mt * t_pos * xm) + (t_pos * t_pos * x1)
-                by = (mt * mt * 2.2) + (2.0 * mt * t_pos * sag_y) + (t_pos * t_pos * 2.5)
+                by = (mt * mt * 1.8) + (2.0 * mt * t_pos * sag_y) + (t_pos * t_pos * 2.0)
                 bulbs.append((bx, by, idx))
                 idx += 1
 
@@ -355,8 +359,8 @@ class ChristmasLightsOverlay(QWidget):
             hx = self._BULB_HEX[bi % len(self._BULB_HEX)]
             c = QColor(hx)
             pulse = 0.62 + 0.38 * math.sin(self._phase + bi * 1.15)
-            glow_r = 7.5 + 3.0 * pulse
-            g = QRadialGradient(QPointF(bx, by + 4.2), glow_r)
+            glow_r = 5.5 + 2.2 * pulse
+            g = QRadialGradient(QPointF(bx, by + 3.4), glow_r)
             g.setColorAt(0.0, QColor(c.red(), c.green(), c.blue(), int(155 * pulse)))
             g.setColorAt(0.50, QColor(c.red(), c.green(), c.blue(), int(55 * pulse)))
             g.setColorAt(1.0, QColor(c.red(), c.green(), c.blue(), 0))
@@ -642,6 +646,19 @@ class SmoothAnimatedStack(QStackedWidget):
 # Sleek Animated Dropdown (Replaces Native QComboBox Everywhere)
 # ---------------------------------------------------------------------------
 
+_ACTIVE_DROPDOWN_POPUPS: List["_AnimatedDropdownPopup"] = []
+
+
+def has_active_dropdown_popup() -> bool:
+    for p in list(_ACTIVE_DROPDOWN_POPUPS):
+        try:
+            if p is not None and p.isVisible():
+                return True
+        except Exception:
+            pass
+    return False
+
+
 class _AnimatedDropdownPopup(QFrame):
     """Frameless rounded translucent dropdown popup with smooth slide-down expansion."""
 
@@ -651,14 +668,19 @@ class _AnimatedDropdownPopup(QFrame):
     def __init__(self, theme: Dict[str, Any], parent: Optional[QWidget] = None):
         super().__init__(
             parent,
-            Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus,
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self._owner = parent
         self._theme = _merge_theme(theme)
-        self._open_anim: Optional[QPropertyAnimation] = None
+        self._open_anim: Optional[Any] = None
         self._buttons: List[QPushButton] = []
+        self._filter_installed = False
+        self._closed_emitted = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -683,12 +705,12 @@ class _AnimatedDropdownPopup(QFrame):
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        r = QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75)
+        r = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
         bg = _col(self._theme["dropdown_popup_bg"], 250)
         bd = _col(self._theme["border"], 220)
         p.setBrush(bg)
         p.setPen(QPen(bd, 1.2))
-        p.drawRoundedRect(r, 12.0, 12.0)
+        p.drawRoundedRect(r, 11.0, 11.0)
         p.end()
 
     def populate(
@@ -712,6 +734,7 @@ class _AnimatedDropdownPopup(QFrame):
         for idx, (label, _data, pix) in enumerate(items):
             safe_lbl = str(label).replace("&", "&&")
             btn = QPushButton(safe_lbl)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFixedHeight(row_h)
             btn.setFont(_sfont(9, 700 if idx == current_idx else 500))
@@ -747,6 +770,31 @@ class _AnimatedDropdownPopup(QFrame):
         target_h = visible_rows * (row_h + 2) + 16
         return target_h
 
+    def _install_global_filter(self) -> None:
+        if self._filter_installed:
+            return
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+            self._filter_installed = True
+        if self not in _ACTIVE_DROPDOWN_POPUPS:
+            _ACTIVE_DROPDOWN_POPUPS.append(self)
+
+    def _remove_global_filter(self) -> None:
+        if self in _ACTIVE_DROPDOWN_POPUPS:
+            try:
+                _ACTIVE_DROPDOWN_POPUPS.remove(self)
+            except ValueError:
+                pass
+        if self._filter_installed:
+            app = QApplication.instance()
+            if app is not None:
+                try:
+                    app.removeEventFilter(self)
+                except Exception:
+                    pass
+            self._filter_installed = False
+
     def _pick(self, idx: int) -> None:
         self.item_selected.emit(idx)
         self.close()
@@ -759,7 +807,121 @@ class _AnimatedDropdownPopup(QFrame):
         except Exception:
             pass
 
+    @staticmethod
+    def _resolve_target_cursor_shape(widget: Any) -> Qt.CursorShape:
+        cur = widget
+        depth = 0
+        while cur is not None and depth < 8:
+            try:
+                shape = cur.cursor().shape()
+                if shape != Qt.CursorShape.ArrowCursor:
+                    return shape
+                if isinstance(cur, QLineEdit):
+                    return Qt.CursorShape.IBeamCursor
+                if isinstance(cur, QPushButton):
+                    return Qt.CursorShape.PointingHandCursor
+            except Exception:
+                pass
+            try:
+                cur = cur.parentWidget()
+            except Exception:
+                break
+            depth += 1
+        return Qt.CursorShape.ArrowCursor
+
+    @classmethod
+    def _restore_cursor_after_popup(cls, owner_win: Any = None) -> None:
+        try:
+            if QApplication.activePopupWidget() is not None or has_active_dropdown_popup():
+                return
+            try:
+                mg = QWidget.mouseGrabber()
+                if mg is not None:
+                    mg.releaseMouse()
+            except Exception:
+                pass
+            while QApplication.overrideCursor() is not None:
+                QApplication.restoreOverrideCursor()
+
+            gpos = QCursor.pos()
+            hovered = QApplication.widgetAt(gpos)
+            target_shape = cls._resolve_target_cursor_shape(hovered)
+
+            if sys.platform == "win32":
+                try:
+                    user32 = ctypes.windll.user32
+                    user32.ReleaseCapture()
+                    idc = 32512  # IDC_ARROW
+                    if target_shape == Qt.CursorShape.PointingHandCursor:
+                        idc = 32649  # IDC_HAND
+                    elif target_shape == Qt.CursorShape.IBeamCursor:
+                        idc = 32513  # IDC_IBEAM
+                    hcur = user32.LoadCursorW(0, idc)
+                    if hcur:
+                        user32.SetCursor(hcur)
+                except Exception:
+                    pass
+
+            QApplication.setOverrideCursor(target_shape)
+            QApplication.restoreOverrideCursor()
+            if owner_win is not None and hasattr(owner_win, "_refresh_cursor_after_popup"):
+                owner_win._refresh_cursor_after_popup()
+        except Exception:
+            pass
+
+    def _cleanup_popup_state(self) -> None:
+        self._remove_global_filter()
+        if self._open_anim is not None:
+            try:
+                self._open_anim.stop()
+            except Exception:
+                pass
+            self._open_anim = None
+        try:
+            mg = QWidget.mouseGrabber()
+            if mg is not None and (mg is self or self.isAncestorOf(mg)):
+                mg.releaseMouse()
+        except Exception:
+            pass
+        for b in self._buttons:
+            try:
+                b.setDown(False)
+                b.unsetCursor()
+            except Exception:
+                pass
+        try:
+            self.unsetCursor()
+        except Exception:
+            pass
+        if self._owner is not None:
+            try:
+                self._owner._last_close_ts = time.monotonic()
+                if hasattr(self._owner, "setDown"):
+                    self._owner.setDown(False)
+                inside = self._owner.rect().contains(self._owner.mapFromGlobal(QCursor.pos()))
+                if not inside and hasattr(self._owner, "_hover"):
+                    if hasattr(self._owner, "_hover_anim"):
+                        self._owner._hover_anim.stop()
+                    self._owner._hover = 0.0
+                if not inside and hasattr(self._owner, "_hover_val"):
+                    if hasattr(self._owner, "_hover_anim"):
+                        self._owner._hover_anim.stop()
+                    self._owner._hover_val = 0.0
+                self._owner.update()
+            except Exception:
+                pass
+        self._clear_host_resize_drag()
+        owner_win = None
+        try:
+            owner_win = self._owner.window() if self._owner is not None else None
+        except Exception:
+            owner_win = None
+        self._restore_cursor_after_popup(owner_win)
+        QTimer.singleShot(0, lambda ow=owner_win: self._restore_cursor_after_popup(ow))
+        QTimer.singleShot(35, lambda ow=owner_win: self._restore_cursor_after_popup(ow))
+
     def open_animated(self, anchor_global: QPoint, width: int, target_h: int) -> None:
+        self._closed_emitted = False
         self._clear_host_resize_drag()
         screen = QApplication.screenAt(anchor_global) or QApplication.primaryScreen()
         avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
@@ -768,51 +930,82 @@ class _AnimatedDropdownPopup(QFrame):
         x = max(avail.left() + 8, min(anchor_global.x(), avail.right() - w - 8))
         y = anchor_global.y() + 4
         if y + h > avail.bottom() - 8:
-            # Flip upward if not enough room below
             y = max(avail.top() + 8, anchor_global.y() - h - 42)
 
         end_rect = QRect(x, y, w, h)
-        self.setGeometry(end_rect)
-        start_pos = QPoint(x, max(avail.top() + 4, y - 6))
-        end_pos = QPoint(x, y)
-        self.move(start_pos)
+        start_h = max(24, int(h * 0.72))
+        start_rect = QRect(x, y, w, start_h)
+        self.setGeometry(start_rect)
+        self.setWindowOpacity(0.0)
+        self._install_global_filter()
         self.show()
+        self.raise_()
 
         if self._open_anim is not None:
             try:
                 self._open_anim.stop()
             except Exception:
                 pass
-        anim = QPropertyAnimation(self, b"pos", self)
-        anim.setDuration(110)
-        anim.setStartValue(start_pos)
-        anim.setEndValue(end_pos)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._open_anim = anim
-        anim.start()
+        grp = QParallelAnimationGroup(self)
+        geom_anim = QPropertyAnimation(self, b"geometry", grp)
+        geom_anim.setDuration(135)
+        geom_anim.setStartValue(start_rect)
+        geom_anim.setEndValue(end_rect)
+        geom_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        if not self.rect().contains(event.pos()):
-            if self._owner is not None:
-                try:
-                    gpos = event.globalPosition().toPoint()
-                    owner_top_left = self._owner.mapToGlobal(QPoint(0, 0))
-                    owner_rect = QRect(owner_top_left, self._owner.size())
-                    if owner_rect.contains(gpos):
-                        self._owner._suppress_reopen_until = time.monotonic() + 0.35
-                except Exception:
-                    pass
-                self._owner._last_close_ts = time.monotonic()
-            self._clear_host_resize_drag()
-            self.close()
-            event.accept()
-            return
-        super().mousePressEvent(event)
+        op_anim = QPropertyAnimation(self, b"windowOpacity", grp)
+        op_anim.setDuration(135)
+        op_anim.setStartValue(0.0)
+        op_anim.setEndValue(1.0)
+        op_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        grp.addAnimation(geom_anim)
+        grp.addAnimation(op_anim)
+        self._open_anim = grp
+        grp.start()
+
+    def eventFilter(self, watched: Any, event: Any) -> bool:
+        try:
+            if not self.isVisible():
+                return False
+            et = event.type()
+            if et in (QEvent.Type.MouseButtonPress, QEvent.Type.NonClientAreaMouseButtonPress):
+                gpos = QCursor.pos()
+                if self.geometry().contains(gpos):
+                    return False
+                if isinstance(watched, QWidget) and (watched is self or self.isAncestorOf(watched)):
+                    return False
+                if self._owner is not None:
+                    try:
+                        owner_tl = self._owner.mapToGlobal(QPoint(0, 0))
+                        owner_rect = QRect(owner_tl, self._owner.size())
+                        if owner_rect.contains(gpos):
+                            self._owner._suppress_reopen_until = time.monotonic() + 0.35
+                        self._owner._last_close_ts = time.monotonic()
+                    except Exception:
+                        pass
+                self.close()
+                return False
+            if et == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                self.close()
+                return True
+            if et == QEvent.Type.ApplicationStateChange:
+                if QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+                    self.close()
+                return False
+            if et in (QEvent.Type.Move, QEvent.Type.Resize, QEvent.Type.Hide):
+                owner_win = self._owner.window() if self._owner is not None else None
+                if owner_win is not None and watched is owner_win:
+                    self.close()
+        except Exception:
+            pass
+        return False
 
     def hideEvent(self, event) -> None:
-        if self._owner is not None:
-            self._owner._last_close_ts = time.monotonic()
-        self._clear_host_resize_drag()
+        self._cleanup_popup_state()
+        if not self._closed_emitted:
+            self._closed_emitted = True
+            self.closed.emit()
         super().hideEvent(event)
 
     def showEvent(self, event) -> None:
@@ -820,10 +1013,10 @@ class _AnimatedDropdownPopup(QFrame):
         super().showEvent(event)
 
     def closeEvent(self, event) -> None:
-        if self._owner is not None:
-            self._owner._last_close_ts = time.monotonic()
-        self._clear_host_resize_drag()
-        self.closed.emit()
+        self._cleanup_popup_state()
+        if not self._closed_emitted:
+            self._closed_emitted = True
+            self.closed.emit()
         super().closeEvent(event)
 
 
@@ -974,17 +1167,37 @@ class AnimatedDropdown(QPushButton):
         except Exception:
             pass
 
+    def _on_popup_closed(self) -> None:
+        self._animate_chevron(False)
+        self.setDown(False)
+        pop = self._popup
+        self._popup = None
+        if pop is not None:
+            try:
+                pop.deleteLater()
+            except Exception:
+                pass
+        try:
+            if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+                self._hover_anim.stop()
+                self._hover = 0.0
+        except Exception:
+            pass
+        self.update()
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self._clear_host_resize_drag()
         if event.button() == Qt.MouseButton.LeftButton:
             if self._popup is not None and self._popup.isVisible():
                 self._suppress_reopen_until = time.monotonic() + 0.35
+                self.setDown(False)
                 self._popup.close()
                 event.accept()
                 return
             now = time.monotonic()
             if now < max(self._suppress_reopen_until, self._last_close_ts + 0.12):
                 self._suppress_reopen_until = 0.0
+                self.setDown(False)
                 event.accept()
                 return
         super().mousePressEvent(event)
@@ -995,15 +1208,17 @@ class AnimatedDropdown(QPushButton):
             return
         if self._popup is not None and self._popup.isVisible():
             self._suppress_reopen_until = time.monotonic() + 0.35
+            self.setDown(False)
             self._popup.close()
             return
         now = time.monotonic()
         if now < max(self._suppress_reopen_until, self._last_close_ts + 0.12):
             self._suppress_reopen_until = 0.0
+            self.setDown(False)
             return
         pop = _AnimatedDropdownPopup(self._theme, self)
         pop.item_selected.connect(self.setCurrentIndex)
-        pop.closed.connect(lambda: self._animate_chevron(False))
+        pop.closed.connect(self._on_popup_closed)
         target_h = pop.populate(self._items, self._idx, self._theme)
         self._popup = pop
         self._animate_chevron(True)

@@ -73,7 +73,7 @@ PATREON_DONATE_URL = (
 
 PRO_PERKS = [
     ("globe", "ui_perk1_t", "ui_perk1_d", "Interactive 3D Minecraft Villages", "Explore live 3D Plains, Snowy, Desert, Taiga, Savanna & Cherry Grove villages with your standing 3D Minecraft character on Home."),
-    ("sparkles", "ui_perk2_t", "ui_perk2_d", "In-Game Cosmetics Studio & .GIF Capes", "Unlock Animated Elytra Cape Sync, 3D Halo/Crown/Wings, Kill & Totem Pop FX, Hit Tint, Chroma Glint & .GIF capes (Replay Mod stays Free!)."),
+    ("sparkles", "ui_perk2_t", "ui_perk2_d", "In-Game Cosmetics Studio", "Unlock Animated Elytra Cape Sync, 3D Halo/Crown/Wings, Kill & Totem Pop FX, Hit Tint & Chroma Glint (.PNG/.GIF Capes + Replay Mod stay Free!)."),
     ("sliders", "ui_perk3_t", "ui_perk3_d", "Totem, Crystal HUDs & LC1 Codes", "Built-in Totem Pop Counter, Crystal Supply HUD & shareable LC1 Profile Codes."),
     ("play", "ui_perk4_t", "ui_perk4_d", "1-Click Server Quick-Launch", "Skip the title screen and connect straight into your favorite multiplayer server."),
     ("bolt", "ui_perk5_t", "ui_perk5_d", "Hardware Auto-Tune & Pro Kits", "Smart automatic RAM, GC, and CPU thread tuning matched to your PC hardware."),
@@ -88,37 +88,30 @@ BADGE_ICON_STYLES: List[str] = [
     "Text Tag",
 ]
 
-PRO_DURATIONS: List[Tuple[str, str, str, str]] = [
-    ("1m", "1 Month", "Flexible monthly access", "Starter"),
-    ("3m", "3 Months", "Most popular pick", "Popular"),
-    ("6m", "6 Months", "Half-year value pass", "Great Value"),
-    ("lifetime", "Lifetime", "Pay once, keep forever", "Best Value"),
-]
-
 STORE_PACKS: List[Dict[str, Any]] = [
     {
         "id": "pro_lifetime",
         "icon": "crown",
         "eyebrow": "FLAGSHIP PASS  •  1-USE LCX KEY",
-        "title": "LowCore PRO Lifetime Pass",
-        "subtitle": "Unlocks every client perk, In-Game Cosmetics Studio, PRO themes, 3D villages, and Horizon permanently on 1 PC.",
+        "title": "LowCore PRO Pass",
+        "subtitle": "Unlocks every client perk, In-Game Cosmetics Studio, PRO themes, 3D villages, and Horizon on 1 PC.",
         "accent": "#F59E0B",
         "included_in_pro": True,
         "cta_label": "Order PRO Key (Discord)",
-        "order_text": "[LowCore Store] Request: LowCore PRO Lifetime Pass (1x LCX Access Key) — Please share #paid-donations checkout details.",
+        "order_text": "[LowCore Store] Request: LowCore PRO Pass (1x LCX Access Key) — Please share #paid-donations checkout details.",
     },
     {
         "id": "cloak_drop",
         "icon": "sparkles",
         "eyebrow": "COSMETICS STUDIO  •  INCLUDED WITH PRO",
-        "title": "In-Game Cosmetics Studio + .GIF Capes",
-        "subtitle": "Unlock Animated Elytra Cape Sync, 3D Halo/Crown/Wings/Companion, Kill & Totem Pop FX, Custom Hit Tint, Chroma Glint & .GIF Capes (Zero-Lag Replay & static .PNG capes stay Free!).",
+        "title": "In-Game Cosmetics Studio",
+        "subtitle": "Unlock Animated Elytra Cape Sync, 3D Halo/Crown/Wings/Companion, Kill & Totem Pop FX, Custom Hit Tint & Chroma Glint (Zero-Lag Replay & .PNG/.GIF capes stay Free!).",
         "accent": "#EC4899",
         "included_in_pro": True,
         "pro_action": "wardrobe",
         "pro_cta": "Open Cosmetics Studio",
         "cta_label": "Get Cosmetics Unlock (Discord)",
-        "order_text": "[LowCore Store] Request: LowCore PRO Key for In-Game Cosmetics Studio & Animated .GIF Capes — #paid-donations.",
+        "order_text": "[LowCore Store] Request: LowCore PRO Key for In-Game Cosmetics Studio — #paid-donations.",
     },
     {
         "id": "sovereign_badge",
@@ -437,9 +430,6 @@ class PremiumTabView(QWidget):
         self._icon_fn = icon_fn
         self._save_cfg = save_cfg_fn
         self._ping_worker: Optional[_ServerPingWorker] = None
-        self._selected_duration: str = str(self.cfg.get("pro_selected_duration", "lifetime") or "lifetime")
-        if self._selected_duration not in {d[0] for d in PRO_DURATIONS}:
-            self._selected_duration = "lifetime"
         self.setObjectName("premiumTabRoot")
 
         outer = QVBoxLayout(self)
@@ -490,46 +480,6 @@ class PremiumTabView(QWidget):
         self._status_pill.setFixedHeight(32)
         hl.addWidget(self._status_pill)
         lay.addWidget(hero)
-
-        # ---- Pro Duration Reminder & Plan Selector ----
-        self._duration_card = QFrame()
-        self._duration_card.setObjectName("premCard")
-        dl_wrap = QVBoxLayout(self._duration_card)
-        dl_wrap.setContentsMargins(20, 16, 20, 16)
-        dl_wrap.setSpacing(10)
-
-        dur_hdr = QHBoxLayout()
-        dur_hdr.setSpacing(8)
-        self._dur_title = QLabel("Select Your LowCore Pro Duration")
-        self._dur_title.setFont(_mfont(13, 800))
-        self._dur_title.setObjectName("cardTitle")
-        dur_hdr.addWidget(self._dur_title, 1)
-        self._dur_active_pill = QLabel("SELECTED: LIFETIME")
-        self._dur_active_pill.setFont(_mfont(8, 800))
-        dur_hdr.addWidget(self._dur_active_pill)
-        dl_wrap.addLayout(dur_hdr)
-
-        self._dur_reminder_lbl = QLabel(
-            "Reminder: If you want LowCore Pro features, select a Pro duration below before requesting or redeeming your LCX access key."
-        )
-        self._dur_reminder_lbl.setFont(_mfont(9, 600))
-        self._dur_reminder_lbl.setObjectName("premStepBox")
-        self._dur_reminder_lbl.setWordWrap(True)
-        dl_wrap.addWidget(self._dur_reminder_lbl)
-
-        dur_row = QHBoxLayout()
-        dur_row.setSpacing(10)
-        self._duration_btns: Dict[str, QPushButton] = {}
-        for dur_id, dur_label, dur_sub, dur_tag in PRO_DURATIONS:
-            db = QPushButton(f"{dur_label}  •  {dur_tag}\n{dur_sub}")
-            db.setCursor(Qt.CursorShape.PointingHandCursor)
-            db.setMinimumHeight(54)
-            db.setFont(_mfont(9, 700))
-            db.clicked.connect(lambda _c=False, d=dur_id: self._select_pro_duration(d))
-            dur_row.addWidget(db, 1)
-            self._duration_btns[dur_id] = db
-        dl_wrap.addLayout(dur_row)
-        lay.addWidget(self._duration_card)
 
         # ---- LowCore Store: Buyable Packs & Upgrades ----
         store_hdr = QHBoxLayout()
@@ -1105,58 +1055,8 @@ class PremiumTabView(QWidget):
     def _scroll_to_donations(self) -> None:
         self._scroll.ensureWidgetVisible(self._don_anchor, 0, 40)
 
-    def focus_pro_durations(self) -> None:
-        self._scroll.ensureWidgetVisible(self._duration_card, 0, 32)
-        self._refresh_duration_ui()
-
-    def _duration_meta(self, dur_id: Optional[str] = None) -> Tuple[str, str, str, str]:
-        did = str(dur_id or self._selected_duration or "lifetime")
-        for row in PRO_DURATIONS:
-            if row[0] == did:
-                return row
-        return PRO_DURATIONS[-1]
-
-    def _select_pro_duration(self, dur_id: str) -> None:
-        if dur_id not in {d[0] for d in PRO_DURATIONS}:
-            dur_id = "lifetime"
-        self._selected_duration = dur_id
-        self.cfg.set("pro_selected_duration", dur_id)
-        self._save_cfg(self.cfg)
-        self._refresh_duration_ui()
-        _, lbl, _, _ = self._duration_meta(dur_id)
-        self.toast_requested.emit(f"Selected LowCore Pro plan: {lbl}.")
-
-    def _refresh_duration_ui(self) -> None:
-        if not hasattr(self, "_duration_btns"):
-            return
-        t = self._theme
-        ac = t["accent"]
-        ink = t["accent_text"]
-        dur_id, dur_lbl, _, _ = self._duration_meta()
-        if hasattr(self, "_dur_active_pill"):
-            self._dur_active_pill.setText(f"SELECTED: {dur_lbl.upper()}")
-            self._dur_active_pill.setStyleSheet(
-                f"background: {_rgba(ac, 0.16)}; color: {ac}; border: 1px solid {_rgba(ac, 0.45)}; "
-                f"border-radius: 8px; padding: 3px 10px;"
-            )
-        for did, btn in self._duration_btns.items():
-            if did == dur_id:
-                btn.setStyleSheet(
-                    f"QPushButton {{ background: {_rgba(ac, 0.22)}; color: {t['text']}; "
-                    f"border: 1.8px solid {ac}; border-radius: 10px; padding: 8px 10px; font-weight: 800; text-align: center; }}"
-                    f"QPushButton:hover {{ background: {_rgba(ac, 0.28)}; }}"
-                )
-            else:
-                btn.setStyleSheet(
-                    f"QPushButton {{ background: {t['pill_bg']}; color: {t['text_sub']}; "
-                    f"border: 1px solid {t['border']}; border-radius: 10px; padding: 8px 10px; font-weight: 700; text-align: center; }}"
-                    f"QPushButton:hover {{ background: {t['pill_hover']}; color: {t['text']}; border-color: {_rgba(ac, 0.45)}; }}"
-                )
-        for item in getattr(self, "_store_cards", []):
-            pack = item["pack"]
-            if pack.get("id") == "pro_lifetime" and item.get("title_lbl") is not None:
-                item["title_lbl"].setText(f"LowCore PRO {dur_lbl} Pass")
-                item["btn_primary"].setText(f"Order {dur_lbl} PRO (Discord)") if not bool(LicenseManager(self.cfg).is_unlocked()) else None
+    def focus_donations_section(self) -> None:
+        self._scroll.ensureWidgetVisible(self._don_anchor, 0, 32)
 
     def eventFilter(self, watched: Any, event: Any) -> bool:
         try:
@@ -1254,6 +1154,7 @@ class PremiumTabView(QWidget):
     def _refresh_status_pills(self) -> None:
         t = self._theme
         ac = t["accent"]
+        ink = t["accent_text"]
         is_pro = bool(LicenseManager(self.cfg).is_unlocked())
         if is_pro:
             self._status_pill.setText(_mt("ui_pro_unlocked", "LOWCORE PRO UNLOCKED"))
@@ -1318,7 +1219,6 @@ class PremiumTabView(QWidget):
                 item["btn_primary"].setIcon(QIcon(self._icon_fn("lock", ink, 14)))
                 item["btn_primary"].setIconSize(QSize(14, 14))
                 item["btn_primary"].setText(_bt(pack["cta_label"]))
-        self._refresh_duration_ui()
         self._update_badge_preview()
 
         if hb is not None:
@@ -1465,16 +1365,10 @@ class PremiumTabView(QWidget):
                 return
             self.toast_requested.emit(f"{pack['title']} is already unlocked on this PC!")
             return
-        _, dur_lbl, _, _ = self._duration_meta()
         order_msg = str(pack.get("order_text") or pack["title"])
-        if pack.get("id") == "pro_lifetime":
-            order_msg = (
-                f"[LowCore Store] Request: LowCore PRO ({dur_lbl}) Pass (1x LCX Access Key) "
-                "— Please share #paid-donations checkout details."
-            )
         try:
             QApplication.clipboard().setText(order_msg)
-            self.toast_requested.emit(f"Order message ({dur_lbl}) copied! Paste it in Discord #paid-donations.")
+            self.toast_requested.emit("Order message copied! Paste it in Discord #paid-donations.")
         except Exception:
             self.toast_requested.emit("Opening Discord #paid-donations...")
         webbrowser.open(DISCORD_INVITE_URL)

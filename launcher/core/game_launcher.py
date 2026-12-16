@@ -242,7 +242,7 @@ def sync_cosmetics_to_instance(instance_dir: str, account: dict = None, cfg_data
         acct_type = "microsoft" if is_ms else "cracked"
         player_name = str((account or {}).get("name") or "Player").strip()[:64] or "Player"
 
-        # 1. Custom Cape sync (static PNG/JPG free for all; animated GIF gated to PRO)
+        # 1. Custom Cape sync (PNG, JPG & animated GIF free for everyone)
         cape_enabled = bool(cfg_data.get("custom_cape_enabled", False))
         cape_src = str(cfg_data.get("custom_cape_path") or "")
         if cape_enabled and (not cape_src or not os.path.isfile(cape_src)):
@@ -264,26 +264,22 @@ def sync_cosmetics_to_instance(instance_dir: str, account: dict = None, cfg_data
                         is_gif = cf.read(6) in (b"GIF87a", b"GIF89a")
                 except OSError:
                     pass
-            if is_gif and not is_premium:
-                if log:
-                    log("[CLIENT] Animated GIF cape skipped (LowCore PRO required); equip a static .PNG cape.")
-            else:
-                cape_fname = "lowcore_cape.gif" if is_gif else "lowcore_cape.png"
-                dst_cape = os.path.join(cfg_dir, cape_fname)
-                other_cape = os.path.join(cfg_dir, "lowcore_cape.png" if is_gif else "lowcore_cape.gif")
-                if os.path.isfile(other_cape):
-                    try:
-                        os.remove(other_cape)
-                    except OSError:
-                        pass
+            cape_fname = "lowcore_cape.gif" if is_gif else "lowcore_cape.png"
+            dst_cape = os.path.join(cfg_dir, cape_fname)
+            other_cape = os.path.join(cfg_dir, "lowcore_cape.png" if is_gif else "lowcore_cape.gif")
+            if os.path.isfile(other_cape):
                 try:
-                    if os.path.abspath(cape_src) != os.path.abspath(dst_cape):
-                        shutil.copy2(cape_src, dst_cape)
-                    cape_sha = _sha1(dst_cape)
-                    cape_ok = True
-                except Exception:
-                    cape_ok = False
-                    cape_fname = ""
+                    os.remove(other_cape)
+                except OSError:
+                    pass
+            try:
+                if os.path.abspath(cape_src) != os.path.abspath(dst_cape):
+                    shutil.copy2(cape_src, dst_cape)
+                cape_sha = _sha1(dst_cape)
+                cape_ok = True
+            except Exception:
+                cape_ok = False
+                cape_fname = ""
 
         if not cape_ok:
             for cname in ("lowcore_cape.png", "lowcore_cape.gif"):

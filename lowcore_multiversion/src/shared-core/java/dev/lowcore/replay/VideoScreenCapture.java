@@ -1,7 +1,6 @@
 package dev.lowcore.replay;
 
 import net.fabricmc.loader.api.FabricLoader;
-import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
@@ -121,6 +120,136 @@ public final class VideoScreenCapture {
         }
     }
 
+    /**
+     * Reflective GLFW bridge so shared-core compiles cleanly on both LWJGL-GLFW (MC 1.21.1-26.2)
+     * and LWJGL-SDL (MC 26.3+) without a hard compile-time dependency on org.lwjgl.glfw.GLFW.
+     */
+    private static final class GlfwCompat {
+        static final boolean AVAILABLE;
+        private static final java.lang.reflect.Method GET_CURRENT_CONTEXT;
+        private static final java.lang.reflect.Method GET_WINDOW_ATTRIB;
+        private static final java.lang.reflect.Method GET_WINDOW_POS;
+        private static final java.lang.reflect.Method GET_WINDOW_SIZE;
+        private static final int ICONIFIED;
+        private static final int VISIBLE;
+        private static final int TRUE;
+        private static final int FALSE;
+
+        static {
+            boolean ok = false;
+            java.lang.reflect.Method mCtx = null;
+            java.lang.reflect.Method mAttrib = null;
+            java.lang.reflect.Method mPos = null;
+            java.lang.reflect.Method mSize = null;
+            int cIconified = 0x20002;
+            int cVisible = 0x20004;
+            int cTrue = 1;
+            int cFalse = 0;
+            try {
+                Class<?> cls = Class.forName("org.lwjgl.glfw.GLFW");
+                mCtx = cls.getMethod("glfwGetCurrentContext");
+                mAttrib = cls.getMethod("glfwGetWindowAttrib", long.class, int.class);
+                mPos = cls.getMethod("glfwGetWindowPos", long.class, int[].class, int[].class);
+                mSize = cls.getMethod("glfwGetWindowSize", long.class, int[].class, int[].class);
+                cIconified = cls.getField("GLFW_ICONIFIED").getInt(null);
+                cVisible = cls.getField("GLFW_VISIBLE").getInt(null);
+                cTrue = cls.getField("GLFW_TRUE").getInt(null);
+                cFalse = cls.getField("GLFW_FALSE").getInt(null);
+                ok = true;
+            } catch (Throwable ignored) {
+                ok = false;
+            }
+            AVAILABLE = ok;
+            GET_CURRENT_CONTEXT = mCtx;
+            GET_WINDOW_ATTRIB = mAttrib;
+            GET_WINDOW_POS = mPos;
+            GET_WINDOW_SIZE = mSize;
+            ICONIFIED = cIconified;
+            VISIBLE = cVisible;
+            TRUE = cTrue;
+            FALSE = cFalse;
+        }
+
+        static long getCurrentContext() {
+            if (!AVAILABLE || GET_CURRENT_CONTEXT == null) return 0L;
+            try {
+                return (Long) GET_CURRENT_CONTEXT.invoke(null);
+            } catch (Throwable ignored) {
+                return 0L;
+            }
+        }
+
+        static boolean isWindowHidden(long handle) {
+            if (!AVAILABLE || GET_WINDOW_ATTRIB == null || handle == 0L) return false;
+            try {
+                int iconified = (Integer) GET_WINDOW_ATTRIB.invoke(null, handle, ICONIFIED);
+                int visible = (Integer) GET_WINDOW_ATTRIB.invoke(null, handle, VISIBLE);
+                return iconified == TRUE || visible == FALSE;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        static boolean getWindowBounds(long handle, int[] x, int[] y, int[] w, int[] h) {
+            if (!AVAILABLE || GET_WINDOW_POS == null || GET_WINDOW_SIZE == null || handle == 0L) return false;
+            try {
+                GET_WINDOW_POS.invoke(null, handle, x, y);
+                GET_WINDOW_SIZE.invoke(null, handle, w, h);
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Reflective SDL window bounds bridge for MC 26.3+ non-GL fallback.
+     */
+    private static final class SdlCompat {
+        static final boolean AVAILABLE;
+        private static final java.lang.reflect.Method GET_WINDOW_POS;
+        private static final java.lang.reflect.Method GET_WINDOW_SIZE;
+
+        static {
+            boolean ok = false;
+            java.lang.reflect.Method mPos = null;
+            java.lang.reflect.Method mSize = null;
+            try {
+                Class<?> cls = Class.forName("org.lwjgl.sdl.SDLVideo");
+                mPos = cls.getMethod("SDL_GetWindowPosition", long.class, int[].class, int[].class);
+                mSize = cls.getMethod("SDL_GetWindowSize", long.class, int[].class, int[].class);
+                ok = true;
+            } catch (Throwable ignored) {
+                ok = false;
+            }
+            AVAILABLE = ok;
+            GET_WINDOW_POS = mPos;
+            GET_WINDOW_SIZE = mSize;
+        }
+
+        static boolean getWindowBounds(long handle, int[] x, int[] y, int[] w, int[] h) {
+            if (!AVAILABLE || GET_WINDOW_POS == null || GET_WINDOW_SIZE == null || handle == 0L) return false;
+            try {
+                boolean pOk = (Boolean) GET_WINDOW_POS.invoke(null, handle, x, y);
+                boolean sOk = (Boolean) GET_WINDOW_SIZE.invoke(null, handle, w, h);
+                return pOk && sOk;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+    }
+
+    private static boolean hasCurrentOpenGlContext() {
+        if (GlfwCompat.AVAILABLE) {
+            return GlfwCompat.getCurrentContext() != 0L;
+        }
+        try {
+            return GL.getCapabilities() != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private VideoScreenCapture() {
     }
 
@@ -181,7 +310,7 @@ public final class VideoScreenCapture {
         boolean hasGlCtx = false;
         if (!VULKAN_MOD_LOADED) {
             try {
-                hasGlCtx = GLFW.glfwGetCurrentContext() != 0L;
+                hasGlCtx = hasCurrentOpenGlContext();
                 if (hasGlCtx) {
                     caps = GL.getCapabilities();
                 }
@@ -249,21 +378,13 @@ public final class VideoScreenCapture {
 
     private static void captureVulkanOrNonGlFrame(long glfwWindow, int windowW, int windowH) {
         long handle = glfwWindow != 0L ? glfwWindow : lastGlfwHandle;
-        if (handle == 0L) {
-            try {
-                handle = GLFW.glfwGetCurrentContext();
-            } catch (Throwable ignored) {
-                handle = 0L;
-            }
+        if (handle == 0L && GlfwCompat.AVAILABLE) {
+            handle = GlfwCompat.getCurrentContext();
         }
         if (handle == 0L) return;
 
-        try {
-            if (GLFW.glfwGetWindowAttrib(handle, GLFW.GLFW_ICONIFIED) == GLFW.GLFW_TRUE
-                    || GLFW.glfwGetWindowAttrib(handle, GLFW.GLFW_VISIBLE) == GLFW.GLFW_FALSE) {
-                return;
-            }
-        } catch (Throwable ignored) {
+        if (GlfwCompat.AVAILABLE && GlfwCompat.isWindowHidden(handle)) {
+            return;
         }
 
         if (!ReplayEngine.shouldCaptureVideoFrameNow()) {
@@ -271,20 +392,16 @@ public final class VideoScreenCapture {
         }
 
         long t0 = System.nanoTime();
-        int winX;
-        int winY;
-        int winW;
-        int winH;
-        try {
-            GLFW.glfwGetWindowPos(handle, WIN_X_BUF, WIN_Y_BUF);
-            GLFW.glfwGetWindowSize(handle, WIN_W_BUF, WIN_H_BUF);
-            winX = WIN_X_BUF[0];
-            winY = WIN_Y_BUF[0];
-            winW = WIN_W_BUF[0];
-            winH = WIN_H_BUF[0];
-        } catch (Throwable ignored) {
+        boolean boundsOk = GlfwCompat.AVAILABLE
+                ? GlfwCompat.getWindowBounds(handle, WIN_X_BUF, WIN_Y_BUF, WIN_W_BUF, WIN_H_BUF)
+                : SdlCompat.getWindowBounds(handle, WIN_X_BUF, WIN_Y_BUF, WIN_W_BUF, WIN_H_BUF);
+        if (!boundsOk) {
             return;
         }
+        int winX = WIN_X_BUF[0];
+        int winY = WIN_Y_BUF[0];
+        int winW = WIN_W_BUF[0];
+        int winH = WIN_H_BUF[0];
         if (winW < 16 || winH < 16) return;
 
         int srcW = windowW > 16 ? windowW : winW;
@@ -508,7 +625,7 @@ public final class VideoScreenCapture {
         }
         GLCapabilities caps;
         try {
-            if (GLFW.glfwGetCurrentContext() == 0L) return;
+            if (!hasCurrentOpenGlContext()) return;
             caps = GL.getCapabilities();
         } catch (Throwable ignored) {
             return;
@@ -1036,7 +1153,7 @@ public final class VideoScreenCapture {
 
     private static void releaseScratchNow() {
         try {
-            if (!VULKAN_MOD_LOADED && GLFW.glfwGetCurrentContext() != 0L) {
+            if (!VULKAN_MOD_LOADED && hasCurrentOpenGlContext()) {
                 GLCapabilities caps = GL.getCapabilities();
                 if (caps != null && caps.OpenGL30) {
                     if (scratchFbo != 0) GL30.glDeleteFramebuffers(scratchFbo);
@@ -1058,7 +1175,7 @@ public final class VideoScreenCapture {
 
     private static void releasePboRingNow() {
         try {
-            if (!VULKAN_MOD_LOADED && GLFW.glfwGetCurrentContext() != 0L) {
+            if (!VULKAN_MOD_LOADED && hasCurrentOpenGlContext()) {
                 GLCapabilities caps = GL.getCapabilities();
                 if (caps != null && caps.OpenGL15) {
                     for (int i = 0; i < PBO_COUNT; i++) {
@@ -1091,7 +1208,7 @@ public final class VideoScreenCapture {
 
     private static void releaseIndicatorGlOnly() {
         try {
-            if (!VULKAN_MOD_LOADED && GLFW.glfwGetCurrentContext() != 0L) {
+            if (!VULKAN_MOD_LOADED && hasCurrentOpenGlContext()) {
                 GLCapabilities caps = GL.getCapabilities();
                 if (caps != null) {
                     if (caps.OpenGL30 && indicatorFbo != 0) GL30.glDeleteFramebuffers(indicatorFbo);

@@ -3620,17 +3620,17 @@ class WardrobeView(QWidget):
         self._custom_capes_hdr.setFont(_wfont(11, 700))
         ch_row.addWidget(self._custom_capes_hdr, 1)
 
-        self._custom_capes_gif_badge = QLabel("PNG/JPG Free · Animated GIF = PRO")
+        self._custom_capes_gif_badge = QLabel("PNG / JPG / GIF · Free for Everyone")
         self._custom_capes_gif_badge.setFont(_wfont(8, 700))
         self._custom_capes_gif_badge.setStyleSheet(
-            "color: #F59E0B; background: rgba(245, 158, 11, 0.12); "
-            "border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 7px; padding: 3px 9px;"
+            "color: #10B981; background: rgba(16, 185, 129, 0.14); "
+            "border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 7px; padding: 3px 9px;"
         )
         ch_row.addWidget(self._custom_capes_gif_badge)
         cl.addLayout(ch_row)
 
         self._custom_capes_sub = QLabel(
-            "Upload your own static .PNG or .JPG cape — syncs straight into Minecraft. Animated .GIF capes require LowCore PRO."
+            "Upload your own static .PNG/.JPG or animated .GIF cape — free for everyone and syncs straight into Minecraft."
         )
         self._custom_capes_sub.setWordWrap(True)
         self._custom_capes_sub.setFont(_wfont(8, 500))
@@ -4497,7 +4497,6 @@ class WardrobeView(QWidget):
         t = self._theme
         presets = ensure_default_cape_presets()
         capes_dir = os.path.join(_wardrobe_dir(), "capes")
-        is_pro = self._is_pro()
         if os.path.isdir(capes_dir):
             for fn in sorted(os.listdir(capes_dir)):
                 low = fn.lower()
@@ -4506,7 +4505,7 @@ class WardrobeView(QWidget):
                         "id": fn,
                         "label": os.path.splitext(fn)[0].replace("custom_", "Custom "),
                         "path": os.path.join(capes_dir, fn),
-                        "accent": "#F59E0B" if low.endswith(".gif") else self._accent,
+                        "accent": self._accent,
                         "is_gif": low.endswith(".gif"),
                     })
 
@@ -4514,7 +4513,6 @@ class WardrobeView(QWidget):
         for idx, pr in enumerate(presets):
             card = QFrame()
             is_gif = bool(pr.get("is_gif", False))
-            locked_gif = is_gif and not is_pro
             is_sel = (os.path.abspath(pr["path"]) == os.path.abspath(active_custom)) if active_custom else False
             card.setObjectName("capeRowActive" if is_sel else "capeRow")
             cl = QHBoxLayout(card)
@@ -4533,32 +4531,24 @@ class WardrobeView(QWidget):
             nl = QLabel(pr["label"])
             nl.setFont(_wfont(9, 700))
             nl.setStyleSheet(f"color: {t['text']}; border: none; background: transparent;")
-            sub_txt = "Active (In-Game)" if is_sel else ("Requires LowCore PRO (GIF)" if locked_gif else ("Animated GIF · PRO" if is_gif else "Static Cape · Free"))
+            sub_txt = "Active (In-Game)" if is_sel else ("Animated GIF · Free" if is_gif else "Static Cape · Free")
             sl = QLabel(sub_txt)
             sl.setFont(_wfont(8, 500))
-            sl.setStyleSheet(f"color: {'#F59E0B' if locked_gif else (pr['accent'] if is_sel else t['text_sub'])}; border: none; background: transparent;")
+            sl.setStyleSheet(f"color: {pr['accent'] if is_sel else t['text_sub']}; border: none; background: transparent;")
             col.addWidget(nl)
             col.addWidget(sl)
             cl.addLayout(col, 1)
 
-            btn = AnimatedEquipButton(is_equipped=is_sel, theme=t, accent_override=pr["accent"], locked=locked_gif)
-            if locked_gif:
-                btn.clicked.connect(
-                    lambda _c=False, cname=pr["label"]: self.pro_feature_requested.emit(
-                        f"Animated .GIF Cape ({cname})",
-                        "Animated .GIF capes require LowCore Pro. Static .PNG and .JPG capes remain free for everyone.",
-                    )
-                )
-            elif not is_sel:
+            btn = AnimatedEquipButton(is_equipped=is_sel, theme=t, accent_override=pr["accent"], locked=False)
+            if not is_sel:
                 btn.clicked.connect(lambda _c=False, path=pr["path"], name=pr["label"]: self._equip_custom_cape(path, name))
             cl.addWidget(btn)
             self.preset_capes_grid.addWidget(card, idx // 2, idx % 2)
         self.preset_capes_host.setVisible(bool(presets))
 
     def _upload_custom_cape(self) -> None:
-        is_pro = self._is_pro()
         filt = "Cape Images (*.png *.jpg *.jpeg *.gif)"
-        fp, _ = QFileDialog.getOpenFileName(self, "Choose Custom Cape (.PNG / .JPG)", "", filt)
+        fp, _ = QFileDialog.getOpenFileName(self, "Choose Custom Cape (.PNG / .JPG / .GIF)", "", filt)
         if not fp:
             return
         try:
@@ -4570,13 +4560,6 @@ class WardrobeView(QWidget):
 
         ext = os.path.splitext(fp)[1].lower()
         is_gif = (ext == ".gif") or head.startswith((b"GIF87a", b"GIF89a"))
-        if is_gif and not is_pro:
-            self.status_lbl.setText("Animated .GIF capes require LowCore PRO — upload a static .PNG or .JPG cape!")
-            self.pro_feature_requested.emit(
-                "Animated .GIF Capes",
-                "Uploading animated .GIF capes requires LowCore Pro. Static .PNG/.JPG capes remain free for everyone.",
-            )
-            return
 
         img = QImage(fp)
         if img.isNull() or img.width() <= 0 or img.height() <= 0:
@@ -4599,13 +4582,6 @@ class WardrobeView(QWidget):
         if not os.path.isfile(cape_path):
             return
         is_gif = cape_path.lower().endswith(".gif")
-        if is_gif and not self._is_pro():
-            self.status_lbl.setText("Animated .GIF capes require LowCore PRO — static .PNG/.JPG capes are free!")
-            self.pro_feature_requested.emit(
-                f"Animated .GIF Cape ({label})",
-                "Animated .GIF capes require LowCore Pro. Static .PNG/.JPG capes remain free for everyone.",
-            )
-            return
         if not self.stage.set_cape_file(cape_path):
             return
         self._set_facing(True)
@@ -4681,8 +4657,6 @@ class WardrobeView(QWidget):
         if not self._cfg.data.get("custom_cape_enabled", False):
             return
         cp = str(self._cfg.data.get("custom_cape_path") or "")
-        if cp and cp.lower().endswith(".gif") and not self._is_pro():
-            return
         if cp and os.path.isfile(cp):
             if self.stage.set_cape_file(cp):
                 self._emit_character_visuals()
