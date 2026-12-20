@@ -2524,44 +2524,65 @@ class InAppToast(QFrame):
 # ---------------------------------------------------------------------------
 
 class LagSlayerOverlay(QWidget):
-    """Zero-lag click-through QPainter burst where the LowCore logo smashes and explodes LAG."""
+    """Compact, smooth inline Lag-Kill burst badge designed to sit beside the loading bar."""
 
-    _TAG_WORDS = ("+FPS", "0 MS", "CLEAN", "BOOST!")
+    _BADGE_W = 96
+    _BADGE_H = 30
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
-        self._radius: int = 16
+        self._radius: int = 8
         self._mode: str = "launch"
         self._accent: QColor = QColor("#E85A52")
-        self._subtitle: str = "LAG ELIMINATED"
+        self._accent_soft: QColor = QColor(232, 90, 82, 48)
+        self._accent_ring: QColor = QColor(232, 90, 82, 190)
+        self._accent_pen: QPen = QPen(QColor(232, 90, 82, 195), 1.2)
+        self._bg_brush: QColor = QColor(14, 18, 26, 224)
+        self._red_pen: QPen = QPen(QColor(248, 113, 113, 225), 1.1)
+        self._red_bg: QColor = QColor(50, 14, 18, 226)
+        self._red_txt: QColor = QColor("#FF5A5C")
+        self._win_txt: QColor = QColor("#4ADE80")
+        self._white: QColor = QColor("#FFFFFF")
+        self._spark_cols: Tuple[QColor, QColor, QColor] = (
+            QColor("#E85A52"),
+            QColor("#FBBF24"),
+            QColor("#38BDF8"),
+        )
+        self._red_cols: Tuple[QColor, QColor, QColor] = (
+            QColor("#EF4444"),
+            QColor("#DC2626"),
+            QColor("#F87171"),
+        )
+        self._tag_font: QFont = _sfont(8, 900)
+        self._lag_font: QFont = _sfont(9, 900)
+        self._subtitle: str = "+FPS"
         self._logo_pm: Optional[QPixmap] = None
         self._t0: float = 0.0
-        self._duration: float = 1.28
+        self._duration: float = 1.05
         self._prog: float = 0.0
         self._active: bool = False
-        # Pre-computed particle tuples: (vx, vy, size, kind, color_idx, spin, rot0, word_idx)
-        # kind: 0 = red LAG voxel chunk, 1 = accent spark, 2 = white/gold flash diamond, 3 = rising FPS word
-        self._particles: List[Tuple[float, float, float, int, int, float, float, int]] = []
+        # Compact precomputed particle tuples: (vx, vy, size, is_shard, cidx)
+        self._particles: List[Tuple[float, float, float, bool, int]] = []
 
+        self.setFixedSize(self._BADGE_W, self._BADGE_H)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        sp = self.sizePolicy()
+        sp.setRetainSizeWhenHidden(True)
+        self.setSizePolicy(sp)
 
         self._timer = QTimer(self)
-        self._timer.setInterval(22)
+        self._timer.setInterval(33)  # ~30 FPS over a tiny 96x30 rect -> buttery smooth even on Intel HD 520
         self._timer.timeout.connect(self._on_tick)
         self.hide()
 
     def set_radius(self, r: int) -> None:
-        self._radius = max(0, int(r))
+        self._radius = max(0, min(12, int(r)))
 
     def sync_bounds(self) -> None:
-        par = self.parentWidget()
-        if par is None:
-            return
-        self.setGeometry(0, 0, max(0, par.width()), max(0, par.height()))
-        if self.isVisible():
-            self.raise_()
+        # Layout-managed inline badge next to the loading bar; no full-window geometry hijack needed.
+        return
 
     def shutdown(self) -> None:
         self._active = False
@@ -2584,56 +2605,42 @@ class LagSlayerOverlay(QWidget):
         radius: Optional[int] = None,
     ) -> None:
         if radius is not None:
-            self._radius = max(0, int(radius))
+            self._radius = max(0, min(12, int(radius)))
         self._mode = "optimize" if str(mode).lower() == "optimize" else "launch"
-        self._accent = _col(accent)
-        self._subtitle = (
-            subtitle
-            or ("LAG ELIMINATED  •  MAX FPS" if self._mode == "optimize" else "LAG DESTROYED  •  LAUNCHING")
-        )
-        self._logo_pm = logo_pm if (logo_pm is not None and not logo_pm.isNull()) else None
-        self._duration = 1.22 if self._mode == "optimize" else 1.30
+        ac = _col(accent)
+        self._accent = ac
+        self._accent_soft = QColor(ac.red(), ac.green(), ac.blue(), 46)
+        self._accent_ring = QColor(ac.red(), ac.green(), ac.blue(), 200)
+        self._accent_pen = QPen(QColor(ac.red(), ac.green(), ac.blue(), 195), 1.2)
+        self._spark_cols = (ac, QColor("#FBBF24"), QColor("#38BDF8"))
+        self._subtitle = "BOOST!" if self._mode == "optimize" else "0 LAG"
+        if logo_pm is not None and not logo_pm.isNull():
+            # Pre-scale once at 2x DPR so paintEvent never rescales a large logo
+            self._logo_pm = logo_pm.scaled(
+                40,
+                40,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            self._logo_pm.setDevicePixelRatio(2.0)
+        else:
+            self._logo_pm = None
+        self._duration = 1.05 if self._mode == "optimize" else 1.12
         self._prog = 0.0
         self._t0 = time.monotonic()
         self._active = True
 
-        # Pre-generate explosion debris, sparks & floating FPS tags (no allocation in paintEvent)
-        parts: List[Tuple[float, float, float, int, int, float, float, int]] = []
+        # Only 12 crisp precomputed particles inside the compact badge
         rng = random.Random()
-        for i in range(42):
-            ang = (i / 42.0) * math.tau + rng.uniform(-0.14, 0.14)
-            if i < 18:
-                # Shattered red LAG voxel debris
-                spd = rng.uniform(190.0, 440.0)
-                sz = rng.uniform(7.0, 14.0)
-                kind = 0
-                cidx = i % 3
-            elif i < 38:
-                # High-velocity accent / gold energy sparks
-                spd = rng.uniform(260.0, 580.0)
-                sz = rng.uniform(4.0, 9.0)
-                kind = 1 if (i % 2 == 0) else 2
-                cidx = i % 3
-            else:
-                # 4 upward floating "+FPS" / "0 MS" / "CLEAN" / "BOOST!" tags
-                ang = -math.pi * 0.5 + rng.uniform(-0.85, 0.85)
-                spd = rng.uniform(135.0, 215.0)
-                sz = 10.0
-                kind = 3
-                cidx = i - 38
-            parts.append((
-                math.cos(ang) * spd,
-                math.sin(ang) * spd - (35.0 if kind in (0, 3) else 0.0),
-                sz,
-                kind,
-                cidx,
-                rng.uniform(-420.0, 420.0),
-                rng.uniform(0.0, 360.0),
-                i % 4,
-            ))
+        parts: List[Tuple[float, float, float, bool, int]] = []
+        for i in range(12):
+            ang = (i / 12.0) * math.tau + rng.uniform(-0.18, 0.18)
+            is_shard = i < 6
+            spd = rng.uniform(22.0, 48.0) if is_shard else rng.uniform(28.0, 62.0)
+            sz = rng.uniform(3.0, 4.8) if is_shard else rng.uniform(2.2, 3.6)
+            parts.append((math.cos(ang) * spd, math.sin(ang) * spd * 0.52, sz, is_shard, i % 3))
         self._particles = parts
 
-        self.sync_bounds()
         self.show()
         self.raise_()
         if not self._timer.isActive():
@@ -2653,231 +2660,113 @@ class LagSlayerOverlay(QWidget):
         self._prog = p
         self.update()
 
-    def _draw_logo(self, p: QPainter, cx: float, cy: float, size: float, angle_deg: float, alpha: float) -> None:
-        if alpha <= 0.01 or size <= 2.0:
-            return
-        p.save()
-        p.setOpacity(max(0.0, min(1.0, alpha)))
-        p.translate(cx, cy)
-        if abs(angle_deg) > 0.1:
-            p.rotate(angle_deg)
+    def _draw_logo(self, p: QPainter, cx: float, cy: float, size: float) -> None:
         half = size * 0.5
-        if self._logo_pm is not None and not self._logo_pm.isNull():
-            p.drawPixmap(QRectF(-half, -half, size, size), self._logo_pm, QRectF(self._logo_pm.rect()))
+        if self._logo_pm is not None:
+            p.drawPixmap(QRectF(cx - half, cy - half, size, size), self._logo_pm, QRectF(self._logo_pm.rect()))
         else:
-            # Crisp vector fallback crest matching LowCore shield silhouette
-            poly = QPainterPath()
-            poly.moveTo(0.0, -half)
-            poly.lineTo(half * 0.86, -half * 0.42)
-            poly.lineTo(half * 0.68, half * 0.52)
-            poly.lineTo(0.0, half)
-            poly.lineTo(-half * 0.68, half * 0.52)
-            poly.lineTo(-half * 0.86, -half * 0.42)
-            poly.closeSubpath()
-            p.setPen(QPen(QColor(255, 255, 255, 220), 2.2))
+            p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(self._accent)
-            p.drawPath(poly)
-        p.restore()
+            p.drawEllipse(QPointF(cx, cy), half, half)
 
     def paintEvent(self, event) -> None:
         if not self._active or self._prog >= 1.0:
             return
         w = float(self.width())
         h = float(self.height())
-        if w < 120.0 or h < 120.0:
+        if w < 40.0 or h < 18.0:
             return
 
         t = self._prog
         impact_t = 0.28
-        global_fade = 1.0 if t < 0.80 else max(0.0, (1.0 - t) / 0.20)
-        if global_fade <= 0.01:
+        fade = 1.0 if t < 0.76 else max(0.0, (1.0 - t) / 0.24)
+        if fade <= 0.01:
             return
 
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        if self._radius > 0:
-            clip = QPainterPath()
-            clip.addRoundedRect(QRectF(0.0, 0.0, w, h), float(self._radius), float(self._radius))
-            p.setClipPath(clip)
+        p.setOpacity(fade)
 
-        cx = w * 0.5
-        cy = h * 0.43
-        ac = self._accent
+        cy = h * 0.5
+        bar_rect = QRectF(1.0, 2.0, w - 2.0, h - 4.0)
 
-        # Subtle micro screen-shake right at impact
-        if impact_t <= t <= impact_t + 0.14:
-            shake_k = 1.0 - ((t - impact_t) / 0.14)
-            cx += math.sin(t * 170.0) * 7.5 * shake_k
-            cy += math.cos(t * 210.0) * 5.5 * shake_k
+        # Compact frosted capsule frame matching the loading bar
+        p.setBrush(self._bg_brush)
+        p.setPen(self._accent_pen if t >= impact_t else self._red_pen)
+        p.drawRoundedRect(bar_rect, 9.0, 9.0)
 
-        p.setOpacity(global_fade)
-
-        # ---- PRE-IMPACT: Jittering red "LAG" monolith + LowCore logo charging in ----
         if t < impact_t:
-            u = t / impact_t  # 0..1
-            ease_in = u * u * (3.0 - 2.0 * u)
-            jit_x = math.sin(t * 120.0) * (3.5 + 3.5 * u)
-            jit_y = math.cos(t * 95.0) * (2.5 + 2.5 * u)
-            lx = cx + jit_x
-            ly = cy + jit_y
+            u = t / impact_t
+            strike = u * u * u
+            jit_x = math.sin(t * 140.0) * (1.2 + 1.4 * u)
+            lag_rect = QRectF(w * 0.52 - 18.0 + jit_x, cy - 9.0, 38.0, 18.0)
 
-            # Glitch bars behind LAG cube
-            p.setPen(Qt.PenStyle.NoPen)
-            for gi, (gx_off, gy_off, gw) in enumerate(((-68, -22, 44), (36, -12, 48), (-54, 18, 56))):
-                p.setBrush(QColor(239, 68, 68, int(135 * (0.4 + 0.6 * math.sin(t * 40.0 + gi)))))
-                p.drawRect(QRectF(lx + gx_off + math.sin(t * 80.0 + gi) * 6.0, ly + gy_off, gw, 5.0))
+            p.setBrush(self._red_bg)
+            p.setPen(self._red_pen)
+            p.drawRoundedRect(lag_rect, 5.0, 5.0)
+            p.setFont(self._lag_font)
+            p.setPen(self._red_txt)
+            p.drawText(lag_rect, Qt.AlignmentFlag.AlignCenter, "LAG")
 
-            # Chunky pixel "LAG" monolith box
-            box_r = QRectF(lx - 66.0, ly - 32.0, 132.0, 64.0)
-            p.setPen(QPen(QColor(248, 113, 113, 240), 2.5))
-            p.setBrush(QColor(48, 12, 16, 232))
-            p.drawRoundedRect(box_r, 10.0, 10.0)
-
-            p.setFont(_sfont(22, 900))
-            p.setPen(QColor("#FF4D4F"))
-            p.drawText(box_r.adjusted(0, -5, 0, 0), Qt.AlignmentFlag.AlignCenter, "LAG")
-            p.setFont(_sfont(8, 800))
-            p.setPen(QColor("#FCA5A5"))
-            p.drawText(box_r.adjusted(0, 36, 0, 0), Qt.AlignmentFlag.AlignCenter, "999ms  •  STUTTER")
-
-            # LowCore Logo rushing toward the LAG box with fading speed ghosts
-            if self._mode == "optimize":
-                sx, sy = cx - 260.0, cy - 135.0
-                start_ang, end_ang = -24.0, 6.0
-            else:
-                sx, sy = cx, cy - 220.0
-                start_ang, end_ang = -180.0, 0.0
-            strike_ease = u * u * u
-            mx = sx + (cx - sx) * strike_ease
-            my = sy + (cy - sy) * strike_ease
-            ang = start_ang + (end_ang - start_ang) * ease_in
-            for g in (3, 2, 1):
-                gt = max(0.0, u - g * 0.075)
-                ge = gt * gt * gt
-                gx = sx + (cx - sx) * ge
-                gy = sy + (cy - sy) * ge
-                self._draw_logo(p, gx, gy, 76.0 - g * 6.0, ang * 0.8, 0.22 * (4 - g) * global_fade)
-            self._draw_logo(p, mx, my, 84.0 + 10.0 * u, ang, global_fade)
-
-        # ---- IMPACT & EXPLOSION: Shockwave, shattered LAG halves, flying sparks & heroic logo ----
+            mx = 12.0 + (w * 0.44 - 12.0) * strike
+            # Single clean speed echo
+            if u > 0.14:
+                p.setOpacity(fade * 0.32)
+                self._draw_logo(p, max(10.0, mx - 11.0), cy, 15.0)
+                p.setOpacity(fade)
+            self._draw_logo(p, mx, cy, 17.5 + 2.0 * u)
         else:
-            dt = (t - impact_t) / max(0.01, 1.0 - impact_t)  # 0..1 post-impact
-            elapsed_blast = max(0.0, (t - impact_t) * self._duration)
+            dt = (t - impact_t) / max(0.01, 1.0 - impact_t)
+            elapsed_b = max(0.0, (t - impact_t) * self._duration)
+            ix = 22.0
 
-            # 1. Brief impact flash + slash beam / core flare
-            if dt < 0.24:
-                fk = 1.0 - (dt / 0.24)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(ac.red(), ac.green(), ac.blue(), int(72 * fk)))
-                p.drawEllipse(QPointF(cx, cy), 190.0 * (1.0 - 0.3 * fk), 190.0 * (1.0 - 0.3 * fk))
-                if self._mode == "optimize":
-                    p.save()
-                    p.translate(cx, cy)
-                    p.rotate(-28.0)
-                    beam_w = 420.0 * (0.5 + 0.5 * (1.0 - fk))
-                    p.setBrush(QColor(255, 255, 255, int(230 * fk)))
-                    p.drawRoundedRect(QRectF(-beam_w * 0.5, -4.0 * fk, beam_w, 8.0 * fk), 4.0, 4.0)
-                    p.restore()
-
-            # 2. Dual expanding explosion shockwave rings
-            for r_off, ring_col, base_w in (
-                (0.0, ac, 5.0),
-                (0.04, QColor("#FFFFFF"), 3.0),
-            ):
-                rk = max(0.0, min(1.0, (dt - r_off) / 0.65))
-                if 0.0 < rk < 1.0:
-                    ease_r = 1.0 - (1.0 - rk) ** 3
-                    rad = 26.0 + 275.0 * ease_r
-                    ra = int(235 * (1.0 - rk) ** 1.4 * global_fade)
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                    p.setPen(QPen(QColor(ring_col.red(), ring_col.green(), ring_col.blue(), ra), max(1.0, base_w * (1.0 - rk))))
-                    p.drawEllipse(QPointF(cx, cy), rad, rad)
-
-            # 3. Split "LA" / "G" monolith halves flying apart on explosion
+            # Quick expanding shock ring inside the capsule
             if dt < 0.55:
-                hk = dt / 0.55
-                h_alpha = (1.0 - hk) ** 1.5 * global_fade
-                for side, txt in ((-1.0, "LA"), (1.0, "G")):
-                    p.save()
-                    p.setOpacity(h_alpha)
-                    p.translate(cx + side * (26.0 + 165.0 * hk), cy + 12.0 * hk + 95.0 * hk * hk)
-                    p.rotate(side * 42.0 * hk)
-                    p.setPen(QPen(QColor("#F87171"), 2.0))
-                    p.setBrush(QColor(48, 12, 16, 220))
-                    hr = QRectF(-30.0, -24.0, 60.0, 48.0)
-                    p.drawRoundedRect(hr, 7.0, 7.0)
-                    p.setFont(_sfont(20, 900))
-                    p.setPen(QColor("#FF4D4F"))
-                    p.drawText(hr, Qt.AlignmentFlag.AlignCenter, txt)
-                    p.restore()
+                rk = dt / 0.55
+                rad = 6.0 + 26.0 * (1.0 - (1.0 - rk) ** 3)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                ring_c = self._accent_ring
+                p.setPen(QPen(QColor(ring_c.red(), ring_c.green(), ring_c.blue(), int(190 * (1.0 - rk))), 1.4))
+                p.drawEllipse(QPointF(ix, cy), rad, rad * 0.58)
 
-            # 4. Explosion shards, glowing sparks & floating "+FPS" tags
+            # Tiny flash pulse
+            if dt < 0.20:
+                fk = 1.0 - (dt / 0.20)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 255, 255, int(110 * fk)))
+                p.drawRoundedRect(bar_rect, 9.0, 9.0)
+
+            # 12 crisp flying sparks & red shards
             p.setPen(Qt.PenStyle.NoPen)
-            red_cols = (QColor("#EF4444"), QColor("#DC2626"), QColor("#F87171"))
-            spark_cols = (ac, QColor("#FBBF24"), QColor("#38BDF8"))
-            for vx, vy, sz, kind, cidx, spin, rot0, widx in self._particles:
-                drag = 1.0 - 0.34 * min(1.0, dt)
-                px = cx + vx * elapsed_blast * drag
-                py = cy + vy * elapsed_blast * drag + (260.0 * elapsed_blast * elapsed_blast if kind == 0 else 75.0 * elapsed_blast * elapsed_blast)
-                life_a = max(0.0, 1.0 - (dt / (0.88 if kind == 0 else 0.96)))
-                if life_a <= 0.02:
+            for vx, vy, sz, is_shard, cidx in self._particles:
+                life_a = max(0.0, 1.0 - (dt / 0.85))
+                if life_a <= 0.04:
                     continue
-                if kind == 3:
-                    p.save()
-                    p.setOpacity(life_a * global_fade)
-                    p.setFont(_sfont(10, 900))
-                    tag_col = QColor("#4ADE80") if widx % 2 == 0 else QColor("#FDE047")
-                    p.setPen(QColor(0, 0, 0, 180))
-                    p.drawText(QPointF(px - 18.0, py + 1.5), self._TAG_WORDS[widx])
-                    p.setPen(tag_col)
-                    p.drawText(QPointF(px - 19.0, py), self._TAG_WORDS[widx])
-                    p.restore()
-                elif kind == 0:
-                    p.save()
-                    p.setOpacity(life_a * global_fade)
-                    p.translate(px, py)
-                    p.rotate(rot0 + spin * elapsed_blast)
-                    c = red_cols[cidx % 3]
-                    p.setBrush(c)
-                    half_s = sz * 0.5
-                    p.drawRoundedRect(QRectF(-half_s, -half_s, sz, sz), 2.0, 2.0)
-                    p.restore()
+                px = ix + vx * elapsed_b
+                py = cy + vy * elapsed_b + (24.0 * elapsed_b * elapsed_b if is_shard else 0.0)
+                if px < 3.0 or px > w - 3.0 or py < 3.0 or py > h - 3.0:
+                    continue
+                c = self._red_cols[cidx] if is_shard else self._spark_cols[cidx]
+                p.setBrush(QColor(c.red(), c.green(), c.blue(), int(235 * life_a)))
+                if is_shard:
+                    hs = sz * 0.5
+                    p.drawRect(QRectF(px - hs, py - hs, sz, sz))
                 else:
-                    c = QColor("#FFFFFF") if kind == 2 else spark_cols[cidx % 3]
-                    p.setBrush(QColor(c.red(), c.green(), c.blue(), int(245 * life_a * global_fade)))
-                    s_now = sz * (0.45 + 0.55 * life_a)
-                    p.drawEllipse(QPointF(px, py), s_now * 0.5, s_now * 0.5)
+                    p.drawEllipse(QPointF(px, py), sz * 0.5, sz * 0.5)
 
-            # 5. Heroic LowCore logo bounce + crisp aura ring
-            if dt < 0.25:
-                bk = dt / 0.25
-                logo_scale = 1.28 - 0.28 * (1.0 - math.sin(bk * math.pi * 0.5))
-            else:
-                logo_scale = 1.0 + 0.04 * math.sin(dt * 10.0)
-            logo_sz = 92.0 * logo_scale
-            halo_r = logo_sz * 0.70
-            p.setBrush(QColor(ac.red(), ac.green(), ac.blue(), int(46 * global_fade)))
-            p.setPen(QPen(QColor(ac.red(), ac.green(), ac.blue(), int(205 * global_fade)), 2.4))
-            p.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
-            self._draw_logo(p, cx, cy, logo_sz, 0.0, global_fade)
+            # Bouncing mini LowCore crest on left of badge
+            logo_sz = 19.0 + (2.4 * (1.0 - dt / 0.26) if dt < 0.26 else 0.0)
+            self._draw_logo(p, 16.0, cy, logo_sz)
 
-            # 6. Victory status pill below the crest
-            pill_t = min(1.0, dt / 0.24)
-            pill_y = cy + 68.0 + (1.0 - pill_t) * 14.0
-            p.save()
-            p.setOpacity(pill_t * global_fade)
-            p.setFont(_sfont(10, 800))
-            fm = QFontMetrics(p.font())
-            tw = fm.horizontalAdvance(self._subtitle)
-            pw = max(210.0, tw + 40.0)
-            pr = QRectF(cx - pw * 0.5, pill_y, pw, 34.0)
-            p.setBrush(QColor(13, 17, 24, 232))
-            p.setPen(QPen(ac, 1.6))
-            p.drawRoundedRect(pr, 17.0, 17.0)
-            p.setPen(QColor("#F8FAFC"))
-            p.drawText(pr, Qt.AlignmentFlag.AlignCenter, self._subtitle)
-            p.restore()
+            # Crisp victory tag sliding into the right side of the badge
+            tag_t = min(1.0, dt / 0.22)
+            p.setOpacity(fade * tag_t)
+            p.setFont(self._tag_font)
+            p.setPen(self._win_txt if self._mode == "optimize" else self._white)
+            txt_r = QRectF(28.0 + (1.0 - tag_t) * 5.0, 2.0, w - 34.0, h - 4.0)
+            p.drawText(txt_r, Qt.AlignmentFlag.AlignCenter, self._subtitle)
 
         p.end()
+
 

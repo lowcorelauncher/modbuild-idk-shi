@@ -480,15 +480,7 @@ public final class VideoScreenCapture {
         }
     }
 
-    private static void executeNonGlCaptureJob(NonGlJob job) {
-        if (!ReplayEngine.isRecording()) return;
-        Robot robot = ensureRobot();
-        if (robot == null) return;
-
-        Rectangle captureRect = resolveCaptureRectangle(job.winX, job.winY, job.winW, job.winH);
-        if (captureRect == null || captureRect.width < 16 || captureRect.height < 16) return;
-
-        Image capturedImg = null;
+    private static Image tryCaptureMultiResolution(Robot robot, Rectangle captureRect) {
         try {
             MultiResolutionImage mri = robot.createMultiResolutionScreenCapture(captureRect);
             if (mri != null) {
@@ -504,17 +496,25 @@ public final class VideoScreenCapture {
                             bestArea = area;
                         }
                     }
-                    capturedImg = best;
+                    return best;
                 }
             }
         } catch (Throwable ignored) {
-            capturedImg = null;
         }
+        return null;
+    }
 
-        if (capturedImg == null) {
-            capturedImg = robot.createScreenCapture(captureRect);
-        }
-        if (capturedImg == null) return;
+    private static void executeNonGlCaptureJob(NonGlJob job) {
+        if (!ReplayEngine.isRecording()) return;
+        Robot robot = ensureRobot();
+        if (robot == null) return;
+
+        Rectangle captureRect = resolveCaptureRectangle(job.winX, job.winY, job.winW, job.winH);
+        if (captureRect == null || captureRect.width < 16 || captureRect.height < 16) return;
+
+        Image mriImg = tryCaptureMultiResolution(robot, captureRect);
+        BufferedImage fallbackImg = (mriImg == null) ? robot.createScreenCapture(captureRect) : null;
+        if (mriImg == null && fallbackImg == null) return;
 
         int dstW = job.dstW;
         int dstH = job.dstH;
@@ -526,7 +526,11 @@ public final class VideoScreenCapture {
         Graphics2D g2 = nonGlScaledImg.createGraphics();
         try {
             g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            g2.drawImage(capturedImg, 0, 0, dstW, dstH, null);
+            if (mriImg != null) {
+                g2.drawImage(mriImg, 0, 0, dstW, dstH, null);
+            } else {
+                g2.drawImage(fallbackImg, 0, 0, dstW, dstH, null);
+            }
         } finally {
             g2.dispose();
         }

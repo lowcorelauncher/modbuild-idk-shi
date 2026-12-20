@@ -76,6 +76,9 @@ def _resolve_config_dir() -> str:
     candidates.append(os.path.join(tempfile.gettempdir(), "lowcorelauncher"))
 
     for cand in candidates:
+        cfg_fp = os.path.join(cand, "launcher_config.json")
+        if os.path.isfile(cfg_fp) and os.access(cand, os.W_OK):
+            return cand
         if _is_writable_dir(cand):
             return cand
     return candidates[-1]
@@ -138,10 +141,13 @@ class ConfigManager:
         except Exception:
             pass
         self._save_lock = threading.Lock()
+        self._secrets_lock = threading.Lock()
+        self._secrets_hydrated = False
         self._kr_cache: Dict[str, str] = {}
         self._known_accounts = set()
         self.data = self._load()
         self._known_accounts = set((self.data.get("accounts") or {}).keys())
+        self._start_background_secret_hydration()
 
     @staticmethod
     def resolve_default_game_dir() -> str:
@@ -206,27 +212,48 @@ class ConfigManager:
             _call_with_timeout(lambda k=key: kr.delete_password(self.KEYRING_SERVICE, k), timeout_sec=1.0, default=None)
             self._kr_cache.pop(key, None)
 
-    def _hydrate_secrets(self, data: Dict[str, Any]):
+    def _accounts_need_vault(self, data: Dict[str, Any]) -> bool:
         accounts = data.get("accounts") or {}
         if not isinstance(accounts, dict):
-            return
-        needs_vault = any(
-            acc.get("type") == "ms" and any(not acc.get(f) for f in self.SECRET_FIELDS)
+            return False
+        return any(
+            isinstance(acc, dict)
+            and acc.get("type") == "ms"
+            and any(not acc.get(f) for f in self.SECRET_FIELDS)
             for acc in accounts.values()
-            if isinstance(acc, dict)
         )
-        if not needs_vault:
+
+    def _hydrate_secrets(self, data: Dict[str, Any]):
+        accounts = data.get("accounts") or {}
+        if not isinstance(accounts, dict) or not self._accounts_need_vault(data):
+            self._secrets_hydrated = True
             return
-        if _get_keyring() is None:
+        with self._secrets_lock:
+            if self._secrets_hydrated:
+                return
+            if _get_keyring() is None:
+                self._secrets_hydrated = True
+                return
+            for acc_id, acc in accounts.items():
+                if not isinstance(acc, dict) or acc.get("type") != "ms":
+                    continue
+                for field in self.SECRET_FIELDS:
+                    if not acc.get(field):
+                        value = self._kr_fetch(acc_id, field)
+                        if value:
+                            acc[field] = value
+            self._secrets_hydrated = True
+
+    def _start_background_secret_hydration(self) -> None:
+        if not self._accounts_need_vault(self.data):
+            self._secrets_hydrated = True
             return
-        for acc_id, acc in accounts.items():
-            if not isinstance(acc, dict) or acc.get("type") != "ms":
-                continue
-            for field in self.SECRET_FIELDS:
-                if not acc.get(field):
-                    value = self._kr_fetch(acc_id, field)
-                    if value:
-                        acc[field] = value
+        t = threading.Thread(target=self._hydrate_secrets, args=(self.data,), daemon=True, name="LowCore-KeyringHydrate")
+        t.start()
+
+    def ensure_secrets_hydrated(self) -> None:
+        if not self._secrets_hydrated:
+            self._hydrate_secrets(self.data)
 
     # ------------------------------------------------------------------ load / save
 
@@ -240,9 +267,18 @@ class ConfigManager:
                 loaded = json.load(f)
             if not isinstance(loaded, dict):
                 raise ValueError("Config root must be a JSON object")
-            defaults = self._default_config()
+            _static_defaults = {
+                "custom_jvm_args": "",
+                "theme_name": "Dark Mode",
+                "theme": "Dark Mode",
+                "theme_user_selected": False,
+                "on_launch_behavior": "minimize_to_tray",
+                "close_button_behavior": "tray",
+                "active_account": "",
+                "accounts": {},
+            }
             had_theme_flag = "theme_user_selected" in loaded
-            for k, v in defaults.items():
+            for k, v in _static_defaults.items():
                 if k not in loaded:
                     loaded[k] = v
             if not isinstance(loaded.get("accounts"), dict):
@@ -250,21 +286,20 @@ class ConfigManager:
             if not isinstance(loaded.get("unlocked_themes"), list) and "unlocked_themes" in loaded:
                 loaded["unlocked_themes"] = []
             if not isinstance(loaded.get("game_dir"), str) or not str(loaded.get("game_dir") or "").strip():
-                loaded["game_dir"] = defaults["game_dir"]
+                loaded["game_dir"] = _resolve_default_game_dir()
             try:
                 ram_val = int(loaded.get("allocated_ram_mb"))
                 if ram_val < 512:
-                    ram_val = defaults["allocated_ram_mb"]
+                    ram_val = _recommend_default_ram_mb()
                 loaded["allocated_ram_mb"] = ram_val
             except Exception:
-                loaded["allocated_ram_mb"] = defaults["allocated_ram_mb"]
+                loaded["allocated_ram_mb"] = _recommend_default_ram_mb()
             if not had_theme_flag:
                 loaded["theme_user_selected"] = True
             if loaded.get("theme_name") == "LowCore Obsidian":
                 loaded["theme_name"] = "Dark Mode"
             if loaded.get("theme") == "LowCore Obsidian":
                 loaded["theme"] = "Dark Mode"
-            self._hydrate_secrets(loaded)
             return loaded
         except Exception:
             # Keep the unreadable file instead of silently overwriting the user's accounts/settings.

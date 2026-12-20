@@ -968,25 +968,55 @@ def _load_trimmed_logo_image(use_xmas: bool) -> QImage:
         path = find_asset_file("assets", "logo.png")
     if not path:
         return QImage()
+    cache_png = ""
+    try:
+        st = os.stat(path)
+        cache_dir = os.path.join(os.path.expanduser("~"), ".lowcorelauncher", "cache")
+        os.makedirs(cache_dir, exist_ok=True)
+        tag = "xmas" if use_xmas else "std"
+        cache_png = os.path.join(cache_dir, f"logo_trim_{tag}_{int(st.st_mtime)}_{st.st_size}.png")
+        if os.path.isfile(cache_png):
+            disk_img = QImage(cache_png)
+            if not disk_img.isNull():
+                _LOGO_IMG_CACHE[use_xmas] = disk_img
+                return disk_img
+    except Exception:
+        cache_png = ""
+
     raw = QImage(path)
     if raw.isNull():
         return QImage()
+    # Downscale oversized PNGs in C++ before trimming so startup never stalls on 500x500 / 912x912 pixel loops
+    if max(raw.width(), raw.height()) > 256:
+        raw = raw.scaled(256, 256, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
     argb = raw.convertToFormat(QImage.Format.Format_ARGB32)
     iw, ih = argb.width(), argb.height()
     if iw > 0 and ih > 0:
+        bpl = argb.bytesPerLine()
+        buf = argb.constBits()
+        buf.setsize(bpl * ih)
+        data = bytes(buf)
+        alpha_off = 3 if sys.byteorder == "little" else 0
         min_x, min_y = iw, ih
         max_x, max_y = -1, -1
         for yy in range(ih):
+            row_off = yy * bpl
+            alphas = data[row_off + alpha_off : row_off + iw * 4 : 4]
+            if max(alphas) <= 18:
+                continue
+            if yy < min_y:
+                min_y = yy
+            max_y = yy
             for xx in range(iw):
-                if ((argb.pixel(xx, yy) >> 24) & 0xFF) > 18:
+                if alphas[xx] > 18:
                     if xx < min_x:
                         min_x = xx
+                    break
+            for xx in range(iw - 1, -1, -1):
+                if alphas[xx] > 18:
                     if xx > max_x:
                         max_x = xx
-                    if yy < min_y:
-                        min_y = yy
-                    if yy > max_y:
-                        max_y = yy
+                    break
         if max_x >= min_x and max_y >= min_y:
             bw = max_x - min_x + 1
             bh = max_y - min_y + 1
@@ -999,6 +1029,11 @@ def _load_trimmed_logo_image(use_xmas: bool) -> QImage:
                 p.drawImage((side - bw) // 2, (side - bh) // 2, cropped)
                 p.end()
                 argb = sq
+    if cache_png:
+        try:
+            argb.save(cache_png, "PNG")
+        except Exception:
+            pass
     _LOGO_IMG_CACHE[use_xmas] = argb
     return argb
 
@@ -5223,7 +5258,8 @@ class LowCoreShellWindow(QMainWindow):
         self._load_instances()
         self._build_ui()
         self._apply_theme_styles()
-        self._apply_language_texts(refresh_views=False)
+        if not self._current_lang_code().lower().startswith("en"):
+            self._apply_language_texts(refresh_views=False)
         self._refresh_home(animate_hero=False)
 
         # Defer non-critical startup work so the window renders instantly!
@@ -5581,15 +5617,17 @@ class LowCoreShellWindow(QMainWindow):
         return str(self._preview_lang_override or self.cfg.get("language", "en") or "en")
 
     def _tr(self, key: str, default: str = "", **fmt: Any) -> str:
+        lang = self._current_lang_code().lower()
         res = ""
-        i18n_mod = _get_i18n_mod()
-        if i18n_mod is not None:
-            try:
-                val = i18n_mod.I18n.t(key, **fmt)
-                if isinstance(val, str) and val and val != key:
-                    res = val
-            except Exception:
-                res = ""
+        if not lang.startswith("en") or not default:
+            i18n_mod = _get_i18n_mod()
+            if i18n_mod is not None:
+                try:
+                    val = i18n_mod.I18n.t(key, **fmt)
+                    if isinstance(val, str) and val and val != key:
+                        res = val
+                except Exception:
+                    res = ""
         if not res:
             res = default or key
         if fmt:
@@ -6227,7 +6265,6 @@ class LowCoreShellWindow(QMainWindow):
 
         # Built-in Rounded Overlays (NO separate OS popups! Onboarding lazy-loaded only when needed)
         self.christmas_lights = ChristmasLightsOverlay(self.shell_frame)
-        self.lag_slayer = LagSlayerOverlay(self.shell_frame)
         self.modal = InAppModalOverlay(self.shell_frame, make_vector_pixmap)
         self.notif_drawer = NotificationsDrawer(self.shell_frame, make_vector_pixmap)
         self.notif_drawer.scan_risky_clicked.connect(self._scan_and_clean_risky_mods)
@@ -6779,16 +6816,24 @@ class LowCoreShellWindow(QMainWindow):
         self.launch_progress_wrap = QWidget()
         self.launch_progress_wrap.setObjectName("launchProgWrap")
         self.launch_progress_wrap.setStyleSheet("QWidget#launchProgWrap { background: transparent; }")
-        lp_l = QVBoxLayout(self.launch_progress_wrap)
+        lp_l = QHBoxLayout(self.launch_progress_wrap)
         lp_l.setContentsMargins(0, 2, 0, 0)
-        lp_l.setSpacing(4)
-        lp_l.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        lp_l.setSpacing(8)
+        lp_l.addStretch(1)
+        # Matching left balancer keeps the loading bar dead-center while Lag Kill animates beside its right edge
+        self._lag_slayer_spacer = QWidget()
+        self._lag_slayer_spacer.setFixedSize(96, 30)
+        self._lag_slayer_spacer.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lp_l.addWidget(self._lag_slayer_spacer, 0, Qt.AlignmentFlag.AlignVCenter)
         self.launch_status_lbl = QLabel("")
         self.launch_status_lbl.hide()  # Rendered directly inside the classic glowing LowCoreLoadingBar!
         self.launch_bar = LowCoreLoadingBar(self._theme)
         self.launch_bar.setFixedHeight(28)
         self.launch_bar.setFixedWidth(440)
-        lp_l.addWidget(self.launch_bar, 0, Qt.AlignmentFlag.AlignHCenter)
+        lp_l.addWidget(self.launch_bar, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.lag_slayer = LagSlayerOverlay(self.launch_progress_wrap)
+        lp_l.addWidget(self.lag_slayer, 0, Qt.AlignmentFlag.AlignVCenter)
+        lp_l.addStretch(1)
         self.launch_progress_wrap.hide()
         lay.addWidget(self.launch_progress_wrap)
 
@@ -9981,7 +10026,7 @@ class LowCoreShellWindow(QMainWindow):
         try:
             rad = 0 if (self.isMaximized() or not getattr(self, "_supports_translucent", True)) else 16
             use_xmas = ThemeManager.should_use_christmas_logo(self._active_theme_name)
-            logo_pm = load_lowcore_logo(96, christmas=use_xmas)
+            logo_pm = load_lowcore_logo(20, christmas=use_xmas)
             overlay.trigger(
                 mode=mode,
                 logo_pm=logo_pm,
@@ -10122,6 +10167,8 @@ class LowCoreShellWindow(QMainWindow):
             )
             return
         self._launch_worker = None
+        if hasattr(self.cfg, "ensure_secrets_hydrated"):
+            self.cfg.ensure_secrets_hydrated()
         account = _cfg_get_active_account(self.cfg)
         if not account:
             self.modal.show_message(

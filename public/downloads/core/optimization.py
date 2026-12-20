@@ -17,12 +17,6 @@ class OptimizationEngine:
 
     @staticmethod
     def _memory_info():
-        try:
-            import psutil
-            vm = psutil.virtual_memory()
-            return vm.total // (1024 * 1024), vm.available // (1024 * 1024)
-        except Exception:
-            pass
         if sys.platform == "win32":
             try:
                 class _MEMSTAT(ctypes.Structure):
@@ -71,6 +65,12 @@ class OptimizationEngine:
                     return int(mem_total_kb // 1024), int(avail_kb // 1024)
             except Exception:
                 pass
+        try:
+            import psutil
+            vm = psutil.virtual_memory()
+            return vm.total // (1024 * 1024), vm.available // (1024 * 1024)
+        except Exception:
+            pass
         if hasattr(os, "sysconf"):
             try:
                 pages = os.sysconf("SC_PHYS_PAGES")

@@ -633,39 +633,73 @@ def main():
         ico = QIcon()
         if not path_str or not os.path.isfile(path_str):
             return ico
-        img = QImage(path_str)
-        if img.isNull():
-            return QIcon(path_str)
-        argb = img.convertToFormat(QImage.Format.Format_ARGB32)
-        iw, ih = argb.width(), argb.height()
-        if iw > 0 and ih > 0:
-            min_x, min_y = iw, ih
-            max_x, max_y = -1, -1
-            for yy in range(ih):
-                for xx in range(iw):
-                    if ((argb.pixel(xx, yy) >> 24) & 0xFF) > 18:
-                        if xx < min_x:
-                            min_x = xx
-                        if xx > max_x:
-                            max_x = xx
-                        if yy < min_y:
-                            min_y = yy
-                        if yy > max_y:
-                            max_y = yy
-            if max_x >= min_x and max_y >= min_y:
-                bw = max_x - min_x + 1
-                bh = max_y - min_y + 1
-                if bw > 12 and bh > 12:
-                    cropped = argb.copy(min_x, min_y, bw, bh)
-                    side = max(bw, bh)
-                    sq = QImage(side, side, QImage.Format.Format_ARGB32)
-                    sq.fill(0)
-                    from PyQt6.QtGui import QPainter
-                    p = QPainter(sq)
-                    p.drawImage((side - bw) // 2, (side - bh) // 2, cropped)
-                    p.end()
-                    argb = sq
-        for sz in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+        try:
+            st = os.stat(path_str)
+            cache_dir = os.path.join(
+                getattr(config, "config_dir", os.path.join(os.path.expanduser("~"), ".lowcorelauncher")),
+                "cache",
+            )
+            os.makedirs(cache_dir, exist_ok=True)
+            base_tag = os.path.basename(path_str).replace(".", "_")
+            cache_png = os.path.join(cache_dir, f"icon_{base_tag}_{int(st.st_mtime)}_{st.st_size}.png")
+        except Exception:
+            cache_png = ""
+
+        argb = QImage(cache_png) if (cache_png and os.path.isfile(cache_png)) else QImage()
+        if argb.isNull():
+            img = QImage(path_str)
+            if img.isNull():
+                return QIcon(path_str)
+            # Downscale oversized PNGs in C++ first so trimming/scaling is instant
+            if max(img.width(), img.height()) > 256:
+                img = img.scaled(256, 256, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            argb = img.convertToFormat(QImage.Format.Format_ARGB32)
+            iw, ih = argb.width(), argb.height()
+            if iw > 0 and ih > 0:
+                bpl = argb.bytesPerLine()
+                buf = argb.constBits()
+                buf.setsize(bpl * ih)
+                raw = bytes(buf)
+                min_x, min_y = iw, ih
+                max_x, max_y = -1, -1
+                # Little-endian ARGB32 stores alpha at offset +3 of every 4-byte pixel
+                for yy in range(ih):
+                    row_off = yy * bpl
+                    alphas = raw[row_off + 3 : row_off + iw * 4 : 4]
+                    if max(alphas) <= 18:
+                        continue
+                    if yy < min_y:
+                        min_y = yy
+                    max_y = yy
+                    for xx in range(iw):
+                        if alphas[xx] > 18:
+                            if xx < min_x:
+                                min_x = xx
+                            break
+                    for xx in range(iw - 1, -1, -1):
+                        if alphas[xx] > 18:
+                            if xx > max_x:
+                                max_x = xx
+                            break
+                if max_x >= min_x and max_y >= min_y:
+                    bw = max_x - min_x + 1
+                    bh = max_y - min_y + 1
+                    if bw > 12 and bh > 12:
+                        cropped = argb.copy(min_x, min_y, bw, bh)
+                        side = max(bw, bh)
+                        sq = QImage(side, side, QImage.Format.Format_ARGB32)
+                        sq.fill(0)
+                        from PyQt6.QtGui import QPainter
+                        p = QPainter(sq)
+                        p.drawImage((side - bw) // 2, (side - bh) // 2, cropped)
+                        p.end()
+                        argb = sq
+            if cache_png:
+                try:
+                    argb.save(cache_png, "PNG")
+                except Exception:
+                    pass
+        for sz in (16, 24, 32, 48, 64, 128, 256):
             scaled = argb.scaled(sz, sz, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
             ico.addPixmap(QPixmap.fromImage(scaled))
         return ico
