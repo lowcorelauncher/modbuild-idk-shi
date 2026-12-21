@@ -98,13 +98,17 @@ from ui.shell_overlays import (
     AnimatedDropdown,
     AnimatedDropdownPopup,
     ChristmasLightsOverlay,
+    ContactUsCalloutBubble,
+    CrashDetectorDialog,
     InAppModalOverlay,
     InAppToast,
     LagSlayerOverlay,
+    ModHealthBanner,
     NotificationsDrawer,
     RoundedShellFrame,
     SmoothAnimatedStack,
     has_active_dropdown_popup,
+    release_stuck_mouse_state,
 )
 
 DISCORD_INVITE_URL = "https://discord.gg/VK8eZZY8T7"
@@ -1463,12 +1467,185 @@ class LeanPixmapCache:
 # Background Workers (All Garbage-Collected on Finish)
 # ---------------------------------------------------------------------------
 
+_MC_CONNECT_RE = re.compile(r"Connecting to ([A-Za-z0-9._\-\[\]:]+)", re.IGNORECASE)
+
+
+class _ServerStatsWorker(QThread):
+    """Background worker that scans latest.log for joined servers and pings the active server."""
+
+    ready = pyqtSignal(dict)
+
+    def __init__(
+        self,
+        seq: int,
+        inst_name: str,
+        inst_path: str,
+        server_address: str = "",
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._seq = seq
+        self._inst_name = str(inst_name or "")
+        self._inst_path = str(inst_path or "")
+        self._server_address = str(server_address or "").strip()
+
+    def run(self) -> None:
+        hosts: set[str] = set()
+        last_host = self._server_address
+        if self._inst_path and not self.isInterruptionRequested():
+            log_path = os.path.join(self._inst_path, "logs", "latest.log")
+            try:
+                if os.path.isfile(log_path) and os.path.getsize(log_path) <= 10 * 1024 * 1024:
+                    with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
+                        for raw_line in fh:
+                            if self.isInterruptionRequested():
+                                return
+                            m = _MC_CONNECT_RE.search(raw_line)
+                            if m:
+                                host = m.group(1).strip().rstrip(".,").lower()
+                                if host:
+                                    hosts.add(host)
+                                    if not self._server_address:
+                                        last_host = host
+            except Exception:
+                pass
+
+        ping_res: Dict[str, Any] = {}
+        if last_host and not self.isInterruptionRequested():
+            try:
+                from core.game_launcher import ping_minecraft_server
+                res = ping_minecraft_server(last_host, timeout=5.0)
+                if isinstance(res, dict):
+                    ping_res = res
+            except Exception:
+                ping_res = {"online": False, "error": "timeout"}
+
+        if not self.isInterruptionRequested():
+            self.ready.emit({
+                "seq": self._seq,
+                "inst_name": self._inst_name,
+                "log_servers": len(hosts),
+                "last_server": last_host,
+                "ping": ping_res,
+            })
+
+
+class AccountHealthWorker(QThread):
+    checked = pyqtSignal(dict)
+
+    def __init__(self, account: dict, cfg_mgr: Any = None, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._account = dict(account or {})
+        self._cfg_mgr = cfg_mgr
+
+    def run(self) -> None:
+        try:
+            if self._cfg_mgr is not None and hasattr(self._cfg_mgr, "ensure_secrets_hydrated"):
+                self._cfg_mgr.ensure_secrets_hydrated()
+                active_id = str(self._cfg_mgr.get("active_account", "") or "")
+                accs = self._cfg_mgr.get("accounts", {}) or {}
+                if active_id and isinstance(accs.get(active_id), dict):
+                    self._account = dict(accs[active_id])
+            from core.auth_service import AuthService
+            result = AuthService.validate_session(self._account)
+            if isinstance(result, dict):
+                self.checked.emit(result)
+        except Exception as exc:
+            self.checked.emit({"status": "network", "account": self._account, "message": str(exc)})
+
+
+class _ModHealthScanWorker(QThread):
+    """Background worker that scans active mods/ only (never disabled mods) for crash risks."""
+
+    ready = pyqtSignal(int, str, list)  # (seq, inst_path, issues)
+
+    def __init__(self, seq: int, inst_path: str, mc_version: str = "", loader: str = "", parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._seq = seq
+        self._inst_path = str(inst_path or "")
+        self._mc_version = str(mc_version or "")
+        self._loader = str(loader or "")
+
+    def run(self) -> None:
+        if self.isInterruptionRequested():
+            return
+        try:
+            from core.mod_health import scan_active_mods
+            issues = scan_active_mods(self._inst_path, mc_version=self._mc_version, loader=self._loader)
+        except Exception:
+            issues = []
+        if not self.isInterruptionRequested():
+            self.ready.emit(self._seq, self._inst_path, issues)
+
+
+class _ModHealthCleanWorker(QThread):
+    """Background worker that removes temp leftovers and quarantines flagged active jars."""
+
+    done = pyqtSignal(str, dict, bool)  # (inst_path, result, launch_after)
+
+    def __init__(self, inst_path: str, issues: List[Dict[str, Any]], launch_after: bool = False, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._inst_path = str(inst_path or "")
+        self._issues = list(issues or [])
+        self._launch_after = bool(launch_after)
+
+    def run(self) -> None:
+        try:
+            from core.mod_health import clean_and_fix_mods
+            res = clean_and_fix_mods(self._inst_path, self._issues)
+        except Exception as exc:
+            res = {"removed": [], "quarantined": [], "errors": [str(exc)], "quarantine_dir": ""}
+        if not self.isInterruptionRequested():
+            self.done.emit(self._inst_path, res, self._launch_after)
+
+
+class _CrashAnalyzeWorker(QThread):
+    """Background worker that classifies Minecraft exits/crashes off the UI thread."""
+
+    ready = pyqtSignal(dict, str, str)  # (analysis, inst_name, mc_ver)
+
+    def __init__(
+        self,
+        inst_name: str,
+        inst_path: str,
+        mc_ver: str,
+        exit_code: int,
+        log_lines: List[str],
+        session_start_ts: float,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._inst_name = str(inst_name or "")
+        self._inst_path = str(inst_path or "")
+        self._mc_ver = str(mc_ver or "")
+        self._exit_code = int(exit_code)
+        self._log_lines = list(log_lines or [])
+        self._session_start_ts = float(session_start_ts or 0.0)
+
+    def run(self) -> None:
+        if self.isInterruptionRequested():
+            return
+        try:
+            from core.mod_health import analyze_crash
+            analysis = analyze_crash(
+                self._inst_path,
+                self._exit_code,
+                recent_log_lines=self._log_lines,
+                session_start_ts=self._session_start_ts,
+            )
+        except Exception:
+            analysis = None
+        if analysis and not self.isInterruptionRequested():
+            self.ready.emit(analysis, self._inst_name, self._mc_ver)
+
+
 class LaunchWorker(QThread):
     progress = pyqtSignal(str, int)
     log_line = pyqtSignal(str)
     launched = pyqtSignal(object, float)
     refreshed_account = pyqtSignal(dict)
     finished_session = pyqtSignal(str, int)
+    exited_with_code = pyqtSignal(str, str, int, int, float)  # (inst_name, inst_path, exit_code, elapsed, t0)
     error = pyqtSignal(str)
 
     def __init__(
@@ -1531,18 +1708,30 @@ class LaunchWorker(QThread):
                     self.finished_session.emit(inst_name, max(1, int(time.time() - t0)))
                 return
 
-            # 2. Refresh Microsoft token if needed
+            # 2. Validate & refresh Microsoft session BEFORE launching so servers never reject with Invalid Session
             acct = dict(self.account)
-            if acct.get("type") in ("ms", "microsoft") and acct.get("refresh_token"):
-                try:
-                    self.progress.emit("Refreshing Microsoft session...", 10)
-                    from core.auth_service import AuthService
-                    refreshed = AuthService.refresh_microsoft_token(acct["refresh_token"])
-                    if refreshed and refreshed.get("access_token"):
-                        acct.update(refreshed)
-                        self.refreshed_account.emit(acct)
-                except Exception as exc:
-                    self.log_line.emit(f"[AUTH] Token refresh note: {exc}")
+            if acct.get("type") in ("ms", "microsoft"):
+                self.progress.emit("Verifying Microsoft session...", 10)
+                from core.auth_service import AuthService
+                ver = AuthService.validate_session(acct)
+                st = str(ver.get("status") or "")
+                ver_acct = ver.get("account")
+                if isinstance(ver_acct, dict):
+                    acct.update(ver_acct)
+                if st == "refreshed":
+                    self.refreshed_account.emit(acct)
+                    self.log_line.emit(f"[AUTH] Microsoft session verified & refreshed for {acct.get('name', 'Player')}.")
+                elif st in ("expired", "revoked", "no_minecraft"):
+                    raise RuntimeError(
+                        str(ver.get("message") or "Your Microsoft session expired. Please sign in again in Settings → Accounts.")
+                    )
+                elif st == "network":
+                    tok = str(acct.get("access_token") or "").strip()
+                    if not tok or tok == "0":
+                        raise RuntimeError(
+                            "Could not reach Microsoft servers to refresh your session. Check your internet connection and try again."
+                        )
+                    self.log_line.emit(f"[AUTH] Warning: {ver.get('message', 'Could not verify session online')}. Launching with saved session.")
 
             # 3. Ensure Java runtime
             self.progress.emit(f"Checking Java runtime for MC {mc_version}...", 22)
@@ -1648,7 +1837,10 @@ class LaunchWorker(QThread):
                     return
                 self.msleep(200)
             if not self.isInterruptionRequested():
-                self.finished_session.emit(inst_name, max(1, int(time.time() - t0)))
+                elapsed = max(1, int(time.time() - t0))
+                rc = int(proc.returncode or 0) if (proc is not None and getattr(proc, "returncode", None) is not None) else 0
+                self.exited_with_code.emit(inst_name, inst_path, rc, elapsed, t0)
+                self.finished_session.emit(inst_name, elapsed)
         except Exception as exc:
             if not self.isInterruptionRequested():
                 self.error.emit(str(exc))
@@ -2310,9 +2502,21 @@ class SmoothNavTab(QPushButton):
             now = time.monotonic()
             if now < max(self._suppress_reopen_until, self._last_close_ts + 0.12):
                 self._suppress_reopen_until = 0.0
+                self.setDown(False)
                 event.accept()
                 return
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        self.setDown(False)
+        try:
+            if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+                self._hover_anim.stop()
+                self._hover_val = 0.0
+                self.update()
+        except Exception:
+            pass
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -2481,6 +2685,10 @@ class IconTileButton(QPushButton):
         self._anim.start()
         super().leaveEvent(event)
 
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        self.setDown(False)
+
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -2580,8 +2788,9 @@ class HeroLaunchButton(QPushButton):
 
     def mouseReleaseEvent(self, event) -> None:
         self._pressed = False
-        self.update()
         super().mouseReleaseEvent(event)
+        self.setDown(False)
+        self.update()
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -4522,6 +4731,7 @@ class ArtworkInstanceCard(QWidget):
         self._accent = accent
         self._selected = selected
         self._hover_t = 0.0
+        self._is_pressed = False
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(175)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -4583,6 +4793,7 @@ class ArtworkInstanceCard(QWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
+        self._is_pressed = False
         self._anim.stop()
         self._anim.setStartValue(self._hover_t)
         self._anim.setEndValue(0.0)
@@ -4591,8 +4802,15 @@ class ArtworkInstanceCard(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.index)
+            self._is_pressed = True
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        was_pressed = getattr(self, "_is_pressed", False)
+        self._is_pressed = False
+        super().mouseReleaseEvent(event)
+        if was_pressed and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit(self.index)
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -4729,6 +4947,7 @@ class AllInstancesTile(QWidget):
         super().__init__(parent)
         self._accent = accent
         self._hover_t = 0.0
+        self._is_pressed = False
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(150)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -4749,6 +4968,7 @@ class AllInstancesTile(QWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
+        self._is_pressed = False
         self._anim.stop()
         self._anim.setStartValue(self._hover_t)
         self._anim.setEndValue(0.0)
@@ -4757,8 +4977,15 @@ class AllInstancesTile(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
+            self._is_pressed = True
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        was_pressed = getattr(self, "_is_pressed", False)
+        self._is_pressed = False
+        super().mouseReleaseEvent(event)
+        if was_pressed and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -4798,6 +5025,7 @@ class ArtworkBannerPreview(QWidget):
         self._min_h = int(min_h)
         self._max_h = int(max_h)
         self._hovered = False
+        self._is_pressed = False
         self._change_img_txt = "Change Image..."
         if self._flexible:
             self.setMinimumHeight(self._min_h)
@@ -4836,6 +5064,7 @@ class ArtworkBannerPreview(QWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
+        self._is_pressed = False
         if self._clickable:
             self._hovered = False
             self.update()
@@ -4843,8 +5072,15 @@ class ArtworkBannerPreview(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if self._clickable and event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
+            self._is_pressed = True
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        was_pressed = getattr(self, "_is_pressed", False)
+        self._is_pressed = False
+        super().mouseReleaseEvent(event)
+        if was_pressed and self._clickable and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -5192,6 +5428,18 @@ class LowCoreShellWindow(QMainWindow):
         self._has_shown_close_tray_notice: bool = bool(self.cfg.data.get("close_tray_notified", False))
         self._launch_worker: Optional[LaunchWorker] = None
         self._opt_worker: Optional[FullOptimizeWorker] = None
+        self._server_stats_worker: Optional[_ServerStatsWorker] = None
+        self._server_stats_seq: int = 0
+        self._session_servers_joined: set[str] = set()
+        self._mod_health_worker: Optional[_ModHealthScanWorker] = None
+        self._mod_clean_worker: Optional[_ModHealthCleanWorker] = None
+        self._mod_health_seq: int = 0
+        self._mod_health_issues: List[Dict[str, Any]] = []
+        self._mod_health_inst_path: str = ""
+        self._crash_worker: Optional[_CrashAnalyzeWorker] = None
+        self._crash_dialog_open: bool = False
+        self._last_crash_popup_ts: float = 0.0
+        self._active_launch_mc_ver: str = ""
         self._log_lines: List[str] = []
         self._notifications: List[str] = [
             f"LowCore Launcher v{APP_VERSION} active — ultra-lightweight Obsidian shell.",
@@ -5220,6 +5468,7 @@ class LowCoreShellWindow(QMainWindow):
         self._mod_loaded_once: bool = False
         self._art_worker: Optional[MojangVersionArtWorker] = None
         self._wardrobe_prewarm: Any = None
+        self._christmas_promo_dialog: Any = None
         self._threads_shut_down: bool = False
         self._pending_update_info: Optional[dict] = None
         self._pending_manual_update_check: bool = False
@@ -5233,6 +5482,14 @@ class LowCoreShellWindow(QMainWindow):
         self._periodic_update_timer = QTimer(self)
         self._periodic_update_timer.setInterval(20 * 60 * 1000)  # Re-check every 20 minutes
         self._periodic_update_timer.timeout.connect(lambda: self._run_update_check(manual=False))
+        self._account_health_worker: Optional[AccountHealthWorker] = None
+        self._account_health_status: str = ""
+        self._account_health_message: str = ""
+        self._account_health_last_check: float = 0.0
+        self._account_health_alerted_id: str = ""
+        self._account_health_timer = QTimer(self)
+        self._account_health_timer.setInterval(12 * 60 * 1000)  # Re-check Microsoft session every 12 minutes
+        self._account_health_timer.timeout.connect(lambda: self._check_ms_account_health(force=True))
         self._opt_launch_after: bool = False
         self._home_dock_cards: List[ArtworkInstanceCard] = []
 
@@ -5262,13 +5519,25 @@ class LowCoreShellWindow(QMainWindow):
             self._apply_language_texts(refresh_views=False)
         self._refresh_home(animate_hero=False)
 
+        # Track launcher startup count for non-annoying Christmas Hat promo timing
+        if isinstance(getattr(self.cfg, "data", None), dict):
+            try:
+                self.cfg.data["launcher_open_count"] = int(self.cfg.data.get("launcher_open_count", 0) or 0) + 1
+                _cfg_save(self.cfg)
+            except Exception:
+                pass
+
         # Defer non-critical startup work so the window renders instantly!
         QTimer.singleShot(60, self._refresh_profile_chip)
         QTimer.singleShot(90, self._setup_tray)
         QTimer.singleShot(260, self._maybe_start_first_run_onboarding)
         QTimer.singleShot(650, self._sync_discord_menu_rpc)
         QTimer.singleShot(900, self._init_support_background_state)
+        QTimer.singleShot(1200, self._schedule_mod_health_scan)
+        QTimer.singleShot(1500, self._warmup_hw_specs_async)
         QTimer.singleShot(1800, self._post_startup_checks)
+        QTimer.singleShot(2500, self._maybe_show_christmas_promo)
+        QTimer.singleShot(4500, self._maybe_show_contact_callout)
 
         # Trim OS working set ONLY after window loses focus/minimizes (NEVER while foreground active -> zero lag after 1 min!)
         self._idle_trim_timer = QTimer(self)
@@ -5407,9 +5676,6 @@ class LowCoreShellWindow(QMainWindow):
         self._resize_settle_timer.setInterval(160)
         self._resize_settle_timer.timeout.connect(self._on_resize_settled)
         self._prev_tab_before_settings: int = 0
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self)
 
     def _setup_tray(self) -> None:
         self.tray: Optional[QSystemTrayIcon] = None
@@ -5823,13 +6089,157 @@ class LowCoreShellWindow(QMainWindow):
             ely_sync = bool(self.cfg.data.get("pro_elytra_sync", True))
             self.hero_canvas.set_pro_cosmetics(cos_3d, cos_col, ely_sync)
         elif (
-            ThemeManager.is_christmas_free_window()
-            and isinstance(getattr(self.cfg, "data", None), dict)
+            isinstance(getattr(self.cfg, "data", None), dict)
+            and bool(self.cfg.data.get("christmas_hat_unlocked", False))
             and str(self.cfg.data.get("pro_cosmetic_3d") or "") == "Santa Hat"
         ):
             self.hero_canvas.set_pro_cosmetics("Santa Hat", 0xFFF59E0B, False)
         else:
             self.hero_canvas.set_pro_cosmetics("None", 0xFFF59E0B, False)
+
+    def _maybe_show_christmas_promo(self) -> None:
+        """Show the limited-time Christmas Hat promo modal according to non-annoying timing rules."""
+        if getattr(self, "_threads_shut_down", False):
+            return
+        if not self._is_tos_accepted():
+            return
+        if self.onboarding is not None and self.onboarding.isVisible():
+            return
+        if getattr(self, "modal", None) is not None and self.modal.isVisible():
+            return
+        if not isinstance(getattr(self.cfg, "data", None), dict):
+            return
+        try:
+            from ui.christmas_promo_modal import should_show_christmas_promo
+            if not should_show_christmas_promo(self.cfg.data):
+                return
+            self.cfg.data["christmas_promo_last_shown"] = time.time()
+            _cfg_save(self.cfg)
+            self.open_christmas_promo_modal()
+        except Exception:
+            pass
+
+    def open_christmas_promo_modal(self) -> None:
+        """Open the Christmas Update 3D Hat promo dialog."""
+        existing = getattr(self, "_christmas_promo_dialog", None)
+        if existing is not None:
+            try:
+                if existing.isVisible():
+                    existing.raise_()
+                    existing.activateWindow()
+                    return
+            except Exception:
+                pass
+            self._christmas_promo_dialog = None
+
+        try:
+            from ui.christmas_promo_modal import (
+                ChristmasHatPromoDialog,
+                SANTA_HAT_OFFER_END_LABEL,
+                is_santa_hat_offer_active,
+            )
+        except Exception as exc:
+            self._show_toast(f"Could not open Christmas promo: {exc}")
+            return
+
+        already_unlocked = bool(
+            isinstance(getattr(self.cfg, "data", None), dict)
+            and self.cfg.data.get("christmas_hat_unlocked", False)
+        )
+        if not already_unlocked and not is_santa_hat_offer_active():
+            self._show_toast(f"The 3D Santa Hat offer ended on {SANTA_HAT_OFFER_END_LABEL}.")
+            return
+
+        def _on_later() -> None:
+            if isinstance(getattr(self.cfg, "data", None), dict):
+                self.cfg.data["christmas_promo_last_shown"] = time.time()
+                _cfg_save(self.cfg)
+
+        def _on_never() -> None:
+            if isinstance(getattr(self.cfg, "data", None), dict):
+                self.cfg.data["christmas_promo_dismissed_forever"] = True
+                self.cfg.data["christmas_promo_last_shown"] = time.time()
+                _cfg_save(self.cfg)
+
+        dlg = ChristmasHatPromoDialog(
+            theme=self._theme,
+            on_maybe_later=_on_later,
+            on_dont_show_again=_on_never,
+            parent=self,
+        )
+        dlg.hat_unlocked.connect(self._on_christmas_hat_unlocked)
+
+        def _on_dlg_done(_res: int) -> None:
+            try:
+                dlg.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                dlg.setEnabled(False)
+                dlg.hide()
+            except Exception:
+                pass
+            self._reset_interactive_pressed_states()
+            if getattr(self, "_christmas_promo_dialog", None) is dlg:
+                self._christmas_promo_dialog = None
+            try:
+                dlg.deleteLater()
+            except Exception:
+                pass
+
+        dlg.finished.connect(_on_dlg_done)
+        self._christmas_promo_dialog = dlg
+        dlg.setModal(False)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _on_christmas_hat_unlocked(self, _github_user: str) -> None:
+        """Persist unlock, auto-equip 3D Santa Hat, refresh preview, and sync all instances."""
+        if not isinstance(getattr(self.cfg, "data", None), dict):
+            return
+        already_unlocked = bool(self.cfg.data.get("christmas_hat_unlocked", False))
+        if not already_unlocked:
+            try:
+                from ui.christmas_promo_modal import (
+                    SANTA_HAT_OFFER_END_LABEL,
+                    is_santa_hat_offer_active,
+                )
+                if not is_santa_hat_offer_active():
+                    self._show_toast(f"The 3D Santa Hat offer ended on {SANTA_HAT_OFFER_END_LABEL}.")
+                    return
+            except Exception:
+                pass
+        self.cfg.data["christmas_hat_unlocked"] = True
+        self.cfg.data["pro_cosmetic_3d"] = "Santa Hat"
+        _cfg_save(self.cfg)
+
+        is_pro = self._is_premium_user()
+        if is_pro:
+            c_col = int(self.cfg.data.get("pro_cosmetic_color", 0xFFF59E0B)) & 0xFFFFFFFF
+            ely = bool(self.cfg.data.get("pro_elytra_sync", True))
+            self.hero_canvas.set_pro_cosmetics("Santa Hat", c_col, ely)
+        else:
+            self.hero_canvas.set_pro_cosmetics("Santa Hat", 0xFFF59E0B, False)
+
+        # Sync unlocked Santa Hat across all instances immediately
+        try:
+            from core.game_launcher import sync_cosmetics_to_instance
+            acc = _cfg_get_active_account(self.cfg)
+            synced_paths: set[str] = set()
+            for inst in (self._instances or []):
+                op = inst.get("path", "") if isinstance(inst, dict) else ""
+                if op and os.path.isdir(op):
+                    nop = os.path.abspath(op)
+                    if nop not in synced_paths:
+                        synced_paths.add(nop)
+                        sync_cosmetics_to_instance(op, account=acc, cfg_data=self.cfg.data, is_premium=is_pro)
+        except Exception:
+            pass
+
+        if self.wardrobe_page is not None and hasattr(self.wardrobe_page, "_reload_pro_cosmetics_ui"):
+            try:
+                self.wardrobe_page._reload_pro_cosmetics_ui()
+            except Exception:
+                pass
+        self._show_toast("🎄 3D Christmas Hat unlocked & equipped!")
 
     def _post_startup_checks(self) -> None:
         # 1. One-time v1.3.5 risky-mod migration prompt if user hasn't dismissed it yet (after ToS & onboarding)
@@ -5840,6 +6250,11 @@ class LowCoreShellWindow(QMainWindow):
         self._run_update_check(manual=False)
         if not self._periodic_update_timer.isActive():
             self._periodic_update_timer.start()
+
+        # 2b. Verify active Microsoft account session & start periodic health monitoring
+        self._check_ms_account_health(force=True)
+        if not self._account_health_timer.isActive():
+            self._account_health_timer.start()
 
         # 3. Background fetch of official HD animated Mojang Key Art for installed versions
         self._fetch_version_art_for_instances()
@@ -6270,6 +6685,10 @@ class LowCoreShellWindow(QMainWindow):
         self.notif_drawer.scan_risky_clicked.connect(self._scan_and_clean_risky_mods)
         self.notif_drawer.open_updates_clicked.connect(lambda: self._open_settings("updates"))
         self.toast = InAppToast(self.shell_frame)
+        self.contact_callout = ContactUsCalloutBubble(self._theme, self.shell_frame)
+        self.contact_callout.yes_clicked.connect(self._on_contact_callout_yes)
+        self.contact_callout.no_clicked.connect(self._on_contact_callout_dismiss)
+        self.contact_callout.dismissed.connect(self._on_contact_callout_dismiss)
 
         for i, tab in enumerate(self.nav_tabs):
             tab.set_active(i == 0)
@@ -6348,6 +6767,8 @@ class LowCoreShellWindow(QMainWindow):
                 page.skin_changed.connect(self._on_wardrobe_skin_changed)
             if hasattr(page, "pro_feature_requested"):
                 page.pro_feature_requested.connect(self.prompt_pro_required)
+            if hasattr(page, "christmas_promo_requested"):
+                page.christmas_promo_requested.connect(self.open_christmas_promo_modal)
             page.set_theme(self._theme)
             self._wardrobe_slot.layout().addWidget(page)
             self.wardrobe_page = page
@@ -6429,6 +6850,8 @@ class LowCoreShellWindow(QMainWindow):
             page.apply_update_requested.connect(self._start_update_now)
             page.review_tos_requested.connect(lambda: self._open_tos_modal(require_acceptance=False))
             page.disable_lowcore_warn_requested.connect(self._confirm_disable_lowcore_warning)
+            if hasattr(page, "test_contact_tooltip_requested"):
+                page.test_contact_tooltip_requested.connect(lambda: self._show_contact_callout(is_dev_test=True))
             if getattr(self, "_pending_staged_ver", ""):
                 page.set_update_staged(self._pending_staged_ver, self._pending_staged_btn_label or "Restart Now")
             elif self._pending_update_info:
@@ -6650,7 +7073,12 @@ class LowCoreShellWindow(QMainWindow):
         self.profile_chip.setObjectName("profileChip")
         self.profile_chip.setCursor(Qt.CursorShape.PointingHandCursor)
         self.profile_chip.setFixedHeight(34)
-        self.profile_chip.mousePressEvent = lambda _e: self._open_accounts()
+        self.profile_chip.mouseReleaseEvent = lambda e: (
+            QFrame.mouseReleaseEvent(self.profile_chip, e),
+            self._open_accounts()
+            if (e.button() == Qt.MouseButton.LeftButton and self.profile_chip.rect().contains(e.position().toPoint()))
+            else None,
+        )
         pc_l = QHBoxLayout(self.profile_chip)
         pc_l.setContentsMargins(6, 3, 12, 3)
         pc_l.setSpacing(8)
@@ -6837,6 +7265,17 @@ class LowCoreShellWindow(QMainWindow):
         self.launch_progress_wrap.hide()
         lay.addWidget(self.launch_progress_wrap)
 
+        # Smart Mod Cleaner & Fixer banner directly underneath the main Launch buttons (hidden when clean!)
+        mod_banner_row = QHBoxLayout()
+        mod_banner_row.setContentsMargins(0, 4, 0, 0)
+        mod_banner_row.addStretch(1)
+        self.mod_health_banner = ModHealthBanner(self._theme, center_stage)
+        self.mod_health_banner.clean_clicked.connect(lambda: self._run_mod_health_clean(launch_after=False))
+        self.mod_health_banner.details_clicked.connect(self._show_mod_health_details)
+        mod_banner_row.addWidget(self.mod_health_banner)
+        mod_banner_row.addStretch(1)
+        lay.addLayout(mod_banner_row)
+
         ls_lay.addWidget(center_stage, 0)
 
         # Open transparent courtyard zone below Launch CTA (ALWAYS visible so layout never stretches on cover art!)
@@ -7013,7 +7452,11 @@ class LowCoreShellWindow(QMainWindow):
                 int(color_argb or 0xFFF59E0B) & 0xFFFFFFFF,
                 bool(elytra_sync),
             )
-        elif ThemeManager.is_christmas_free_window() and str(cosmetic_3d or "None") == "Santa Hat":
+        elif (
+            isinstance(getattr(self.cfg, "data", None), dict)
+            and bool(self.cfg.data.get("christmas_hat_unlocked", False))
+            and str(cosmetic_3d or "None") == "Santa Hat"
+        ):
             self.hero_canvas.set_pro_cosmetics("Santa Hat", 0xFFF59E0B, False)
         else:
             self.hero_canvas.set_pro_cosmetics("None", 0xFFF59E0B, False)
@@ -7968,6 +8411,10 @@ class LowCoreShellWindow(QMainWindow):
         self.modal.set_theme(t)
         self.notif_drawer.set_theme(t)
         self.toast.set_theme(t)
+        if hasattr(self, "contact_callout"):
+            self.contact_callout.set_theme(t)
+        if hasattr(self, "mod_health_banner"):
+            self.mod_health_banner.set_theme(t)
         if hasattr(self, "home_biome_cb"):
             self.home_biome_cb.set_theme(t)
         if hasattr(self, "biome_ico_lbl"):
@@ -8314,13 +8761,51 @@ class LowCoreShellWindow(QMainWindow):
     def _show_toast(self, msg: str) -> None:
         self.toast.show_toast(msg, accent=self._accent)
 
+    def _reset_interactive_pressed_states(self) -> None:
+        """Clear any stuck pressed, dragging, or mouse-grab state across shell controls."""
+        release_stuck_mouse_state(self, release_win32_capture=False)
+        for btn in list(getattr(self, "nav_tabs", []) or []):
+            try:
+                btn.setDown(False)
+            except Exception:
+                pass
+        for attr in (
+            "tools_nav_btn",
+            "contact_btn",
+            "discord_nav_btn",
+            "btn_alerts",
+            "btn_settings",
+            "hero_launch_btn",
+            "hero_opt_btn",
+            "hero_cfg_btn",
+            "hero_import_icon_btn",
+            "btn_min",
+            "btn_max",
+            "btn_close",
+        ):
+            w = getattr(self, attr, None)
+            if w is not None:
+                try:
+                    if hasattr(w, "setDown"):
+                        w.setDown(False)
+                    if hasattr(w, "_pressed"):
+                        w._pressed = False
+                    if hasattr(w, "_is_pressed"):
+                        w._is_pressed = False
+                except Exception:
+                    pass
+        if getattr(self, "hero_canvas", None) is not None and hasattr(self.hero_canvas, "_dragging_char"):
+            self.hero_canvas._dragging_char = False
+
     def _open_tools_menu(self) -> None:
-        self._cancel_window_resize_drag()
+        self._reset_interactive_pressed_states()
         now = time.monotonic()
         if self._tools_popup is not None and self._tools_popup.isVisible():
             self._tools_suppress_until = now + 0.30
             self.tools_nav_btn.setDown(False)
+            self.tools_nav_btn.set_popup_open(False)
             self._tools_popup.close()
+            release_stuck_mouse_state(self)
             return
         sup_until = max(
             self._tools_suppress_until,
@@ -8330,6 +8815,7 @@ class LowCoreShellWindow(QMainWindow):
         if now < sup_until:
             self._tools_suppress_until = 0.0
             self.tools_nav_btn._suppress_reopen_until = 0.0
+            self.tools_nav_btn.setDown(False)
             return
 
         pop = AnimatedDropdownPopup(self._theme, self.tools_nav_btn)
@@ -8343,11 +8829,16 @@ class LowCoreShellWindow(QMainWindow):
         target_h = pop.populate(tool_entries, cur_idx, self._theme)
 
         def _on_pick(row_idx: int) -> None:
+            self._reset_interactive_pressed_states()
             if 0 <= row_idx < len(tool_entries):
                 self._switch_tab(tool_entries[row_idx][1])
 
+        def _on_closed() -> None:
+            self.tools_nav_btn.set_popup_open(False)
+            self._reset_interactive_pressed_states()
+
         pop.item_selected.connect(_on_pick)
-        pop.closed.connect(lambda: self.tools_nav_btn.set_popup_open(False))
+        pop.closed.connect(_on_closed)
         self._tools_popup = pop
         self.tools_nav_btn.set_popup_open(True)
         anchor = self.tools_nav_btn.mapToGlobal(QPoint(0, self.tools_nav_btn.height()))
@@ -8409,6 +8900,15 @@ class LowCoreShellWindow(QMainWindow):
         )
 
     def _switch_tab(self, index: int, animate: bool = True, _force_leave_settings: bool = False) -> None:
+        if getattr(self, "_tools_popup", None) is not None:
+            try:
+                if self._tools_popup.isVisible():
+                    self._tools_popup.close()
+            except Exception:
+                pass
+        self._reset_interactive_pressed_states()
+        if hasattr(self, "contact_callout") and self.contact_callout.isVisible():
+            self.contact_callout.dismiss_silent()
         self.notif_drawer.close_drawer()
         prev = self.stack.currentIndex()
 
@@ -8580,13 +9080,30 @@ class LowCoreShellWindow(QMainWindow):
             return
 
         name = acc.get("name", "Player")
+        is_ms = acc.get("type") in ("ms", "microsoft")
         atype = (
             self._tr("ui_microsoft", "Microsoft")
-            if acc.get("type") in ("ms", "microsoft")
+            if is_ms
             else self._tr("ui_cracked", "Cracked")
         )
         self.profile_name_lbl.setText(name)
-        self.profile_badge_lbl.setText(f"· {atype}")
+        health_st = self._account_health_status if is_ms else ""
+        if health_st in ("expired", "revoked"):
+            self.profile_badge_lbl.setText("· Re-login needed")
+            self.profile_badge_lbl.setStyleSheet("color: #F87171; background: transparent; border: none; font-size: 11px; font-weight: 600;")
+            self.profile_badge_lbl.setToolTip(self._account_health_message or "Your Microsoft session expired. Sign in again in Accounts.")
+        elif health_st == "no_minecraft":
+            self.profile_badge_lbl.setText("· No MC license")
+            self.profile_badge_lbl.setStyleSheet("color: #F87171; background: transparent; border: none; font-size: 11px; font-weight: 600;")
+            self.profile_badge_lbl.setToolTip(self._account_health_message or "Minecraft: Java Edition ownership not found on this account.")
+        elif health_st == "network":
+            self.profile_badge_lbl.setText(f"· {atype} (Offline check)")
+            self.profile_badge_lbl.setStyleSheet("color: #FBBF24; background: transparent; border: none; font-size: 11px; font-weight: 500;")
+            self.profile_badge_lbl.setToolTip(self._account_health_message or "Could not reach Microsoft auth servers right now.")
+        else:
+            self.profile_badge_lbl.setText(f"· {atype}")
+            self.profile_badge_lbl.setStyleSheet("")
+            self.profile_badge_lbl.setToolTip("Microsoft session verified" if is_ms and health_st in ("ok", "refreshed") else "")
         if hasattr(self, "hero_canvas"):
             self.hero_canvas.set_player_identity(name)
 
@@ -8762,7 +9279,245 @@ class LowCoreShellWindow(QMainWindow):
         self._selected_idx = max(0, min(idx, len(self._instances) - 1))
         self._save_selected_instance()
         self._refresh_home(animate_hero=True)
+        self._schedule_mod_health_scan()
         self._sync_discord_menu_rpc()
+
+    # ------------------------------------------------------------------ Contact Us Callout & Dev Test Trigger
+
+    def _maybe_show_contact_callout(self) -> None:
+        if not self.isVisible() or self.isMinimized():
+            return
+        if self.stack.currentIndex() == 9:
+            return
+        if (hasattr(self, "modal") and self.modal.isVisible()) or (self.onboarding is not None and self.onboarding.isVisible()):
+            return
+        if getattr(self, "_christmas_promo_dialog", None) is not None:
+            return
+        data = getattr(self.cfg, "data", None)
+        if not isinstance(data, dict):
+            return
+        now = time.time()
+        last_shown = float(data.get("contact_callout_last_shown", 0) or 0)
+        last_dismissed = float(data.get("contact_callout_dismissed_ts", 0) or 0)
+        cooldown_sec = 48 * 3600  # At most once every 48 hours so it never spams
+        if (now - max(last_shown, last_dismissed)) < cooldown_sec:
+            return
+        data["contact_callout_last_shown"] = now
+        _cfg_save(self.cfg)
+        self._show_contact_callout(is_dev_test=False)
+
+    def _show_contact_callout(self, *, is_dev_test: bool = False) -> None:
+        if not hasattr(self, "contact_callout") or not hasattr(self, "contact_btn"):
+            return
+        if not self.contact_btn.isVisible():
+            return
+        self.contact_callout.set_theme(self._theme)
+        self.contact_callout.show_anchored_below(self.contact_btn, is_dev_test=is_dev_test)
+
+    def _on_contact_callout_yes(self, is_dev_test: bool) -> None:
+        if not is_dev_test and isinstance(getattr(self.cfg, "data", None), dict):
+            self.cfg.data["contact_callout_dismissed_ts"] = time.time()
+            _cfg_save(self.cfg)
+        self._switch_tab(9)
+
+    def _on_contact_callout_dismiss(self, is_dev_test: bool) -> None:
+        if not is_dev_test and isinstance(getattr(self.cfg, "data", None), dict):
+            self.cfg.data["contact_callout_dismissed_ts"] = time.time()
+            _cfg_save(self.cfg)
+
+    # ------------------------------------------------------------------ Smart Mod Cleaner & Fixer (Background QThread)
+
+    def _schedule_mod_health_scan(self) -> None:
+        if not self._instances:
+            self._mod_health_issues = []
+            self._mod_health_inst_path = ""
+            if hasattr(self, "mod_health_banner"):
+                self.mod_health_banner.hide()
+            return
+        inst = self._current_instance()
+        inst_path = str(inst.get("path") or "").strip()
+        if not inst_path or not os.path.isdir(inst_path):
+            self._mod_health_issues = []
+            self._mod_health_inst_path = ""
+            if hasattr(self, "mod_health_banner"):
+                self.mod_health_banner.hide()
+            return
+        self._mod_health_seq += 1
+        seq = self._mod_health_seq
+        prev = getattr(self, "_mod_health_worker", None)
+        if prev is not None:
+            try:
+                if prev.isRunning():
+                    prev.requestInterruption()
+            except RuntimeError:
+                pass
+        worker = _ModHealthScanWorker(
+            seq,
+            inst_path,
+            mc_version=str(inst.get("version") or ""),
+            loader=str(inst.get("loader") or ""),
+            parent=self,
+        )
+        self._mod_health_worker = worker
+        worker.ready.connect(self._on_mod_health_scan_ready)
+
+        def _cleanup(w=worker) -> None:
+            if self._mod_health_worker is w:
+                self._mod_health_worker = None
+            w.deleteLater()
+
+        worker.finished.connect(_cleanup)
+        worker.start()
+
+    def _on_mod_health_scan_ready(self, seq: int, inst_path: str, issues: list) -> None:
+        if seq != self._mod_health_seq:
+            return
+        cur_path = str(self._current_instance().get("path") or "").strip() if self._instances else ""
+        if os.path.normcase(os.path.abspath(inst_path)) != os.path.normcase(os.path.abspath(cur_path)):
+            return
+        self._mod_health_inst_path = inst_path
+        self._mod_health_issues = list(issues or [])
+        if hasattr(self, "mod_health_banner"):
+            self.mod_health_banner.set_issues(self._mod_health_issues)
+
+    def _show_mod_health_details(self) -> None:
+        issues = list(self._mod_health_issues or [])
+        if not issues:
+            self._show_toast("All active mods look clean!")
+            return
+        lines: List[str] = []
+        for it in issues[:12]:
+            lbl = str(it.get("label") or "Issue")
+            fn = str(it.get("filename") or "unknown")
+            rsn = str(it.get("reason") or "")
+            lines.append(f"• [{lbl}] {fn}\n  {rsn}")
+        if len(issues) > 12:
+            lines.append(f"\n...and {len(issues) - 12} more active file(s).")
+        lines.append("\nDisabled mods (*.disabled / disabled/) are ignored and never modified.")
+        self.modal.show_message(
+            title="Smart Mod Cleaner — Flagged Active Mods",
+            body="\n".join(lines),
+            icon_kind="shield",
+            tone="warn",
+            width=560,
+            buttons=[
+                ("Close", "secondary", lambda: None),
+                ("Clean & Fix Mods", "primary", lambda: self._run_mod_health_clean(launch_after=False)),
+            ],
+        )
+
+    def _run_mod_health_clean(self, launch_after: bool = False) -> None:
+        if not self._mod_health_issues or not self._mod_health_inst_path:
+            if launch_after:
+                self._launch_selected(skip_first_opt=True, skip_mod_guard=True)
+            return
+        if self._is_worker_running(self._mod_clean_worker):
+            return
+        if hasattr(self, "mod_health_banner"):
+            self.mod_health_banner.set_cleaning(True)
+        worker = _ModHealthCleanWorker(
+            self._mod_health_inst_path,
+            list(self._mod_health_issues),
+            launch_after=launch_after,
+            parent=self,
+        )
+        self._mod_clean_worker = worker
+        worker.done.connect(self._on_mod_health_clean_done)
+
+        def _cleanup(w=worker) -> None:
+            if self._mod_clean_worker is w:
+                self._mod_clean_worker = None
+            w.deleteLater()
+
+        worker.finished.connect(_cleanup)
+        worker.start()
+
+    def _on_mod_health_clean_done(self, inst_path: str, res: dict, launch_after: bool) -> None:
+        rem_cnt = len(res.get("removed") or [])
+        q_cnt = len(res.get("quarantined") or [])
+        err_cnt = len(res.get("errors") or [])
+        parts: List[str] = []
+        if rem_cnt:
+            parts.append(f"removed {rem_cnt} temp file{'s' if rem_cnt != 1 else ''}")
+        if q_cnt:
+            parts.append(f"quarantined {q_cnt} mod{'s' if q_cnt != 1 else ''} to lowcore_quarantine/")
+        if err_cnt:
+            parts.append(f"{err_cnt} failed")
+        msg = "Mod Cleaner: " + (", ".join(parts) if parts else "No files needed changes.")
+        self._show_toast(msg)
+        self._mod_health_issues = []
+        if hasattr(self, "mod_health_banner"):
+            self.mod_health_banner.set_cleaning(False)
+            self.mod_health_banner.hide()
+        self._home_dirty = True
+        self._refresh_home(animate_hero=False)
+        self._schedule_mod_health_scan()
+        if launch_after:
+            self._launch_selected(skip_first_opt=True, skip_mod_guard=True)
+
+    # ------------------------------------------------------------------ Smart LowCore Crash Detector
+
+    def _on_game_exited_with_code(
+        self,
+        inst_name: str,
+        inst_path: str,
+        exit_code: int,
+        elapsed_sec: int,
+        t0: float,
+    ) -> None:
+        now = time.time()
+        if getattr(self, "_crash_dialog_open", False) or (now - self._last_crash_popup_ts) < 20.0:
+            return
+        if self._is_worker_running(self._crash_worker):
+            return
+        worker = _CrashAnalyzeWorker(
+            inst_name=inst_name,
+            inst_path=inst_path,
+            mc_ver=str(getattr(self, "_active_launch_mc_ver", "") or ""),
+            exit_code=exit_code,
+            log_lines=list(self._log_lines[-120:]),
+            session_start_ts=t0,
+            parent=self,
+        )
+        self._crash_worker = worker
+        worker.ready.connect(self._on_crash_analysis_ready)
+
+        def _cleanup(w=worker) -> None:
+            if self._crash_worker is w:
+                self._crash_worker = None
+            w.deleteLater()
+
+        worker.finished.connect(_cleanup)
+        worker.start()
+
+    def _on_crash_analysis_ready(self, analysis: dict, inst_name: str, mc_ver: str) -> None:
+        if getattr(self, "_crash_dialog_open", False):
+            return
+        self._last_crash_popup_ts = time.time()
+        self._crash_dialog_open = True
+        dlg = CrashDetectorDialog(analysis, theme=self._theme, parent=self)
+
+        def _open_support(tested_other: str, summary: str) -> None:
+            self._switch_tab(9)
+            page = self._ensure_support_page()
+            if page is not None and hasattr(page, "prefill_crash_ticket"):
+                page.prefill_crash_ticket(
+                    category="LowCore Crash",
+                    tested_other_launcher=tested_other,
+                    summary=summary,
+                    mc_version=mc_ver,
+                    instance_name=inst_name,
+                )
+
+        def _on_closed(_res: int = 0) -> None:
+            self._crash_dialog_open = False
+            self._reset_interactive_pressed_states()
+
+        dlg.open_support_requested.connect(_open_support)
+        dlg.finished.connect(_on_closed)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _refresh_instances_view(self) -> None:
         if self.instances_page is None:
@@ -8958,6 +9713,72 @@ class LowCoreShellWindow(QMainWindow):
             self._populate_folder_list("shaderpacks")
         elif cur_sub == 3:
             self._populate_folder_list("resourcepacks")
+
+        self._refresh_server_stats_async(inst, int(summary.get("servers_joined", 0)))
+
+    def _warmup_hw_specs_async(self) -> None:
+        """Pre-warm hardware specs cache in a background thread so Support/UI stays instant."""
+        try:
+            from ui.support_tickets_view import warmup_hardware_specs_async
+            warmup_hardware_specs_async()
+        except Exception:
+            pass
+
+    def _refresh_server_stats_async(self, inst: Dict[str, Any], tracked_servers: int = 0) -> None:
+        if self.detail_page is None or "servers" not in getattr(self, "_kpi_values", {}):
+            return
+        inst_name = str(inst.get("name", "Instance"))
+        inst_path = str(inst.get("path", "") or "")
+        srv_addr = str(
+            self.cfg.data.get("quick_play_server")
+            or self.cfg.data.get("quickplay_server")
+            or ""
+        ).strip()
+        self._server_stats_seq += 1
+        seq = self._server_stats_seq
+
+        prev_w = getattr(self, "_server_stats_worker", None)
+        if prev_w is not None:
+            try:
+                if prev_w.isRunning():
+                    prev_w.requestInterruption()
+            except RuntimeError:
+                pass
+
+        worker = _ServerStatsWorker(seq, inst_name, inst_path, server_address=srv_addr, parent=self)
+        self._server_stats_worker = worker
+
+        def _on_done(payload: dict, base_count: int = tracked_servers) -> None:
+            if payload.get("seq") != self._server_stats_seq:
+                return
+            if self.detail_page is None or "servers" not in getattr(self, "_kpi_values", {}):
+                return
+            log_cnt = int(payload.get("log_servers", 0) or 0)
+            total_cnt = max(int(base_count), log_cnt)
+            lbl = self._kpi_values["servers"]
+            lbl.setText(str(total_cnt))
+            ping = payload.get("ping") if isinstance(payload.get("ping"), dict) else {}
+            last_srv = str(payload.get("last_server") or "").strip()
+            if ping.get("online"):
+                online = int(ping.get("players_online", 0))
+                max_p = int(ping.get("players_max", 0))
+                lat = int(ping.get("latency_ms", 0))
+                host_disp = str(ping.get("host") or last_srv)
+                lbl.setToolTip(f"{host_disp} — {online}/{max_p} players ({lat} ms)")
+            elif last_srv:
+                lbl.setToolTip(f"Last server: {last_srv} (offline / unreachable)")
+            else:
+                lbl.setToolTip("Unique multiplayer servers detected for this instance")
+
+        worker.ready.connect(_on_done)
+
+        def _cleanup(w=worker) -> None:
+            if self._server_stats_worker is w:
+                self._server_stats_worker = None
+            w.deleteLater()
+
+        worker.finished.connect(_cleanup)
+        worker.start()
 
     def _set_activity_mode(self, mode: str) -> None:
         self._activity_mode = mode
@@ -10157,13 +10978,19 @@ class LowCoreShellWindow(QMainWindow):
             except Exception:
                 pass
 
-    def _launch_selected(self, _checked: bool = False, *, skip_first_opt: bool = False) -> None:
+    def _launch_selected(
+        self,
+        _checked: bool = False,
+        *,
+        skip_first_opt: bool = False,
+        skip_mod_guard: bool = False,
+    ) -> None:
         if self._is_worker_running(self._launch_worker) or self._is_worker_running(self._opt_worker):
             return
         if not self._is_tos_accepted():
             self._open_tos_modal(
                 require_acceptance=True,
-                after_accept=lambda: self._launch_selected(skip_first_opt=skip_first_opt),
+                after_accept=lambda: self._launch_selected(skip_first_opt=skip_first_opt, skip_mod_guard=skip_mod_guard),
             )
             return
         self._launch_worker = None
@@ -10216,6 +11043,35 @@ class LowCoreShellWindow(QMainWindow):
                 )
                 return
 
+        # Launch Guard: block immediate launch when active flagged/unofficial mods remain
+        if not skip_mod_guard and self._mod_health_issues:
+            cur_p = os.path.normcase(os.path.abspath(str(inst.get("path") or "")))
+            scan_p = os.path.normcase(os.path.abspath(str(self._mod_health_inst_path or "")))
+            if cur_p and cur_p == scan_p:
+                preview_lines = [
+                    f"• [{it.get('label', 'Issue')}] {it.get('filename', 'mod')}"
+                    for it in self._mod_health_issues[:5]
+                ]
+                extra_n = len(self._mod_health_issues) - len(preview_lines)
+                if extra_n > 0:
+                    preview_lines.append(f"• ...and {extra_n} more")
+                self.modal.show_message(
+                    title="Mod Safety Check",
+                    body=(
+                        "Are you sure? LowCore has detected unofficial or potentially crashing mods.\n\n"
+                        + "\n".join(preview_lines)
+                    ),
+                    icon_kind="shield",
+                    tone="warn",
+                    width=540,
+                    buttons=[
+                        ("Cancel", "secondary", lambda: None),
+                        ("Launch Anyway", "secondary", lambda: self._launch_selected(skip_first_opt=True, skip_mod_guard=True)),
+                        ("Clean & Launch", "primary", lambda: self._run_mod_health_clean(launch_after=True)),
+                    ],
+                )
+                return
+
         is_pro = self._is_premium_user()
         self._play_lag_slayer_fx(
             "launch",
@@ -10232,12 +11088,15 @@ class LowCoreShellWindow(QMainWindow):
         self.launch_bar.setValue(6)
         self.launch_status_lbl.setText(f"Preparing {inst.get('name', 'Instance')}...")
 
+        self._active_launch_mc_ver = str(inst.get("version") or "")
+        self._session_servers_joined.clear()
         w = LaunchWorker(self.base_dir, inst, account, self.cfg.data, is_premium=is_pro, parent=self)
         self._launch_worker = w
         w.progress.connect(self._on_launch_progress)
         w.log_line.connect(self._on_log_line)
-        w.refreshed_account.connect(lambda acc: _cfg_put_account(self.cfg, acc, set_active=True))
+        w.refreshed_account.connect(self._on_ms_account_updated)
         w.launched.connect(self._on_game_started)
+        w.exited_with_code.connect(self._on_game_exited_with_code)
         w.finished_session.connect(self._on_game_exited)
         w.error.connect(self._on_launch_error)
 
@@ -10269,6 +11128,11 @@ class LowCoreShellWindow(QMainWindow):
         self._log_lines.append(line)
         if len(self._log_lines) > 500:
             self._log_lines = self._log_lines[-350:]
+        m = _MC_CONNECT_RE.search(line)
+        if m:
+            host = m.group(1).strip().rstrip(".,").lower()
+            if host:
+                self._session_servers_joined.add(host)
         if self.detail_page is not None and hasattr(self, "logs_view"):
             self.logs_view.appendPlainText(line)
         if self.console_page is not None:
@@ -10367,7 +11231,9 @@ class LowCoreShellWindow(QMainWindow):
             QTimer.singleShot(260, self._prompt_launch_idle_mode)
 
     def _on_game_exited(self, inst_name: str, elapsed_sec: int) -> None:
-        self.stats.record_session(inst_name, elapsed_sec)
+        joined_cnt = len(self._session_servers_joined)
+        self._session_servers_joined.clear()
+        self.stats.record_session(inst_name, elapsed_sec, servers_joined=joined_cnt)
         self.hero_launch_btn.set_busy(False)
         if self.instances_page is not None:
             self.insp_launch_btn.set_busy(False)
@@ -10967,7 +11833,7 @@ class LowCoreShellWindow(QMainWindow):
         self._premium_cache = None
         self.base_dir = self.cfg.get("game_dir") or self.base_dir
         self.instance_mgr = InstanceManager(self.base_dir)
-        if self._stats_mgr is not None and self._stats_mgr.base_dir != self.base_dir:
+        if self._stats_mgr is not None and getattr(self._stats_mgr, "base_dir", None) != self.base_dir:
             self._stats_mgr = StatsTracker(self.base_dir)
         self._load_instances()
         self._apply_theme_styles()
@@ -11075,15 +11941,14 @@ class LowCoreShellWindow(QMainWindow):
         self._cancel_window_resize_drag()
         if QApplication.activePopupWidget() is None and not has_active_dropdown_popup():
             try:
-                hovered = QApplication.widgetAt(QCursor.pos())
-                self.setCursor(AnimatedDropdownPopup._resolve_target_cursor_shape(hovered))
-            except Exception:
-                self.setCursor(Qt.CursorShape.ArrowCursor)
-            try:
                 while QApplication.overrideCursor() is not None:
                     QApplication.restoreOverrideCursor()
             except Exception:
                 pass
+            # Always keep the top-level window cursor as ArrowCursor; individual buttons/inputs
+            # declare their own PointingHandCursor/IBeamCursor so the hand never gets stuck globally.
+            self._last_cursor_edges = Qt.Edge(0)
+            self.setCursor(Qt.CursorShape.ArrowCursor)
 
     def _is_interactive_target(self, w: Any) -> bool:
         cur = w
@@ -11284,6 +12149,8 @@ class LowCoreShellWindow(QMainWindow):
             self.modal.sync_bounds()
         if self.onboarding is not None and self.onboarding.isVisible():
             self.onboarding.sync_bounds()
+        if hasattr(self, "contact_callout") and self.contact_callout.isVisible():
+            self.contact_callout.reposition_to_anchor(self.contact_btn)
         if hasattr(self, "stack") and self.stack.currentIndex() == 2 and self._mod_hits and self._mod_view_mode != "list":
             vp_w = self.mod_scroll.viewport().width() if (hasattr(self, "mod_scroll") and self.mod_scroll.viewport()) else 0
             avail_w = vp_w if vp_w >= 300 else max(640, self.width() - 280)
@@ -11515,6 +12382,86 @@ class LowCoreShellWindow(QMainWindow):
                     self._idle_trim_timer.stop()
                 if self._rgb_stops and not self._rgb_timer.isActive():
                     self._rgb_timer.start()
+                if (time.time() - getattr(self, "_account_health_last_check", 0.0)) > 180.0:
+                    self._check_ms_account_health(force=False)
+
+    def _on_ms_account_updated(self, acc: dict) -> None:
+        if not isinstance(acc, dict) or not acc.get("id"):
+            return
+        _cfg_put_account(self.cfg, acc, set_active=True)
+        self._account_health_status = "ok"
+        self._account_health_message = "Microsoft session verified."
+        self._account_health_alerted_id = ""
+        self._refresh_profile_chip()
+        if self.settings_page is not None and hasattr(self.settings_page, "_refresh_accounts_ui"):
+            try:
+                self.settings_page._refresh_accounts_ui(force=True)
+            except Exception:
+                pass
+
+    def _check_ms_account_health(self, force: bool = False) -> None:
+        if getattr(self, "_threads_shut_down", False):
+            return
+        acc = _cfg_get_active_account(self.cfg)
+        if not acc or acc.get("type") not in ("ms", "microsoft"):
+            self._account_health_status = ""
+            self._account_health_message = ""
+            return
+        now = time.time()
+        if not force and (now - self._account_health_last_check) < 120.0:
+            return
+        if self._is_worker_running(self._account_health_worker):
+            return
+        self._account_health_last_check = now
+        w = AccountHealthWorker(acc, cfg_mgr=self.cfg, parent=self)
+        self._account_health_worker = w
+        w.checked.connect(self._on_ms_account_health_result)
+
+        def _cleanup_ah(worker=w) -> None:
+            if self._account_health_worker is worker:
+                self._account_health_worker = None
+            worker.deleteLater()
+
+        w.finished.connect(_cleanup_ah)
+        w.start()
+
+    def _on_ms_account_health_result(self, result: dict) -> None:
+        if not isinstance(result, dict):
+            return
+        status = str(result.get("status") or "")
+        msg = str(result.get("message") or "")
+        acct = result.get("account")
+        self._account_health_status = status
+        self._account_health_message = msg
+
+        if status == "refreshed" and isinstance(acct, dict) and acct.get("access_token"):
+            _cfg_put_account(self.cfg, acct, set_active=True)
+            self._account_health_alerted_id = ""
+            if self.settings_page is not None and hasattr(self.settings_page, "_refresh_accounts_ui"):
+                try:
+                    self.settings_page._refresh_accounts_ui(force=True)
+                except Exception:
+                    pass
+        elif status == "ok":
+            self._account_health_alerted_id = ""
+        elif status in ("expired", "revoked", "no_minecraft"):
+            acc_id = str((acct or {}).get("id") or _cfg_get_active_account(self.cfg).get("id") if _cfg_get_active_account(self.cfg) else "")
+            alert_key = f"{acc_id}:{status}"
+            if self._account_health_alerted_id != alert_key:
+                self._account_health_alerted_id = alert_key
+                self._on_log_line(f"[AUTH] {msg}")
+                self._show_toast("Microsoft session needs re-login — open Settings → Accounts.")
+                if self.isVisible() and hasattr(self, "modal") and self.modal is not None:
+                    try:
+                        self.modal.show_message(
+                            "Microsoft Account Check",
+                            msg or "Something changed with your Microsoft session. Please sign in again in Settings → Accounts.",
+                            icon_kind="shield",
+                            tone="danger",
+                        )
+                    except Exception:
+                        pass
+        self._refresh_profile_chip()
 
     def mousePressEvent(self, event) -> None:
         if QApplication.activePopupWidget() is not None or has_active_dropdown_popup():
@@ -11565,6 +12512,7 @@ class LowCoreShellWindow(QMainWindow):
 
     def mouseReleaseEvent(self, event) -> None:
         self._cancel_window_resize_drag()
+        release_stuck_mouse_state(self, release_win32_capture=False)
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
@@ -11581,7 +12529,7 @@ class LowCoreShellWindow(QMainWindow):
         self._threads_shut_down = True
 
         self._cancel_icon_batch_worker()
-        for tmr_name in ("_idle_trim_timer", "_periodic_update_timer", "_rgb_timer"):
+        for tmr_name in ("_idle_trim_timer", "_periodic_update_timer", "_account_health_timer", "_rgb_timer"):
             tmr = getattr(self, tmr_name, None)
             if tmr is not None:
                 try:
@@ -11601,6 +12549,7 @@ class LowCoreShellWindow(QMainWindow):
             (getattr(self, "support_page", None), "shutdown_workers"),
             (getattr(self, "onboarding", None), "shutdown_workers"),
             (getattr(self, "modal", None), "shutdown_workers"),
+            (getattr(self, "_christmas_promo_dialog", None), "shutdown_workers"),
         ):
             if widget is not None and hasattr(widget, method):
                 try:
@@ -11622,12 +12571,17 @@ class LowCoreShellWindow(QMainWindow):
         for attr in (
             "_launch_worker",
             "_opt_worker",
+            "_server_stats_worker",
+            "_mod_health_worker",
+            "_mod_clean_worker",
+            "_crash_worker",
             "_mod_worker",
             "_icon_batch_worker",
             "_art_worker",
             "_wardrobe_prewarm",
             "_update_check_worker",
             "_update_apply_worker",
+            "_account_health_worker",
         ):
             _add_thread(getattr(self, attr, None))
 

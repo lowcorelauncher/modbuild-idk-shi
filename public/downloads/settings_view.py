@@ -174,6 +174,7 @@ class _ClassicSettingsTabBtn(QPushButton):
         self._active = False
         self._theme = _merge_theme(None)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setFixedHeight(38)
         self.setFont(_sfont(9, 700))
         self.setIconSize(QSize(16, 16))
@@ -188,13 +189,15 @@ class _ClassicSettingsTabBtn(QPushButton):
         if active:
             self.setStyleSheet(
                 f"QPushButton {{ background: transparent; color: {t['text']}; "
-                f"border: none; border-radius: 10px; padding: 0 15px; font-weight: 800; }}"
+                f"border: none; outline: none; border-radius: 10px; padding: 0 15px; font-weight: 800; }}"
+                f"QPushButton:focus {{ border: none; outline: none; }}"
             )
         else:
             self.setStyleSheet(
                 f"QPushButton {{ background: transparent; color: {t['text_sub']}; "
-                f"border: none; border-radius: 10px; padding: 0 15px; font-weight: 600; }}"
+                f"border: none; outline: none; border-radius: 10px; padding: 0 15px; font-weight: 600; }}"
                 f"QPushButton:hover {{ background: {_rgba(t['text'], 0.05)}; color: {t['text']}; }}"
+                f"QPushButton:focus {{ border: none; outline: none; }}"
             )
         self.update()
 
@@ -325,6 +328,7 @@ class BuiltInSettingsView(QWidget):
     apply_update_requested = pyqtSignal()
     review_tos_requested = pyqtSignal()
     disable_lowcore_warn_requested = pyqtSignal()
+    test_contact_tooltip_requested = pyqtSignal()
     dirty_changed = pyqtSignal(bool)
     _avatar_ready_sig = pyqtSignal()
 
@@ -651,6 +655,28 @@ class BuiltInSettingsView(QWidget):
         cl.addLayout(dir_row)
 
         lay.addWidget(self._gen_card)
+
+        # Dev-only Contact Tooltip tester (completely hidden unless LOWCORE_DEV_MODE=1 or cfg.dev_mode=True)
+        self._dev_card, dl = self._make_card(
+            "Developer Tools",
+            "Visible only in developer mode (LOWCORE_DEV_MODE=1).",
+        )
+        dev_row = QHBoxLayout()
+        dev_row.setSpacing(8)
+        self._btn_test_contact_tooltip = QPushButton("Test Contact Tooltip")
+        self._btn_test_contact_tooltip.setFixedHeight(36)
+        self._btn_test_contact_tooltip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_test_contact_tooltip.clicked.connect(self.test_contact_tooltip_requested.emit)
+        dev_row.addWidget(self._btn_test_contact_tooltip, 0)
+        dev_row.addStretch(1)
+        dl.addLayout(dev_row)
+        try:
+            from core.mod_health import is_dev_mode
+            self._dev_card.setVisible(is_dev_mode(getattr(self.cfg, "data", None)))
+        except Exception:
+            self._dev_card.hide()
+        lay.addWidget(self._dev_card)
+
         lay.addStretch(1)
         return w
 
@@ -1589,8 +1615,10 @@ class BuiltInSettingsView(QWidget):
             f"QLabel#cardSub {{ color: {t['text_sub']}; background: transparent; }}"
             f"QLineEdit, QPlainTextEdit, QSpinBox {{ background: {t['input_bg']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 6px 12px; }}"
             f"QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus {{ border-color: {ac}; }}"
-            f"QPushButton {{ background: {t['pill_bg']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 0 15px; font-weight: 700; }}"
+            f"QPushButton {{ background: {t['pill_bg']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 0 15px; font-weight: 700; outline: none; }}"
+            f"QPushButton:focus {{ outline: none; }}"
             f"QPushButton:hover {{ background: {t['pill_hover']}; border-color: {_rgba(ac, 0.45)}; }}"
+            f"QCheckBox {{ outline: none; }}"
             f"QPushButton#ghostBtn {{ background: transparent; color: {t['text_sub']}; border: 1px solid {_rgba(t['text_sub'], 0.22)}; padding: 0 10px; }}"
             f"QPushButton#ghostBtn:hover {{ color: {t['text']}; border-color: {_rgba(ac, 0.50)}; }}"
             f"QPushButton#settingsPrimaryBtn {{ background: {ac}; color: {ink}; border: 1.5px solid {btn_outline}; font-weight: 800; padding: 0 18px; }}"

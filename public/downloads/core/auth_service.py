@@ -202,3 +202,131 @@ class AuthService:
             "access_token": mc_token,
             "refresh_token": refresh_token
         }
+
+    @staticmethod
+    def validate_session(account: dict) -> dict:
+        """Validate a Microsoft account's live Minecraft session against Mojang profile API.
+
+        Returns dict: {"status": "ok"|"refreshed"|"expired"|"revoked"|"no_minecraft"|"network"|"offline",
+                       "account": dict, "message": str}.
+        """
+        if not isinstance(account, dict) or account.get("type") not in ("ms", "microsoft"):
+            return {"status": "offline", "account": account or {}, "message": "Offline account."}
+
+        acct = dict(account)
+        access_token = str(acct.get("access_token") or "").strip()
+        refresh_token = str(acct.get("refresh_token") or "").strip()
+
+        def _check_profile(tok: str):
+            res = requests.get(
+                MC_PROFILE_URL,
+                headers={"Authorization": f"Bearer {tok}"},
+                timeout=10,
+            )
+            return res
+
+        def _apply_profile(target: dict, prof: dict) -> bool:
+            changed = False
+            raw_id = str(prof.get("id") or "").strip().replace("-", "")
+            if len(raw_id) == 32:
+                fmt = f"{raw_id[:8]}-{raw_id[8:12]}-{raw_id[12:16]}-{raw_id[16:20]}-{raw_id[20:]}"
+                if target.get("id") != fmt:
+                    target["id"] = fmt
+                    changed = True
+            new_name = str(prof.get("name") or "").strip()
+            if new_name and target.get("name") != new_name:
+                target["name"] = new_name
+                changed = True
+            return changed
+
+        def _try_refresh():
+            if not refresh_token:
+                return {
+                    "status": "expired",
+                    "account": acct,
+                    "message": "Your Microsoft session expired and no refresh token is saved. Please sign in again in Accounts.",
+                }
+            try:
+                refreshed = AuthService.refresh_microsoft_token(refresh_token)
+                if refreshed and refreshed.get("access_token"):
+                    acct.update(refreshed)
+                    acct["type"] = "ms"
+                    return {
+                        "status": "refreshed",
+                        "account": acct,
+                        "message": "Microsoft session refreshed.",
+                    }
+                return {
+                    "status": "expired",
+                    "account": acct,
+                    "message": "Microsoft refresh did not return a valid session token. Please sign in again.",
+                }
+            except requests.RequestException as net_exc:
+                return {
+                    "status": "network",
+                    "account": acct,
+                    "message": f"Unable to reach Microsoft servers right now: {net_exc}",
+                }
+            except Exception as exc:
+                msg = str(exc)
+                low = msg.lower()
+                if "does not own minecraft" in low or "404" in low:
+                    return {"status": "no_minecraft", "account": acct, "message": msg}
+                if any(k in low for k in ("invalid_grant", "400", "401", "revoked", "expired", "refresh failed")):
+                    return {
+                        "status": "revoked" if "revoked" in low else "expired",
+                        "account": acct,
+                        "message": "Your Microsoft login expired or was revoked. Please sign in again in Accounts.",
+                    }
+                return {
+                    "status": "expired",
+                    "account": acct,
+                    "message": f"Could not refresh Microsoft session: {msg}",
+                }
+
+        if not access_token or access_token == "0":
+            return _try_refresh()
+
+        try:
+            prof_res = _check_profile(access_token)
+        except requests.RequestException as net_exc:
+            return {
+                "status": "network",
+                "account": acct,
+                "message": f"Unable to verify Microsoft session (network error): {net_exc}",
+            }
+
+        if prof_res.status_code == 200:
+            try:
+                prof = prof_res.json()
+                updated = _apply_profile(acct, prof)
+                return {
+                    "status": "refreshed" if updated else "ok",
+                    "account": acct,
+                    "message": "Microsoft session is valid and profile updated." if updated else "Microsoft session is valid.",
+                }
+            except Exception:
+                return {"status": "ok", "account": acct, "message": "Microsoft session is valid."}
+
+        if prof_res.status_code == 401:
+            return _try_refresh()
+
+        if prof_res.status_code == 404:
+            return {
+                "status": "no_minecraft",
+                "account": acct,
+                "message": "This Microsoft account does not own Minecraft: Java Edition.",
+            }
+
+        if prof_res.status_code == 429:
+            return {
+                "status": "ok",
+                "account": acct,
+                "message": "Minecraft profile API rate-limited; keeping existing session.",
+            }
+
+        return {
+            "status": "network",
+            "account": acct,
+            "message": f"Minecraft profile check returned HTTP {prof_res.status_code}.",
+        }

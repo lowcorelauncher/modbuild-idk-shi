@@ -5,18 +5,18 @@ Modern high-DPI support experience matching LowCore's Obsidian/glass aesthetic:
 - Crisp @2x circular LowCore Mage avatar (bot/staff) & Minecraft head/initial avatar (user)
 - Grouped message bubbles with 12px 16px padding, max 72% width, asymmetric 16px/4px corners, and 1px hairline borders
 - Smooth scroll-to-bottom animation + subtle animated "LowCore Support Bot is typing..." indicator
-- Guided Bot Flow: Issue Category -> Minecraft Username (IGN) -> MC Version & System Check -> Tailored Tips -> Solve Check -> Auto-Attach Logs + 10 MB Media + "Are you sure?" + 3-Hour Cooldown -> Live Discord Staff Chat
+- Guided Bot Flow: Issue Category -> Minecraft Username (IGN) -> MC Version & System Check -> Tailored Tips -> Solve Check -> Auto-Attach Logs + "Are you sure?" + 3-Hour Cooldown -> Live Discord Staff Chat
 """
 
 from __future__ import annotations
 
-import base64
 import datetime
 import json
-import mimetypes
+import math
 import os
 import platform
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -35,13 +35,11 @@ from PyQt6.QtCore import (
     Qt,
     QThread,
     QTimer,
-    QUrl,
     QVariantAnimation,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
     QColor,
-    QDesktopServices,
     QFont,
     QFontMetrics,
     QIcon,
@@ -54,7 +52,6 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication,
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -72,25 +69,15 @@ from core.optimization import OptimizationEngine
 from core.version import APP_VERSION
 from ui.shell_overlays import AnimatedToggleSwitch
 
-# Single easy-to-edit endpoint constant for the FastAPI Discord ticket bridge
-TICKET_API_URL = "http://127.0.0.1:8000"
+# Single easy-to-edit endpoint constant for the live Wispbyte ticket bridge
+TICKET_API_URL = "http://78.154.103.10:14765"
 
 REQUEST_TIMEOUT_SEC = 60
 COOLDOWN_SECONDS = 3 * 60 * 60  # 3 hours
+MESSAGE_COOLDOWN_SECONDS = 5  # 5-second anti-spam cooldown between sent messages
 POLL_INTERVAL_MS = 5000
-MAX_DESCRIPTION_CHARS = 2000
-MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB strict Discord cap
-ALLOWED_ATTACHMENT_EXTS = (
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".webp",
-    ".gif",
-    ".mp4",
-    ".mov",
-    ".webm",
-    ".mkv",
-)
+MAX_MESSAGE_CHARS = 2000  # Discord standard message limit
+MAX_DESCRIPTION_CHARS = MAX_MESSAGE_CHARS
 
 ISSUE_CATEGORIES = (
     "Game Crash / Exit Code",
@@ -110,18 +97,6 @@ MC_VERSION_CHIPS = [
     "1.8.9",
     "26.3",
 ]
-
-_MIME_FALLBACKS = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".gif": "image/gif",
-    ".mp4": "video/mp4",
-    ".mov": "video/quicktime",
-    ".webm": "video/webm",
-    ".mkv": "video/x-matroska",
-}
 
 _MAGE_AVATAR_CACHE: Dict[Tuple[str, str], QPixmap] = {}
 
@@ -769,7 +744,34 @@ class _ChatBubbleFrame(QFrame):
         p.end()
 
 
-def _detect_cpu_name() -> str:
+_HW_SPECS_CACHE: Optional[Tuple[str, Dict[str, Any]]] = None
+
+
+def _run_powershell_quiet(command: str, timeout: int = 5) -> str:
+    """Run a PowerShell command on Windows with zero visible console window."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        kwargs: Dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "timeout": timeout,
+        }
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if creationflags:
+            kwargs["creationflags"] = creationflags
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+            **kwargs,
+        )
+        if res.returncode == 0 and res.stdout:
+            return res.stdout.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _detect_cpu_name(allow_subprocess: bool = False) -> str:
     try:
         if sys.platform == "win32":
             import winreg
@@ -781,6 +783,12 @@ def _detect_cpu_name() -> str:
                 val, _ = winreg.QueryValueEx(k, "ProcessorNameString")
                 if val:
                     return " ".join(str(val).split())
+            if allow_subprocess:
+                ps_cpu = _run_powershell_quiet(
+                    "(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name)"
+                )
+                if ps_cpu and ps_cpu.lower() != "unknown":
+                    return " ".join(ps_cpu.split())
         elif sys.platform.startswith("linux") and os.path.isfile("/proc/cpuinfo"):
             with open("/proc/cpuinfo", "r", encoding="utf-8", errors="ignore") as f:
                 for line in f:
@@ -791,63 +799,184 @@ def _detect_cpu_name() -> str:
                             return name
     except Exception:
         pass
-    proc = platform.processor() or platform.machine() or "CPU"
-    return " ".join(str(proc).split())
+    proc = platform.processor() or platform.machine() or "Standard CPU"
+    clean = " ".join(str(proc).split())
+    return clean if (clean and clean.lower() != "unknown") else "Standard CPU"
 
 
-def detect_system_specs_detailed() -> Tuple[str, Dict[str, Any]]:
-    """Returns (summary_string, structured_hardware_dict) dynamically."""
-    sys_name = platform.system() or "OS"
-    rel = platform.release() or ""
-    if sys_name == "Windows":
-        try:
-            ver = sys.getwindowsversion()
-            if getattr(ver, "build", 0) >= 22000:
-                rel = "11"
-        except Exception:
-            pass
-    os_str = f"{sys_name} {rel}".strip()
-
-    cpu_name = _detect_cpu_name()
-    threads = OptimizationEngine.detect_cpu_count()
-    cpu_str = f"{cpu_name} ({threads}T)"
-
-    ram_gb = 8.0
-    ram_str = "Unknown RAM"
+def _detect_cpu_cores_threads(allow_subprocess: bool = False) -> Tuple[int, int]:
+    cores = 0
+    threads = 0
     try:
-        total_mb, _ = OptimizationEngine._memory_info()
-        if total_mb and total_mb > 0:
-            ram_gb = total_mb / 1024.0
-            ram_str = f"{ram_gb:.1f} GB RAM" if ram_gb < 10 else f"{int(round(ram_gb))} GB RAM"
+        import psutil  # type: ignore
+
+        cores = int(psutil.cpu_count(logical=False) or 0)
+        threads = int(psutil.cpu_count(logical=True) or 0)
     except Exception:
         pass
 
-    gpu_str = ""
+    if allow_subprocess and sys.platform == "win32" and (cores <= 0 or threads <= 0):
+        ps_ct = _run_powershell_quiet(
+            "$c = Get-CimInstance Win32_Processor | Select-Object -First 1; "
+            "if ($c) { \"$($c.NumberOfCores)|$($c.NumberOfLogicalProcessors)\" }"
+        )
+        if ps_ct and "|" in ps_ct:
+            left, right = ps_ct.split("|", 1)
+            try:
+                if cores <= 0:
+                    cores = int(left.strip())
+                if threads <= 0:
+                    threads = int(right.strip())
+            except Exception:
+                pass
+
+    if threads <= 0:
+        try:
+            threads = int(OptimizationEngine.detect_cpu_count() or 0)
+        except Exception:
+            threads = 0
+    if threads <= 0:
+        threads = int(os.cpu_count() or 1)
+    if cores <= 0:
+        cores = max(1, threads)
+    return max(1, cores), max(1, threads)
+
+
+def _detect_gpu_name(allow_subprocess: bool = False) -> str:
     try:
         if sys.platform == "win32":
             gpus = OptimizationEngine._windows_gpu_descriptions()
             if gpus:
-                gpu_str = gpus[0]
-        if not gpu_str:
-            gpu_str = OptimizationEngine.detect_discrete_gpu() or ""
+                clean = [
+                    " ".join(g.split())
+                    for g in gpus
+                    if g and g.lower() != "unknown" and "microsoft basic" not in g.lower()
+                ]
+                if clean:
+                    return clean[0]
+            if allow_subprocess:
+                ps_gpu = _run_powershell_quiet(
+                    "(Get-CimInstance Win32_VideoController | Where-Object { $_.Name } | Select-Object -ExpandProperty Name) -join ' / '"
+                )
+                if ps_gpu:
+                    names = [
+                        " ".join(n.split())
+                        for n in ps_gpu.split(" / ")
+                        if n.strip() and "microsoft basic" not in n.lower()
+                    ]
+                    if names:
+                        return names[0]
+        else:
+            det = OptimizationEngine.detect_discrete_gpu()
+            if det and det.lower() != "unknown":
+                return " ".join(str(det).split())
     except Exception:
-        gpu_str = ""
+        pass
+    return "Integrated Graphics"
 
-    parts = [os_str, cpu_str, ram_str]
-    if gpu_str:
-        parts.append(gpu_str)
+
+def detect_system_specs_detailed(allow_subprocess: bool = False) -> Tuple[str, Dict[str, Any]]:
+    """Returns (summary_string, structured_hardware_dict) with zero blocking subprocesses on the UI thread."""
+    global _HW_SPECS_CACHE
+    if _HW_SPECS_CACHE is not None and not allow_subprocess:
+        return _HW_SPECS_CACHE
+
+    sys_name = platform.system() or "OS"
+    rel = platform.release() or ""
+    build_str = ""
+    if sys_name == "Windows":
+        try:
+            ver = sys.getwindowsversion()
+            build_num = int(getattr(ver, "build", 0) or 0)
+            if build_num >= 22000:
+                rel = "11"
+            if build_num > 0:
+                build_str = f"Build {build_num}"
+        except Exception:
+            pass
+    else:
+        raw_ver = (platform.version() or "").strip()
+        if raw_ver and raw_ver.lower() != "unknown":
+            build_str = raw_ver[:24]
+
+    os_str = f"{sys_name} {rel}".strip()
+    if build_str:
+        os_str = f"{os_str} ({build_str})"
+    if not os_str or os_str.lower() == "unknown":
+        os_str = "Desktop OS"
+
+    cpu_name = _detect_cpu_name(allow_subprocess=allow_subprocess)
+    cores, threads = _detect_cpu_cores_threads(allow_subprocess=allow_subprocess)
+    cpu_str = f"{cpu_name} ({cores}C/{threads}T)"
+
+    ram_gb = 8.0
+    try:
+        import psutil  # type: ignore
+
+        vmem = psutil.virtual_memory()
+        if getattr(vmem, "total", 0) > 0:
+            ram_gb = float(vmem.total) / (1024.0 ** 3)
+    except Exception:
+        try:
+            total_mb, _ = OptimizationEngine._memory_info()
+            if total_mb and total_mb > 0:
+                ram_gb = float(total_mb) / 1024.0
+        except Exception:
+            pass
+    ram_gb_clean = round(max(1.0, ram_gb), 1)
+    ram_str = f"{ram_gb_clean:.1f} GB RAM"
+
+    gpu_str = _detect_gpu_name(allow_subprocess=allow_subprocess)
+
+    parts = [os_str, cpu_str, ram_str, gpu_str]
     meta = {
         "os": os_str,
         "cpu": cpu_name,
+        "cores": cores,
         "threads": threads,
-        "ram_gb": round(ram_gb, 1),
+        "ram_gb": ram_gb_clean,
         "gpu": gpu_str,
     }
-    return " | ".join(parts), meta
+    _HW_SPECS_CACHE = (" | ".join(parts), meta)
+    return _HW_SPECS_CACHE
+
+
+class _HardwareSpecsWarmWorker(QThread):
+    specs_ready = pyqtSignal(str, dict)
+
+    def run(self) -> None:
+        try:
+            summary, meta = detect_system_specs_detailed(allow_subprocess=True)
+            self.specs_ready.emit(summary, dict(meta))
+        except Exception:
+            pass
+
+
+_HW_WARM_LOCK = threading.Lock()
+_HW_WARM_STARTED = False
+
+
+def warmup_hardware_specs_async() -> None:
+    """Populate hardware specs cache once on a daemon thread without blocking PyQt6 UI."""
+    global _HW_WARM_STARTED
+    if _HW_SPECS_CACHE is not None:
+        return
+    with _HW_WARM_LOCK:
+        if _HW_WARM_STARTED:
+            return
+        _HW_WARM_STARTED = True
+
+    def _bg() -> None:
+        try:
+            detect_system_specs_detailed(allow_subprocess=True)
+        except Exception:
+            pass
+
+    threading.Thread(target=_bg, name="LowCore-HwSpecs", daemon=True).start()
 
 
 def detect_system_specs_summary() -> str:
-    summary, _ = detect_system_specs_detailed()
+    summary, _ = detect_system_specs_detailed(allow_subprocess=False)
     return summary
 
 
@@ -1051,7 +1180,7 @@ def _generate_tailored_tips(
 
 
 class _TicketHttpWorker(QThread):
-    """Non-blocking HTTP worker for all FastAPI ticket bridge calls (60s timeout)."""
+    """Non-blocking HTTP worker for all text-only ticket bridge calls (60s timeout)."""
 
     succeeded = pyqtSignal(dict)
     failed = pyqtSignal(str, int)
@@ -1062,9 +1191,6 @@ class _TicketHttpWorker(QThread):
         url: str,
         headers: Optional[Dict[str, str]] = None,
         json_body: Optional[Dict[str, Any]] = None,
-        attachment_path: Optional[str] = None,
-        attachment_name: Optional[str] = None,
-        attachment_size: Optional[int] = None,
         timeout: int = REQUEST_TIMEOUT_SEC,
         parent: Optional[QWidget] = None,
     ):
@@ -1073,69 +1199,11 @@ class _TicketHttpWorker(QThread):
         self._url = url
         self._headers = dict(headers or {})
         self._json_body = dict(json_body) if json_body is not None else None
-        self._attachment_path = attachment_path
-        self._attachment_name = attachment_name
-        self._attachment_size = attachment_size
         self._timeout = timeout
 
     def run(self) -> None:
         try:
             payload = dict(self._json_body) if self._json_body is not None else None
-            resolved_att_url: Optional[str] = None
-            if payload is not None and self._attachment_path:
-                if not os.path.isfile(self._attachment_path):
-                    self.failed.emit("Selected attachment file no longer exists.", 0)
-                    return
-                actual_size = os.path.getsize(self._attachment_path)
-                if actual_size > MAX_ATTACHMENT_BYTES:
-                    self.failed.emit("File exceeds the 10 MB Discord limit", 0)
-                    return
-                ext = os.path.splitext(self._attachment_path)[1].lower()
-                mime = _MIME_FALLBACKS.get(ext) or mimetypes.guess_type(self._attachment_path)[0] or "application/octet-stream"
-                fname = self._attachment_name or os.path.basename(self._attachment_path)
-
-                # Prefer an explicit multipart upload endpoint if the bridge exposes /upload
-                if "/tickets/" in self._url:
-                    api_root = self._url.split("/tickets/", 1)[0].rstrip("/")
-                    upload_candidates = [f"{api_root}/upload"]
-                else:
-                    upload_candidates = []
-                for up_url in upload_candidates:
-                    try:
-                        with open(self._attachment_path, "rb") as uf:
-                            up_resp = requests.post(
-                                up_url,
-                                headers=self._headers,
-                                files={"file": (fname, uf, mime)},
-                                timeout=min(15, self._timeout),
-                            )
-                        if 200 <= int(up_resp.status_code) < 300:
-                            up_data = up_resp.json() if up_resp.content else {}
-                            if isinstance(up_data, dict):
-                                raw_u = str(
-                                    up_data.get("attachment_url")
-                                    or up_data.get("url")
-                                    or up_data.get("file_url")
-                                    or ""
-                                ).strip()
-                                if raw_u:
-                                    if raw_u.startswith("/"):
-                                        raw_u = f"{api_root}{raw_u}"
-                                    resolved_att_url = raw_u
-                                    break
-                    except Exception:
-                        pass
-
-                if not resolved_att_url:
-                    with open(self._attachment_path, "rb") as f:
-                        raw = f.read()
-                    b64 = base64.b64encode(raw).decode("ascii")
-                    resolved_att_url = f"data:{mime};base64,{b64}"
-
-                payload["attachment_url"] = resolved_att_url
-                payload["attachment_name"] = fname
-                payload["attachment_size"] = int(self._attachment_size or actual_size)
-
             resp = requests.request(
                 self._method,
                 self._url,
@@ -1162,8 +1230,6 @@ class _TicketHttpWorker(QThread):
                 self.failed.emit(detail, status)
                 return
 
-            if resolved_att_url and not resolved_att_url.startswith("data:"):
-                data["_resolved_attachment_url"] = resolved_att_url
             self.succeeded.emit(data)
         except requests.Timeout:
             self.failed.emit("Support server request timed out after 60s. Please try again.", 0)
@@ -1224,7 +1290,6 @@ class SupportTicketsView(QWidget):
         self._unread_staff_count: int = 0
         self._history_tickets: List[Dict[str, Any]] = []
         self._selected_history_id: str = ""
-        self._pending_attachment: Optional[Dict[str, Any]] = None
         self._workers: List[QThread] = []
         self._bubble_frames: List[_ChatBubbleFrame] = []
         self._smooth_buttons: List[_SmoothPillButton] = []
@@ -1232,6 +1297,7 @@ class SupportTicketsView(QWidget):
         self._scroll_anim: Optional[QPropertyAnimation] = None
         self._scroll_req_id: int = 0
         self._last_manual_scroll_ts: float = 0.0
+        self._stick_to_bottom: bool = True
         self._should_animate_new_bubbles: bool = True
 
         # Interactive Bot State (Steps 1=Issue, 2=IGN, 3=MC Ver+Specs, 4=Tips+Solve Check, 5=Escalation)
@@ -1240,6 +1306,7 @@ class SupportTicketsView(QWidget):
         self._bot_issue_text: str = ""
         self._bot_notes: List[str] = []
         self._bot_mc_username: str = ""
+        self._bot_account_type: str = ""  # "Cracked" or "Non-Cracked"
         self._bot_mc_ver: str = "1.21.4"
         self._bot_lc_ver: str = f"v{APP_VERSION}"
         self._bot_specs_str: str = ""
@@ -1261,6 +1328,13 @@ class SupportTicketsView(QWidget):
         self._cooldown_timer = QTimer(self)
         self._cooldown_timer.setInterval(1000)
         self._cooldown_timer.timeout.connect(self._update_cooldown_ui)
+
+        # 5-second anti-spam cooldown between sent messages
+        self._send_cooldown_until: float = 0.0
+        self._send_cooldown_last_sec: int = 0
+        self._send_cooldown_timer = QTimer(self)
+        self._send_cooldown_timer.setInterval(250)
+        self._send_cooldown_timer.timeout.connect(self._tick_send_cooldown)
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(POLL_INTERVAL_MS)
@@ -1336,10 +1410,12 @@ class SupportTicketsView(QWidget):
         for m in msgs[-200:]:
             if not isinstance(m, dict):
                 continue
-            item = dict(m)
-            raw_url = str(item.get("attachment_url") or "")
-            if raw_url.startswith("data:") and len(raw_url) > 2048:
-                item["attachment_url"] = None
+            item = {
+                "id": str(m.get("id") or ""),
+                "sender": str(m.get("sender") or "staff"),
+                "content": str(m.get("content") or ""),
+                "created_at": str(m.get("created_at") or ""),
+            }
             cleaned.append(item)
         return cleaned
 
@@ -1587,6 +1663,8 @@ class SupportTicketsView(QWidget):
         sb = self.msg_scroll.verticalScrollBar()
         if sb is not None:
             sb.sliderPressed.connect(self._on_user_manual_scroll)
+            sb.rangeChanged.connect(self._on_msg_scroll_range_changed)
+            sb.valueChanged.connect(self._on_msg_scroll_value_changed)
             sb.installEventFilter(self)
 
         self.msg_host = QWidget()
@@ -1619,36 +1697,38 @@ class SupportTicketsView(QWidget):
         self.s5_title_lbl.setFont(_sfont(11, 800, 0.1))
         s5_l.addWidget(self.s5_title_lbl)
 
-        logs_row = QHBoxLayout()
-        logs_row.setSpacing(10)
+        # Required Account Type Selector
+        acct_row = QHBoxLayout()
+        acct_row.setSpacing(10)
+        self.s5_acct_lbl = QLabel("Account Type (Required):")
+        self.s5_acct_lbl.setFont(_sfont(9, 700))
+        acct_row.addWidget(self.s5_acct_lbl)
 
+        self.btn_acct_cracked = _SmoothPillButton("Cracked / Offline", variant="pill", radius=10.0)
+        self.btn_acct_cracked.setFixedHeight(32)
+        self.btn_acct_cracked.setFont(_sfont(8, 700))
+        self._smooth_buttons.append(self.btn_acct_cracked)
+        self.btn_acct_cracked.clicked.connect(lambda: self._set_account_type_selection("Cracked"))
+        acct_row.addWidget(self.btn_acct_cracked)
+
+        self.btn_acct_premium = _SmoothPillButton("Premium / Non-Cracked (Microsoft)", variant="pill", radius=10.0)
+        self.btn_acct_premium.setFixedHeight(32)
+        self.btn_acct_premium.setFont(_sfont(8, 700))
+        self._smooth_buttons.append(self.btn_acct_premium)
+        self.btn_acct_premium.clicked.connect(lambda: self._set_account_type_selection("Non-Cracked"))
+        acct_row.addWidget(self.btn_acct_premium)
+        acct_row.addStretch(1)
+        s5_l.addLayout(acct_row)
+
+        # Keep hidden log widget placeholders so any legacy references stay safe
         self.launcher_log_card = QFrame()
-        self.launcher_log_card.setObjectName("supportLogCard")
-        llc_l = QHBoxLayout(self.launcher_log_card)
-        llc_l.setContentsMargins(12, 8, 12, 8)
-        llc_l.setSpacing(8)
-        self.launcher_log_toggle = AnimatedToggleSwitch("Auto-attach Launcher Crash Log", self._theme)
-        self.launcher_log_toggle.toggled.connect(self._on_crash_log_toggled)
-        llc_l.addWidget(self.launcher_log_toggle, 1)
-        self.launcher_log_badge = QLabel("None found")
-        self.launcher_log_badge.setFont(_sfont(8, 700))
-        llc_l.addWidget(self.launcher_log_badge)
-        logs_row.addWidget(self.launcher_log_card, 1)
-
+        self.launcher_log_card.hide()
+        self.launcher_log_toggle = AnimatedToggleSwitch("Launcher Log", self._theme)
+        self.launcher_log_badge = QLabel("None")
         self.mc_log_card = QFrame()
-        self.mc_log_card.setObjectName("supportLogCard")
-        mlc_l = QHBoxLayout(self.mc_log_card)
-        mlc_l.setContentsMargins(12, 8, 12, 8)
-        mlc_l.setSpacing(8)
-        self.mc_log_toggle = AnimatedToggleSwitch("Auto-attach Minecraft Crash Log", self._theme)
-        self.mc_log_toggle.toggled.connect(self._on_crash_log_toggled)
-        mlc_l.addWidget(self.mc_log_toggle, 1)
-        self.mc_log_badge = QLabel("None found")
-        self.mc_log_badge.setFont(_sfont(8, 700))
-        mlc_l.addWidget(self.mc_log_badge)
-        logs_row.addWidget(self.mc_log_card, 1)
-
-        s5_l.addLayout(logs_row)
+        self.mc_log_card.hide()
+        self.mc_log_toggle = AnimatedToggleSwitch("Minecraft Log", self._theme)
+        self.mc_log_badge = QLabel("None")
 
         self.s5_summary_lbl = QLabel("")
         self.s5_summary_lbl.setFont(_sfont(8, 600))
@@ -1681,23 +1761,6 @@ class SupportTicketsView(QWidget):
         self.step5_card.hide()
         cc_l.addWidget(self.step5_card)
 
-        # Pending Media Attachment Chip
-        self.attach_chip = QFrame()
-        self.attach_chip.setObjectName("supportAttachChip")
-        ac_l = QHBoxLayout(self.attach_chip)
-        ac_l.setContentsMargins(12, 6, 12, 6)
-        ac_l.setSpacing(8)
-        self.attach_chip_lbl = QLabel("")
-        self.attach_chip_lbl.setFont(_sfont(8, 700))
-        ac_l.addWidget(self.attach_chip_lbl, 1)
-        self.attach_remove_btn = _SmoothPillButton("Remove", variant="ghost", radius=8.0)
-        self.attach_remove_btn.setFixedHeight(24)
-        self._smooth_buttons.append(self.attach_remove_btn)
-        self.attach_remove_btn.clicked.connect(self._clear_pending_attachment)
-        ac_l.addWidget(self.attach_remove_btn)
-        self.attach_chip.hide()
-        cc_l.addWidget(self.attach_chip)
-
         # Inline Chat Warning Label
         self.chat_warn_lbl = QLabel("")
         self.chat_warn_lbl.setFont(_sfont(8, 700))
@@ -1705,28 +1768,29 @@ class SupportTicketsView(QWidget):
         self.chat_warn_lbl.hide()
         cc_l.addWidget(self.chat_warn_lbl)
 
-        # Composer Bar
+        # Composer Bar (text-only, Discord 2,000-character limit + live counter + 5s cooldown)
         comp_row = QHBoxLayout()
         comp_row.setSpacing(8)
-
-        self.attach_btn = _SmoothPillButton("Attach Image/Video", variant="secondary", radius=11.0)
-        self.attach_btn.setFixedHeight(38)
-        self._smooth_buttons.append(self.attach_btn)
-        self.attach_btn.clicked.connect(self._on_pick_attachment)
-        comp_row.addWidget(self.attach_btn)
 
         self.reply_in = QLineEdit()
         self.reply_in.setObjectName("supportReplyInput")
         self.reply_in.setPlaceholderText("Describe your issue or pick a category above...")
         self.reply_in.setFixedHeight(38)
-        self.reply_in.setMaxLength(MAX_DESCRIPTION_CHARS)
+        self.reply_in.setMaxLength(MAX_MESSAGE_CHARS)
         self.reply_in.setFont(_sfont(9, 500))
         self.reply_in.returnPressed.connect(self._on_composer_send)
+        self.reply_in.textChanged.connect(self._update_char_counter)
         comp_row.addWidget(self.reply_in, 1)
+
+        self.char_count_lbl = QLabel(f"0 / {MAX_MESSAGE_CHARS}")
+        self.char_count_lbl.setFont(_sfont(8, 600))
+        self.char_count_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.char_count_lbl.setMinimumWidth(78)
+        comp_row.addWidget(self.char_count_lbl)
 
         self.send_btn = _SmoothPillButton("Send", variant="accent", radius=11.0)
         self.send_btn.setFixedHeight(38)
-        self.send_btn.setMinimumWidth(96)
+        self.send_btn.setMinimumWidth(108)
         self._smooth_buttons.append(self.send_btn)
         self.send_btn.clicked.connect(self._on_composer_send)
         comp_row.addWidget(self.send_btn)
@@ -1836,6 +1900,70 @@ class SupportTicketsView(QWidget):
                 pass
         return ""
 
+    def _detect_active_account_type(self) -> str:
+        if callable(self._get_active_account):
+            try:
+                acc = self._get_active_account()
+                if isinstance(acc, dict) and acc:
+                    atype = str(acc.get("type") or acc.get("account_type") or "").strip().lower()
+                    if atype in ("ms", "microsoft", "premium", "mojang", "non-cracked"):
+                        return "Non-Cracked"
+                    if atype in ("offline", "cracked"):
+                        return "Cracked"
+            except Exception:
+                pass
+        return ""
+
+    def _detect_allocated_ram_mb(self) -> int:
+        if callable(self._get_active_instance):
+            try:
+                inst = self._get_active_instance() or {}
+                for key in ("ram_mb", "allocated_ram_mb", "max_mem_mb"):
+                    val = inst.get(key)
+                    if val and int(val) > 0:
+                        return int(val)
+            except Exception:
+                pass
+        try:
+            data = getattr(self.cfg_mgr, "data", None)
+            if isinstance(data, dict):
+                val = data.get("allocated_ram_mb")
+                if val and int(val) > 0:
+                    return int(val)
+        except Exception:
+            pass
+        return 2048
+
+    def _build_launcher_info_string(self, ign: str, account_type: str, category: str, mc_ver: str, lc_ver: str) -> str:
+        _, meta = detect_system_specs_detailed()
+        os_name = str(meta.get("os") or "Desktop OS")
+        cpu_model = str(meta.get("cpu") or "Standard CPU")
+        cores = int(meta.get("cores") or 1)
+        threads = int(meta.get("threads") or cores)
+        ram_total_gb = float(meta.get("ram_gb") or 8.0)
+        alloc_mb = self._detect_allocated_ram_mb()
+        gpu_name = str(meta.get("gpu") or "Integrated Graphics")
+        acct_label = "Non-Cracked" if account_type == "Non-Cracked" else "Cracked"
+        cat_label = (category or "General Support").strip()
+        ign_label = (ign or "Player").strip()
+        return (
+            f"IGN: {ign_label} | Account: {acct_label} | Category: {cat_label} | "
+            f"MC: {mc_ver} | LowCore: {lc_ver} | OS: {os_name} | "
+            f"CPU: {cpu_model} ({cores}C/{threads}T) | "
+            f"RAM: {alloc_mb} MB Alloc / {ram_total_gb:.1f} GB Total | GPU: {gpu_name}"
+        )
+
+    def _set_account_type_selection(self, acct_type: str) -> None:
+        self._bot_account_type = acct_type if acct_type in ("Cracked", "Non-Cracked") else ""
+        if hasattr(self, "btn_acct_cracked"):
+            self.btn_acct_cracked._variant = "accent" if self._bot_account_type == "Cracked" else "pill"
+            self.btn_acct_cracked.update()
+        if hasattr(self, "btn_acct_premium"):
+            self.btn_acct_premium._variant = "accent" if self._bot_account_type == "Non-Cracked" else "pill"
+            self.btn_acct_premium.update()
+        self._refresh_step5_summary()
+        self._update_cooldown_ui()
+
     def _detect_bot_defaults(self) -> None:
         mc_ver = "1.21.4"
         if callable(self._get_active_instance):
@@ -1848,6 +1976,7 @@ class SupportTicketsView(QWidget):
         self._bot_mc_ver = mc_ver
         self._bot_lc_ver = f"v{APP_VERSION}"
         self._bot_mc_username = self._detect_active_mc_username()
+        self._bot_account_type = self._detect_active_account_type()
         self._bot_specs_str, self._bot_specs_meta = detect_system_specs_detailed()
 
     def _get_mage_avatar(self) -> QPixmap:
@@ -2003,6 +2132,7 @@ class SupportTicketsView(QWidget):
         self._bot_step = 1
         self._bot_issue_cat = ""
         self._bot_issue_text = ""
+        self._bot_tested_other_launcher = ""
         self._bot_notes = []
         self._bot_tips = []
         self._detect_bot_defaults()
@@ -2014,7 +2144,7 @@ class SupportTicketsView(QWidget):
         self._messages = []
         self._seen_msg_ids.clear()
         self._last_message_id = None
-        self._clear_pending_attachment()
+        self._reset_send_cooldown()
         self._set_chat_warning("")
         self.closed_banner.hide()
         self.step5_card.hide()
@@ -2033,11 +2163,11 @@ class SupportTicketsView(QWidget):
         self.btn_header_action.setText("Restart Chat")
         self.chat_conn_lbl.setText("")
 
-        self.attach_btn.setEnabled(False)
-        self.attach_btn.setToolTip("You can attach images/videos during escalation (Step 5) or in live chat.")
         self.reply_in.setEnabled(True)
         self.send_btn.setEnabled(True)
+        self.send_btn.setText("Send")
         self.reply_in.setPlaceholderText("Describe your issue or pick a category above...")
+        self._update_char_counter()
 
         self._rebuild_message_bubbles(animate_scroll=False)
         self._append_bot_message("Hey! What issue are you running into with LowCore Client?")
@@ -2111,16 +2241,13 @@ class SupportTicketsView(QWidget):
             scroll_mode="force" if force_scroll else "auto",
         )
 
-    def _append_local_user_message(self, content: str, att: Optional[Dict[str, Any]] = None) -> None:
+    def _append_local_user_message(self, content: str) -> None:
         self._ingest_message(
             {
                 "id": f"local-user-{len(self._messages) + 1}",
                 "sender": "user",
                 "content": content,
                 "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                "attachment_name": att.get("name") if att else None,
-                "attachment_size": att.get("size") if att else None,
-                "attachment_local_path": att.get("path") if att else None,
             },
             append_ui=True,
             scroll_mode="force",
@@ -2236,92 +2363,86 @@ class SupportTicketsView(QWidget):
         self.chat_info_pill.setText(f"Step 5 • Escalate ({self._bot_mc_username} • MC {self._bot_mc_ver})")
         self.reply_in.setPlaceholderText("Optional: add extra notes for support staff...")
 
-        self._found_launcher_log = find_latest_launcher_crash_log(self._data_dir, self._base_dir)
-        self._found_mc_log = find_latest_mc_crash_log(
-            self._get_active_instance,
-            self._get_instances,
-            self._base_dir,
-        )
+        if not self._bot_account_type:
+            self._bot_account_type = self._detect_active_account_type()
+        self._set_account_type_selection(self._bot_account_type)
 
-        self.launcher_log_toggle.blockSignals(True)
-        if self._found_launcher_log is not None:
-            self._attach_launcher_enabled = True
-            self.launcher_log_toggle.setChecked(True)
-            self.launcher_log_toggle.setEnabled(True)
-            self.launcher_log_badge.setText(
-                f"{self._found_launcher_log['name']} ({_format_bytes(self._found_launcher_log['size'])})"
-            )
-        else:
-            self._attach_launcher_enabled = False
-            self.launcher_log_toggle.setChecked(False)
-            self.launcher_log_toggle.setEnabled(False)
-            self.launcher_log_badge.setText("None found")
-        self.launcher_log_toggle.blockSignals(False)
+        self._found_launcher_log = None
+        self._found_mc_log = None
+        self._attach_launcher_enabled = False
+        self._attach_mc_enabled = False
 
-        self.mc_log_toggle.blockSignals(True)
-        if self._found_mc_log is not None:
-            self._attach_mc_enabled = True
-            self.mc_log_toggle.setChecked(True)
-            self.mc_log_toggle.setEnabled(True)
-            self.mc_log_badge.setText(
-                f"{self._found_mc_log['name']} ({_format_bytes(self._found_mc_log['size'])})"
-            )
-        else:
-            self._attach_mc_enabled = False
-            self.mc_log_toggle.setChecked(False)
-            self.mc_log_toggle.setEnabled(False)
-            self.mc_log_badge.setText("None found")
-        self.mc_log_toggle.blockSignals(False)
-
-        self.attach_btn.setEnabled(True)
-        self.attach_btn.setToolTip("Attach image or video (10 MB max)")
         self._append_bot_message(
-            "No problem — I scanned your PC for crash logs below so staff get everything upfront. "
-            "You can also attach a screenshot or video (10 MB max) below, then confirm to open your real ticket."
+            "No problem — confirm your account type and review your setup summary below, then open your real Discord ticket."
         )
-        should_scroll = self._is_near_bottom(48)
         self._refresh_step5_summary()
         self.step5_card.show()
         self._update_cooldown_ui()
-        if should_scroll:
-            self._schedule_scroll_to_bottom(animate=True, force=False)
+        self._schedule_scroll_to_bottom(animate=False, force=True)
 
     def _on_crash_log_toggled(self, _checked: bool = False) -> None:
-        self._attach_launcher_enabled = (
-            self._found_launcher_log is not None and self.launcher_log_toggle.isChecked()
-        )
-        self._attach_mc_enabled = (
-            self._found_mc_log is not None and self.mc_log_toggle.isChecked()
-        )
+        self._attach_launcher_enabled = False
+        self._attach_mc_enabled = False
         self._refresh_step5_summary()
 
     def _refresh_step5_summary(self) -> None:
-        attached_parts: List[str] = []
-        if self._attach_launcher_enabled and self._found_launcher_log:
-            attached_parts.append(
-                f"Launcher ({self._found_launcher_log['name']}, {_format_bytes(self._found_launcher_log['size'])})"
-            )
-        if self._attach_mc_enabled and self._found_mc_log:
-            attached_parts.append(
-                f"MC ({self._found_mc_log['name']}, {_format_bytes(self._found_mc_log['size'])})"
-            )
-        logs_desc = ", ".join(attached_parts) if attached_parts else "None"
-        media_desc = (
-            f"{self._pending_attachment['name']} ({_format_bytes(self._pending_attachment['size'])})"
-            if self._pending_attachment
-            else "None"
+        ign = self._bot_mc_username or "Player"
+        acct_disp = (
+            "Premium / Non-Cracked (Microsoft)"
+            if self._bot_account_type == "Non-Cracked"
+            else ("Cracked / Offline" if self._bot_account_type == "Cracked" else "Please select above")
         )
-        ign = self._bot_mc_username or "Unknown"
+        cat = self._bot_issue_cat or "General Support"
+        alloc_mb = self._detect_allocated_ram_mb()
+        tested_other = str(getattr(self, "_bot_tested_other_launcher", "") or "").strip()
+        extra_line = f"\nTested Other Launcher: {tested_other}" if tested_other else ""
         self.s5_summary_lbl.setText(
-            f"IGN: {ign}   •   MC Version: {self._bot_mc_ver}   •   LowCore: {self._bot_lc_ver}\n"
-            f"Specs: {self._bot_specs_str}\n"
-            f"Crash Logs: {logs_desc}   •   Media: {media_desc}"
+            f"IGN: {ign}   •   Account: {acct_disp}   •   Category: {cat}\n"
+            f"MC: {self._bot_mc_ver}   •   LowCore: {self._bot_lc_ver}   •   Allocated RAM: {alloc_mb} MB\n"
+            f"Specs: {self._bot_specs_str}{extra_line}"
         )
+
+    def prefill_crash_ticket(
+        self,
+        *,
+        category: str = "LowCore Crash",
+        tested_other_launcher: str = "",
+        summary: str = "",
+        mc_version: str = "",
+        instance_name: str = "",
+    ) -> None:
+        """Open the Support Bot flow pre-filled with a concise crash summary (never raw 25 KB logs)."""
+        self._show_history_page(False)
+        if self._active_ticket is not None:
+            # Keep active ticket open; pre-fill a concise follow-up note instead
+            note = f"[Crash] {summary[:220]}"
+            if tested_other_launcher:
+                note += f" (Tested another launcher: {tested_other_launcher})"
+            self.reply_in.setText(note[:MAX_MESSAGE_CHARS])
+            self.reply_in.setFocus()
+            return
+
+        self._start_bot_session()
+        self._clear_quick_bar()
+        self._bot_issue_cat = str(category or "LowCore Crash").strip()
+        if mc_version:
+            self._bot_mc_ver = str(mc_version).strip()
+        clean_summary = str(summary or "LowCore crash detected").strip()[:600]
+        clean_tested = str(tested_other_launcher or "No — haven't tested yet").strip()
+        self._bot_tested_other_launcher = clean_tested
+        inst_part = f"Instance: {instance_name}\n" if instance_name else ""
+        self._bot_issue_text = (
+            f"Category: {self._bot_issue_cat}\n"
+            f"{inst_part}"
+            f"Tested Other Launcher: {clean_tested}\n"
+            f"Summary: {clean_summary}"
+        )[:MAX_MESSAGE_CHARS]
+        self._bot_notes = []
+        self._append_local_user_message(self._bot_issue_text)
+        self._advance_to_step5_escalation()
 
     def _on_step5_cancel(self) -> None:
         self.step5_card.hide()
-        self._clear_pending_attachment()
-        self.attach_btn.setEnabled(False)
         self._bot_step = 4
         self.chat_info_pill.setText(f"Step 4 • Troubleshooting (MC {self._bot_mc_ver})")
         self._append_bot_message(
@@ -2343,6 +2464,68 @@ class SupportTicketsView(QWidget):
 
     # ------------------------------------------------------------------ Cooldown UI
 
+    def _update_char_counter(self) -> None:
+        if not hasattr(self, "char_count_lbl") or not hasattr(self, "reply_in"):
+            return
+        cur = len(self.reply_in.text())
+        self.char_count_lbl.setText(f"{cur} / {MAX_MESSAGE_CHARS}")
+        t = self._theme
+        text_sub = t.get("text_sub", "#94A3B8")
+        if cur >= MAX_MESSAGE_CHARS:
+            col = "#EF4444"
+        elif cur >= int(MAX_MESSAGE_CHARS * 0.9):
+            col = "#F59E0B"
+        else:
+            col = text_sub
+        self.char_count_lbl.setStyleSheet(f"color: {col}; background: transparent;")
+
+    def _send_cooldown_remaining_sec(self) -> int:
+        if self._send_cooldown_until <= 0.0:
+            return 0
+        rem = self._send_cooldown_until - time.monotonic()
+        return max(0, int(math.ceil(rem))) if rem > 0.0 else 0
+
+    def _start_send_cooldown(self) -> None:
+        self._send_cooldown_until = time.monotonic() + float(MESSAGE_COOLDOWN_SECONDS)
+        self._send_cooldown_last_sec = MESSAGE_COOLDOWN_SECONDS
+        self._apply_send_button_state()
+        if not self._send_cooldown_timer.isActive():
+            self._send_cooldown_timer.start()
+
+    def _reset_send_cooldown(self) -> None:
+        self._send_cooldown_until = 0.0
+        self._send_cooldown_last_sec = 0
+        if self._send_cooldown_timer.isActive():
+            self._send_cooldown_timer.stop()
+        self._apply_send_button_state()
+
+    def _tick_send_cooldown(self) -> None:
+        rem = self._send_cooldown_remaining_sec()
+        if rem <= 0:
+            self._reset_send_cooldown()
+            return
+        if rem != self._send_cooldown_last_sec:
+            self._send_cooldown_last_sec = rem
+            self._apply_send_button_state()
+
+    def _apply_send_button_state(self) -> None:
+        if not hasattr(self, "send_btn"):
+            return
+        if self._active_ticket is not None and str(self._active_ticket.get("status") or "").lower() == "closed":
+            self.send_btn.setText("Send")
+            self.send_btn.setEnabled(False)
+            return
+        rem = self._send_cooldown_remaining_sec()
+        if self._is_sending:
+            self.send_btn.setText("Sending...")
+            self.send_btn.setEnabled(False)
+        elif rem > 0:
+            self.send_btn.setText(f"Wait {rem}s...")
+            self.send_btn.setEnabled(False)
+        else:
+            self.send_btn.setText("Send")
+            self.send_btn.setEnabled(True)
+
     def _update_cooldown_ui(self) -> None:
         rem = self._cooldown_remaining_sec()
         on_cd = rem > 0
@@ -2362,7 +2545,8 @@ class SupportTicketsView(QWidget):
                 self._cooldown_timer.stop()
 
         if self._bot_step == 5 and self._active_ticket is None:
-            can_open = (not on_cd) and (not self._is_creating)
+            has_acct = self._bot_account_type in ("Cracked", "Non-Cracked")
+            can_open = (not on_cd) and (not self._is_creating) and has_acct
             self.s5_confirm_btn.setEnabled(can_open)
             self.s5_cancel_btn.setEnabled(not self._is_creating)
             if self._is_creating:
@@ -2370,6 +2554,10 @@ class SupportTicketsView(QWidget):
             elif on_cd:
                 self.s5_note_lbl.setText(
                     "Ticket creation is locked until the 3-hour anti-raid cooldown finishes."
+                )
+            elif not has_acct:
+                self.s5_note_lbl.setText(
+                    "Select your Account Type (Cracked / Offline or Premium / Non-Cracked) to continue."
                 )
             else:
                 self.s5_note_lbl.setText(
@@ -2379,44 +2567,29 @@ class SupportTicketsView(QWidget):
     # ------------------------------------------------------------------ Escalation to Live Ticket
 
     def _compose_escalation_message(self) -> str:
-        sections: List[str] = []
-        issue_hdr = self._bot_issue_text or self._bot_issue_cat or "Support request"
-        if self._bot_issue_cat and self._bot_issue_cat != self._bot_issue_text:
-            sections.append(f"Category: {self._bot_issue_cat}\nIssue: {issue_hdr}")
-        else:
-            sections.append(f"Issue: {issue_hdr}")
+        # Send ONLY the user's clean issue text (plus any extra note they typed) — no self-help tips, crash logs, or repeated headers
+        parts: List[str] = []
+        issue_text = (self._bot_issue_text or self._bot_issue_cat or "Support request").strip()
+        if issue_text:
+            parts.append(issue_text)
+        for note in self._bot_notes:
+            clean_note = str(note or "").strip()
+            if clean_note and clean_note != issue_text and clean_note not in parts:
+                parts.append(clean_note)
 
-        if self._bot_mc_username:
-            sections.append(f"Minecraft Username (IGN): {self._bot_mc_username}")
-
-        if self._bot_notes:
-            sections.append("Additional Notes:\n" + "\n".join(f"- {n}" for n in self._bot_notes))
-
-        if self._bot_tips:
-            sections.append(
-                "Self-Help Tips Shown:\n" + "\n".join(f"- {tip}" for tip in self._bot_tips)
-            )
-
-        if self._attach_launcher_enabled and self._found_launcher_log:
-            snip = self._found_launcher_log.get("snippet") or "(empty file)"
-            sections.append(
-                f"[Launcher Crash Log: {self._found_launcher_log['name']} "
-                f"({_format_bytes(self._found_launcher_log['size'])})]\n{snip}"
-            )
-        if self._attach_mc_enabled and self._found_mc_log:
-            snip = self._found_mc_log.get("snippet") or "(empty file)"
-            sections.append(
-                f"[Minecraft Crash Log: {self._found_mc_log['name']} "
-                f"({_format_bytes(self._found_mc_log['size'])})]\n{snip}"
-            )
-
-        full = "\n\n".join(sections).strip()
-        if len(full) > 3800:
-            full = full[:3780].rstrip() + "\n...(truncated)"
+        full = "\n\n".join(parts).strip()
+        if len(full) > MAX_MESSAGE_CHARS:
+            full = full[:MAX_MESSAGE_CHARS].rstrip()
         return full
 
     def _send_create_ticket_request(self) -> None:
         if self._is_creating or self._active_ticket is not None:
+            return
+        if self._bot_account_type not in ("Cracked", "Non-Cracked"):
+            warn = "Please choose your Account Type (Cracked / Offline or Premium / Non-Cracked) before opening a ticket."
+            self._set_chat_warning(warn)
+            self.toast_requested.emit(warn)
+            self._update_cooldown_ui()
             return
         rem = self._cooldown_remaining_sec()
         if rem > 0:
@@ -2429,22 +2602,26 @@ class SupportTicketsView(QWidget):
 
         extra_note = self.reply_in.text().strip()
         if extra_note:
+            if len(extra_note) > MAX_MESSAGE_CHARS:
+                warn = f"Messages cannot exceed {MAX_MESSAGE_CHARS:,} characters."
+                self._set_chat_warning(warn)
+                self.toast_requested.emit(warn)
+                return
             if _contains_profanity(extra_note):
                 warn = "Please use respectful language — remove offensive wording before submitting your ticket."
                 self._set_chat_warning(warn)
                 self.toast_requested.emit("Please use respectful language.")
                 return
-            self._bot_notes.append(extra_note)
-            self._append_local_user_message(extra_note)
+            if extra_note not in self._bot_notes:
+                self._bot_notes.append(extra_note)
             self.reply_in.clear()
 
-        ign = self._bot_mc_username or self._detect_active_mc_username() or "Unknown"
+        ign = self._bot_mc_username or self._detect_active_mc_username() or "Player"
         mc_ver = self._bot_mc_ver or "1.21.4"
         lc_ver = self._bot_lc_ver or f"v{APP_VERSION}"
-        specs = self._bot_specs_str or detect_system_specs_summary()
-        launcher_info = f"IGN: {ign} | MC: {mc_ver} | LowCore: {lc_ver} | Specs: {specs}"
+        cat = self._bot_issue_cat or "General Support"
+        launcher_info = self._build_launcher_info_string(ign, self._bot_account_type, cat, mc_ver, lc_ver)
         message_payload = self._compose_escalation_message()
-        pending_media = dict(self._pending_attachment) if self._pending_attachment else None
 
         self._is_creating = True
         self._set_chat_warning("")
@@ -2479,41 +2656,55 @@ class SupportTicketsView(QWidget):
                 "ticket_id": str(ticket_id),
                 "secret_token": str(token),
                 "mc_username": ign,
+                "account_type": self._bot_account_type,
                 "mc_version": mc_ver,
                 "lowcore_version": lc_ver,
-                "system_specs": specs,
+                "system_specs": self._bot_specs_str,
                 "status": str(data.get("status") or "open").lower(),
                 "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             }
+
+            # Start clean live chat view with NO duplicate bot-wizard/user messages
+            self._messages = []
+            self._seen_msg_ids.clear()
+            self._last_message_id = None
 
             initial_msgs = data.get("messages")
             if isinstance(initial_msgs, list) and initial_msgs:
                 for m in initial_msgs:
                     if isinstance(m, dict):
-                        self._ingest_message(m, append_ui=True, scroll_mode="force")
+                        self._ingest_message(m, append_ui=False, scroll_mode="none")
             else:
                 self._ingest_message(
                     {
                         "id": str(data.get("message_id") or "initial-user-msg"),
-                        "sender": "bot",
-                        "content": (
-                            f"Escalated to live Discord support (Ticket #{ticket_id}). "
-                            "Staff can see your IGN, system setup, and crash logs — feel free to send more details below."
-                        ),
+                        "sender": "user",
+                        "content": message_payload,
                         "created_at": self._active_ticket["created_at"],
                     },
-                    append_ui=True,
-                    scroll_mode="force",
+                    append_ui=False,
+                    scroll_mode="none",
                 )
+            self._ingest_message(
+                {
+                    "id": f"bot-escalated-{ticket_id}",
+                    "sender": "bot",
+                    "content": (
+                        f"Ticket #{ticket_id} opened! Support staff can see your IGN, account type, and system specs — "
+                        "feel free to send more details below."
+                    ),
+                    "created_at": self._active_ticket["created_at"],
+                },
+                append_ui=False,
+                scroll_mode="none",
+            )
 
             self._unread_staff_count = 0
             self.unread_count_changed.emit(0)
             self._save_active_ticket_state()
-            self._enter_live_ticket_mode(rebuild_bubbles=False)
+            self._enter_live_ticket_mode(rebuild_bubbles=True)
+            self._start_send_cooldown()
             self.toast_requested.emit(f"Support ticket #{ticket_id} opened!")
-
-            if pending_media is not None:
-                self._upload_pending_attachment_to_ticket(pending_media)
 
             self._poll_messages(initial=True)
 
@@ -2574,7 +2765,6 @@ class SupportTicketsView(QWidget):
         self.chat_info_pill.setText(f"{ign_part}MC {mc_v}  •  LowCore {lc_v}")
         self.btn_header_action.setText("Refresh")
         self.reply_in.setPlaceholderText("Type your reply to support...")
-        self.attach_btn.setToolTip("Attach image or video (10 MB max)")
 
         if rebuild_bubbles:
             self._rebuild_message_bubbles(animate_scroll=False, force_scroll=True)
@@ -2600,8 +2790,7 @@ class SupportTicketsView(QWidget):
             )
             self.closed_banner.show()
             self.reply_in.setEnabled(False)
-            self.attach_btn.setEnabled(False)
-            self.send_btn.setEnabled(False)
+            self._reset_send_cooldown()
             if self._poll_timer.isActive():
                 self._poll_timer.stop()
         else:
@@ -2612,9 +2801,8 @@ class SupportTicketsView(QWidget):
                 f"border: 1px solid {_rgba(ac, 0.32)}; border-radius: 8px; padding: 0 10px;"
             )
             self.closed_banner.hide()
-            self.reply_in.setEnabled(True)
-            self.attach_btn.setEnabled(True)
-            self.send_btn.setEnabled(not self._is_sending)
+            self.reply_in.setEnabled(not self._is_sending)
+            self._apply_send_button_state()
 
     # ------------------------------------------------------------------ Composer & Chat Messages
 
@@ -2625,6 +2813,11 @@ class SupportTicketsView(QWidget):
 
         txt = self.reply_in.text().strip()
         if not txt:
+            return
+        if len(txt) > MAX_MESSAGE_CHARS:
+            warn = f"Messages cannot exceed {MAX_MESSAGE_CHARS:,} characters."
+            self._set_chat_warning(warn)
+            self.toast_requested.emit(warn)
             return
         self.reply_in.clear()
         self.solved_banner.hide()
@@ -2777,10 +2970,6 @@ class SupportTicketsView(QWidget):
             "sender": sender,
             "content": content,
             "created_at": created,
-            "attachment_url": raw.get("attachment_url"),
-            "attachment_name": raw.get("attachment_name"),
-            "attachment_size": raw.get("attachment_size"),
-            "attachment_local_path": raw.get("attachment_local_path"),
         }
 
     def _ingest_message(
@@ -2791,17 +2980,29 @@ class SupportTicketsView(QWidget):
     ) -> Optional[Dict[str, Any]]:
         m = self._normalize_message(raw)
         mid = m["id"]
+        is_placeholder_id = mid.startswith(("bot-", "local-user-", "initial-user-msg"))
         if mid and mid in self._seen_msg_ids:
             return None
         if not mid:
-            dedup_key = f"{m['sender']}|{m['created_at']}|{m['content']}|{m.get('attachment_name') or ''}"
+            dedup_key = f"{m['sender']}|{m['created_at']}|{m['content']}"
             if dedup_key in self._seen_msg_ids:
                 return None
             self._seen_msg_ids.add(dedup_key)
         else:
             self._seen_msg_ids.add(mid)
-            if not mid.startswith(("bot-", "local-user-", "initial-user-msg")):
+            if not is_placeholder_id:
                 self._last_message_id = mid
+
+        # Prevent duplicate echo when the server returns the same user message we already rendered locally
+        if m["sender"] == "user" and m["content"] and self._active_ticket is not None:
+            norm_txt = " ".join(m["content"].split())
+            for existing in self._messages[-8:]:
+                if existing.get("sender") == "user" and " ".join(str(existing.get("content") or "").split()) == norm_txt:
+                    if not mid or existing.get("id") in ("", "initial-user-msg") or str(existing.get("id", "")).startswith("local-user-"):
+                        if mid and not is_placeholder_id:
+                            existing["id"] = mid
+                            self._last_message_id = mid
+                        return None
 
         prev_sender = self._messages[-1]["sender"] if self._messages else None
         is_first_in_group = (m["sender"] != prev_sender)
@@ -2831,6 +3032,25 @@ class SupportTicketsView(QWidget):
         if force_scroll or was_near_bottom:
             self._schedule_scroll_to_bottom(animate=animate_scroll, force=force_scroll)
 
+    def _on_msg_scroll_range_changed(self, _min_val: int, max_val: int) -> None:
+        if self._stick_to_bottom and max_val > 0:
+            try:
+                sb = self.msg_scroll.verticalScrollBar()
+                if sb is not None:
+                    sb.setValue(max_val)
+            except Exception:
+                pass
+
+    def _on_msg_scroll_value_changed(self, val: int) -> None:
+        try:
+            sb = self.msg_scroll.verticalScrollBar()
+            if sb is None:
+                return
+            if (sb.maximum() - val) <= 48:
+                self._stick_to_bottom = True
+        except Exception:
+            pass
+
     def _is_near_bottom(self, threshold_px: int = 44) -> bool:
         try:
             sb = self.msg_scroll.verticalScrollBar()
@@ -2852,6 +3072,12 @@ class SupportTicketsView(QWidget):
         self._last_manual_scroll_ts = time.monotonic()
         self._scroll_req_id += 1
         self._stop_scroll_anim()
+        try:
+            sb = self.msg_scroll.verticalScrollBar()
+            if sb is not None:
+                self._stick_to_bottom = (sb.maximum() - sb.value()) <= 48
+        except Exception:
+            pass
 
     def eventFilter(self, obj, event) -> bool:  # type: ignore[override]
         try:
@@ -2870,9 +3096,11 @@ class SupportTicketsView(QWidget):
         return super().eventFilter(obj, event)
 
     def _schedule_scroll_to_bottom(self, animate: bool = True, force: bool = False) -> None:
+        if force:
+            self._stick_to_bottom = True
         self._scroll_req_id += 1
         req_id = self._scroll_req_id
-        QTimer.singleShot(20, lambda: self._run_scheduled_scroll(req_id, animate, force))
+        QTimer.singleShot(50, lambda: self._run_scheduled_scroll(req_id, animate, force))
 
     def _run_scheduled_scroll(self, req_id: int, animate: bool, force: bool) -> None:
         if req_id != self._scroll_req_id:
@@ -2886,15 +3114,16 @@ class SupportTicketsView(QWidget):
             sb = self.msg_scroll.verticalScrollBar()
             if sb is None:
                 return
+            self._stick_to_bottom = True
             target = sb.maximum()
-            if target <= sb.value():
+            if target <= 0:
                 return
             self._stop_scroll_anim()
-            if not animate:
+            if not animate or target <= sb.value():
                 sb.setValue(target)
                 return
             anim = QPropertyAnimation(sb, b"value", self)
-            anim.setDuration(200)
+            anim.setDuration(180)
             anim.setStartValue(sb.value())
             anim.setEndValue(target)
             anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -2999,39 +3228,6 @@ class SupportTicketsView(QWidget):
             body_lbl.setStyleSheet(f"color: {text}; background: transparent; border: none;")
             bl.addWidget(body_lbl)
 
-        att_name = str(msg.get("attachment_name") or "").strip()
-        att_size = msg.get("attachment_size")
-        att_url = str(msg.get("attachment_url") or "").strip()
-        att_local = str(msg.get("attachment_local_path") or "").strip()
-        if att_name or att_url:
-            thumb_pm = self._resolve_attachment_thumbnail(att_local, att_url, att_name)
-            if thumb_pm is not None and not thumb_pm.isNull():
-                img_lbl = QLabel()
-                img_lbl.setPixmap(thumb_pm)
-                img_lbl.setStyleSheet("background: transparent; border: none; padding-top: 4px;")
-                bl.addWidget(img_lbl)
-
-            disp_name = att_name or os.path.basename(att_url.split("?")[0]) or "attachment"
-            sz_part = f" ({_format_bytes(int(att_size))})" if att_size else ""
-            link_target = att_url if att_url.startswith(("http://", "https://")) else (att_local if att_local and os.path.isfile(att_local) else "")
-            if link_target:
-                att_btn = QPushButton(f"Attachment: {disp_name}{sz_part}")
-                att_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                att_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                att_btn.setFont(_sfont(8, 700))
-                att_btn.setStyleSheet(
-                    f"QPushButton {{ color: {ac}; background: transparent; border: none; "
-                    f"text-align: left; padding: 2px 0; }}"
-                    f"QPushButton:hover {{ text-decoration: underline; }}"
-                )
-                att_btn.clicked.connect(lambda _chk=False, u=link_target: self._open_attachment_target(u))
-                bl.addWidget(att_btn)
-            else:
-                att_lbl = QLabel(f"Attachment: {disp_name}{sz_part}")
-                att_lbl.setFont(_sfont(8, 700))
-                att_lbl.setStyleSheet(f"color: {ac}; background: transparent; border: none; padding-top: 2px;")
-                bl.addWidget(att_lbl)
-
         # Left/Right Avatar or Aligned Gutter Spacer
         if is_user:
             row_l.addStretch(1)
@@ -3074,222 +3270,56 @@ class SupportTicketsView(QWidget):
         self.chat_warn_lbl.setText(msg)
         self.chat_warn_lbl.show()
 
-    def _on_pick_attachment(self) -> None:
-        self._set_chat_warning("")
-        fpath, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select Image or Video (Max 10 MB)",
-            "",
-            "Images & Videos (*.png *.jpg *.jpeg *.webp *.gif *.mp4 *.mov *.webm *.mkv);;All Files (*)",
-        )
-        if not fpath:
-            return
-        ext = os.path.splitext(fpath)[1].lower()
-        if ext not in ALLOWED_ATTACHMENT_EXTS:
-            warn = "Unsupported format. Allowed: .png, .jpg, .jpeg, .webp, .gif, .mp4, .mov, .webm, .mkv (10 MB max)."
-            self._set_chat_warning(warn)
-            self.toast_requested.emit(warn)
-            return
-        try:
-            size = os.path.getsize(fpath)
-        except OSError:
-            self._set_chat_warning("Could not read selected file.")
-            return
-        if size > MAX_ATTACHMENT_BYTES:
-            warn = "File exceeds the 10 MB Discord limit"
-            self._set_chat_warning(warn)
-            self.toast_requested.emit(warn)
-            return
-
-        name = os.path.basename(fpath)
-        self._pending_attachment = {
-            "path": fpath,
-            "name": name,
-            "size": int(size),
-        }
-        self.attach_chip_lbl.setText(f"Attached: {name} ({_format_bytes(size)})")
-        self.attach_chip.show()
-        if self._bot_step == 5 and self._active_ticket is None:
-            self._refresh_step5_summary()
-
-    def _clear_pending_attachment(self) -> None:
-        self._pending_attachment = None
-        self.attach_chip.hide()
-        self.attach_chip_lbl.setText("")
-        if self._bot_step == 5 and self._active_ticket is None:
-            self._refresh_step5_summary()
-
-    @staticmethod
-    def _resolve_attachment_thumbnail(
-        local_path: str,
-        att_url: str,
-        att_name: str,
-    ) -> Optional[QPixmap]:
-        ext = os.path.splitext((att_name or local_path or att_url.split("?")[0]).lower())[1]
-        is_img = ext in (".png", ".jpg", ".jpeg", ".webp", ".gif") or att_url.startswith("data:image/")
-        if not is_img:
-            return None
-        img = QImage()
-        if local_path and os.path.isfile(local_path):
-            img.load(local_path)
-        elif att_url.startswith("data:image/") and ";base64," in att_url:
-            try:
-                b64 = att_url.split(";base64,", 1)[1]
-                raw = base64.b64decode(b64)
-                img.loadFromData(raw)
-            except Exception:
-                img = QImage()
-        if img.isNull():
-            return None
-        dpr = 2
-        max_w, max_h = 260 * dpr, 170 * dpr
-        scaled = img.scaled(
-            max_w,
-            max_h,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        pm = QPixmap.fromImage(scaled)
-        pm.setDevicePixelRatio(float(dpr))
-        return pm
-
-    @staticmethod
-    def _open_attachment_target(target: str) -> None:
-        if not target:
-            return
-        if target.startswith(("http://", "https://")):
-            QDesktopServices.openUrl(QUrl(target))
-        elif os.path.isfile(target):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(target))
-
-    def _upload_pending_attachment_to_ticket(self, att: Dict[str, Any]) -> None:
-        if not self._active_ticket:
-            return
-        tid = str(self._active_ticket["ticket_id"])
-        token = str(self._active_ticket["secret_token"])
-        fallback_content = f"[Attachment: {att['name']}]"
-        worker = _TicketHttpWorker(
-            "POST",
-            f"{TICKET_API_URL.rstrip('/')}/tickets/{tid}/message",
-            headers={"X-Ticket-Token": token},
-            json_body={
-                "content": fallback_content,
-                "attachment_name": att["name"],
-                "attachment_size": int(att["size"]),
-            },
-            attachment_path=att["path"],
-            attachment_name=att["name"],
-            attachment_size=int(att["size"]),
-            timeout=REQUEST_TIMEOUT_SEC,
-            parent=self,
-        )
-
-        def _on_att_ok(data: Dict[str, Any]) -> None:
-            resolved_url = data.pop("_resolved_attachment_url", None)
-            self._clear_pending_attachment()
-            sent_msg = data.get("message") if isinstance(data.get("message"), dict) else None
-            if sent_msg is not None:
-                m_copy = dict(sent_msg)
-                if not m_copy.get("attachment_url") and resolved_url:
-                    m_copy["attachment_url"] = resolved_url
-                m_copy["attachment_local_path"] = att["path"]
-                self._ingest_message(m_copy, append_ui=True, scroll_mode="force")
-            else:
-                self._ingest_message(
-                    {
-                        "id": str(data.get("message_id") or data.get("id") or ""),
-                        "sender": "user",
-                        "content": fallback_content,
-                        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                        "attachment_url": resolved_url or data.get("attachment_url"),
-                        "attachment_name": att["name"],
-                        "attachment_size": int(att["size"]),
-                        "attachment_local_path": att["path"],
-                    },
-                    append_ui=True,
-                    scroll_mode="force",
-                )
-            self._save_active_ticket_state()
-
-        def _on_att_err(err: str, _code: int) -> None:
-            self._set_chat_warning(err)
-            self.toast_requested.emit(err)
-
-        worker.succeeded.connect(_on_att_ok)
-        worker.failed.connect(_on_att_err)
-        self._track_and_start_worker(worker)
-
     def _on_send_live_reply(self) -> None:
         if not self._active_ticket or self._is_sending:
             return
         if str(self._active_ticket.get("status") or "").lower() == "closed":
             return
-        raw_text = self.reply_in.text().strip()
-        att = dict(self._pending_attachment) if self._pending_attachment else None
-        if not raw_text and not att:
+        cd_rem = self._send_cooldown_remaining_sec()
+        if cd_rem > 0:
+            self._apply_send_button_state()
             return
-        if raw_text and _contains_profanity(raw_text):
+        content = self.reply_in.text().strip()
+        if not content:
+            return
+        if len(content) > MAX_MESSAGE_CHARS:
+            warn = f"Messages cannot exceed {MAX_MESSAGE_CHARS:,} characters."
+            self._set_chat_warning(warn)
+            self.toast_requested.emit(warn)
+            return
+        if _contains_profanity(content):
             warn = "Please use respectful language when messaging support staff."
             self._set_chat_warning(warn)
             self.toast_requested.emit("Please use respectful language.")
             return
-        if att is not None:
-            try:
-                sz = os.path.getsize(att["path"])
-            except OSError:
-                self._set_chat_warning("Attached file could not be read.")
-                return
-            if sz > MAX_ATTACHMENT_BYTES:
-                warn = "File exceeds the 10 MB Discord limit"
-                self._set_chat_warning(warn)
-                self.toast_requested.emit(warn)
-                return
-
-        # Prevent Pydantic string_too_short 422 when sending media without caption text
-        content = raw_text if raw_text else f"[Attachment: {att['name']}]"
 
         self._set_chat_warning("")
         self._is_sending = True
-        self.send_btn.setEnabled(False)
         self.reply_in.setEnabled(False)
-        self.attach_btn.setEnabled(False)
+        self._apply_send_button_state()
         self.chat_conn_lbl.setText("Sending...")
 
         tid = str(self._active_ticket["ticket_id"])
         token = str(self._active_ticket["secret_token"])
-        body: Dict[str, Any] = {"content": content}
-        if att is not None:
-            body["attachment_name"] = att["name"]
-            body["attachment_size"] = int(att["size"])
 
         worker = _TicketHttpWorker(
             "POST",
             f"{TICKET_API_URL.rstrip('/')}/tickets/{tid}/message",
             headers={"X-Ticket-Token": token},
-            json_body=body,
-            attachment_path=att["path"] if att else None,
-            attachment_name=att["name"] if att else None,
-            attachment_size=int(att["size"]) if att else None,
+            json_body={"content": content},
             timeout=REQUEST_TIMEOUT_SEC,
             parent=self,
         )
 
         def _on_ok(data: Dict[str, Any]) -> None:
-            resolved_url = data.pop("_resolved_attachment_url", None)
             self._is_sending = False
             self.chat_conn_lbl.setText("")
             self.reply_in.clear()
-            self._clear_pending_attachment()
 
             new_status = str(data.get("status") or self._active_ticket.get("status") or "open").lower()
             sent_msg = data.get("message") if isinstance(data.get("message"), dict) else None
             if sent_msg is not None:
-                m_copy = dict(sent_msg)
-                if att is not None:
-                    if not m_copy.get("attachment_url") and resolved_url:
-                        m_copy["attachment_url"] = resolved_url
-                    m_copy["attachment_local_path"] = att["path"]
-                self._ingest_message(m_copy, append_ui=True, scroll_mode="force")
+                self._ingest_message(dict(sent_msg), append_ui=True, scroll_mode="force")
             else:
                 self._ingest_message(
                     {
@@ -3297,15 +3327,13 @@ class SupportTicketsView(QWidget):
                         "sender": "user",
                         "content": content,
                         "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                        "attachment_url": resolved_url or data.get("attachment_url"),
-                        "attachment_name": att["name"] if att else None,
-                        "attachment_size": int(att["size"]) if att else None,
-                        "attachment_local_path": att["path"] if att else None,
                     },
                     append_ui=True,
                     scroll_mode="force",
                 )
             self._apply_ticket_status_ui(new_status)
+            if new_status != "closed":
+                self._start_send_cooldown()
             self._save_active_ticket_state()
 
         def _on_err(err: str, code: int) -> None:
@@ -3316,8 +3344,7 @@ class SupportTicketsView(QWidget):
                 self._save_active_ticket_state()
             else:
                 self.reply_in.setEnabled(True)
-                self.attach_btn.setEnabled(True)
-                self.send_btn.setEnabled(True)
+                self._apply_send_button_state()
                 self._set_chat_warning(err)
                 self.toast_requested.emit(err)
 
@@ -3384,7 +3411,12 @@ class SupportTicketsView(QWidget):
             if isinstance(msgs, list):
                 for item in msgs:
                     if isinstance(item, dict):
-                        ingested = self._ingest_message(item, append_ui=True, scroll_mode="auto")
+                        sender_kind = self._normalize_message(item).get("sender")
+                        ingested = self._ingest_message(
+                            item,
+                            append_ui=True,
+                            scroll_mode="force" if sender_kind == "staff" else "auto",
+                        )
                         if ingested is not None:
                             changed = True
                             if ingested.get("sender") == "staff":
@@ -3398,8 +3430,6 @@ class SupportTicketsView(QWidget):
             if new_staff_msgs:
                 latest_staff = new_staff_msgs[-1]
                 preview = str(latest_staff.get("content") or "").strip()
-                if not preview and latest_staff.get("attachment_name"):
-                    preview = f"Sent attachment: {latest_staff['attachment_name']}"
                 if len(preview) > 140:
                     preview = preview[:137].rstrip() + "..."
                 if not preview:
@@ -3620,13 +3650,6 @@ class SupportTicketsView(QWidget):
                 bl.setStyleSheet(f"color: {text}; background: transparent; border: none;")
                 cl.addWidget(bl)
 
-            att_name = str(m.get("attachment_name") or "").strip()
-            if att_name:
-                al = QLabel(f"Attachment: {att_name}")
-                al.setFont(_sfont(8, 700))
-                al.setStyleSheet(f"color: {ac}; background: transparent; border: none;")
-                cl.addWidget(al)
-
             self.hist_msgs_lay.insertWidget(idx, card)
 
     def _copy_selected_transcript(self) -> None:
@@ -3651,10 +3674,7 @@ class SupportTicketsView(QWidget):
             who = "You" if sender == "user" else ("LowCore Support Bot" if sender == "bot" else "LowCore Staff")
             ts = str(m.get("created_at") or "").replace("T", " ")[:19]
             txt = str(m.get("content") or "").strip()
-            att = str(m.get("attachment_name") or "").strip()
             lines.append(f"[{ts}] {who}: {txt}")
-            if att:
-                lines.append(f"  Attachment: {att}")
         cb = QApplication.clipboard()
         if cb is not None:
             cb.setText("\n".join(lines))
@@ -3716,6 +3736,8 @@ class SupportTicketsView(QWidget):
                 self._poll_timer.stop()
             if self._cooldown_timer.isActive():
                 self._cooldown_timer.stop()
+            if self._send_cooldown_timer.isActive():
+                self._send_cooldown_timer.stop()
         except Exception:
             pass
         for w in list(self._workers):
@@ -3787,15 +3809,12 @@ class SupportTicketsView(QWidget):
             f"border: 1px solid {hairline}; border-radius: 11px; }}"
         )
         self.disclaimer_lbl.setStyleSheet(f"color: {text_sub}; background: transparent;")
-        self.attach_chip.setStyleSheet(
-            f"QFrame#supportAttachChip {{ background-color: {pill_bg}; "
-            f"border: 1px solid {hairline}; border-radius: 10px; }}"
-        )
         self.reply_in.setStyleSheet(
             f"QLineEdit#supportReplyInput {{ background-color: {input_bg}; border: 1px solid {hairline}; "
             f"border-radius: 12px; padding: 0 14px; color: {text}; }}"
             f"QLineEdit#supportReplyInput:focus {{ border-color: {_rgba(ac, 0.60)}; }}"
         )
+        self._update_char_counter()
 
         self.title_lbl.setStyleSheet(f"color: {text}; background: transparent;")
         self.subtitle_lbl.setStyleSheet(f"color: {text_sub}; background: transparent;")
@@ -3804,8 +3823,9 @@ class SupportTicketsView(QWidget):
         self.chat_ticket_lbl.setStyleSheet(f"color: {text}; background: transparent;")
         self.chat_conn_lbl.setStyleSheet(f"color: {text_sub}; background: transparent;")
         self.closed_lbl.setStyleSheet("color: #FCA5A5; background: transparent;")
-        self.attach_chip_lbl.setStyleSheet(f"color: {ac}; background: transparent;")
         self.s5_title_lbl.setStyleSheet(f"color: {text}; background: transparent;")
+        if hasattr(self, "s5_acct_lbl"):
+            self.s5_acct_lbl.setStyleSheet(f"color: {text}; background: transparent;")
         self.s5_summary_lbl.setStyleSheet(f"color: {text_sub}; background: transparent;")
         self.s5_note_lbl.setStyleSheet(f"color: {text_sub}; background: transparent;")
         self.launcher_log_badge.setStyleSheet(f"color: {ac if self._found_launcher_log else text_sub}; background: transparent;")

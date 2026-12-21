@@ -141,6 +141,8 @@ class FirstRunOnboardingOverlay(QWidget):
         self._fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._fade_anim.valueChanged.connect(self._on_fade_val)
 
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setEnabled(False)
         self.hide()
         self._build_ui()
         self._apply_red_black_styles()
@@ -744,6 +746,8 @@ class FirstRunOnboardingOverlay(QWidget):
         self.pages.setCurrentIndex(0, animate=False)
 
         self.sync_bounds()
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setEnabled(True)
         self.show()
         self.raise_()
 
@@ -984,5 +988,13 @@ class FirstRunOnboardingOverlay(QWidget):
 
     def _close_and_finish(self) -> None:
         self.shutdown_workers()
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setEnabled(False)
         self.hide()
+        try:
+            grabber = QWidget.mouseGrabber()
+            if grabber is not None:
+                grabber.releaseMouse()
+        except Exception:
+            pass
         self.onboarding_finished.emit()

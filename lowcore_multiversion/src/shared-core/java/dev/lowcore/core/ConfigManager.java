@@ -102,6 +102,7 @@ public final class ConfigManager {
 
     private static boolean proElytraSync = false;
     private static int proCosmetic3d = 0; // 0=None, 1=Halo, 2=Royal Crown, 3=Dragon Wings, 4=Angel Wings, 5=Shoulder Companion, 6=Santa Hat
+    private static volatile boolean christmasHatUnlocked = false;
     private static int proCosmeticColor = 0xFFFFD447;
     private static boolean proCosmeticFirstPerson = true;
     private static int proPopEffect = 0; // 0=None, 1=Lightning Strike, 2=Firework Burst, 3=Ember Vortex, 4=Chroma Confetti
@@ -247,10 +248,14 @@ public final class ConfigManager {
         return proElytraSync && LauncherGuard.isPremium();
     }
 
+    public static boolean isChristmasHatUnlocked() {
+        return christmasHatUnlocked;
+    }
+
     public static boolean isCosmetic3dAllowed(int style) {
         if (style <= 0 || style > 6) return false;
         if (style == 6) {
-            return LauncherGuard.isPremium() || Theme.isChristmasFreeWindow();
+            return LauncherGuard.isPremium() || christmasHatUnlocked;
         }
         return LauncherGuard.isPremium();
     }
@@ -550,11 +555,51 @@ public final class ConfigManager {
             Path rootConfigDir = FabricLoader.getInstance().getConfigDir();
             Path cosmeticsFile = rootConfigDir.resolve("lowcore_cosmetics.json");
             if (!Files.isRegularFile(cosmeticsFile)) {
+                christmasHatUnlocked = false;
+                if (!LauncherGuard.isPremium() && proCosmetic3d == 6) {
+                    resetProCosmetics();
+                    Module pcMod = ModuleManager.get("pro_cosmetics");
+                    if (pcMod != null) {
+                        boolean prevLoading = loading;
+                        loading = true;
+                        try {
+                            pcMod.setEnabled(false);
+                            Setting s3d = pcMod.setting("cosmetic3d");
+                            if (s3d != null) s3d.setValue(0);
+                        } finally {
+                            loading = prevLoading;
+                        }
+                    }
+                    save();
+                }
                 return;
             }
             lastCosmeticsSyncMtime = Files.getLastModifiedTime(cosmeticsFile).toMillis();
             String raw = Files.readString(cosmeticsFile, StandardCharsets.UTF_8);
             JsonObject root = JsonParser.parseString(raw).getAsJsonObject();
+
+            boolean prevXmasUnlocked = christmasHatUnlocked;
+            boolean nextXmasUnlocked = readJsonBool(root, "christmas_hat_unlocked", "christmasHatUnlocked", false);
+            if (!nextXmasUnlocked && root.has("pro_cosmetics") && root.get("pro_cosmetics").isJsonObject()) {
+                nextXmasUnlocked = readJsonBool(root.getAsJsonObject("pro_cosmetics"), "christmasHatUnlocked", "christmas_hat_unlocked", false);
+            }
+            christmasHatUnlocked = nextXmasUnlocked;
+            if (!LauncherGuard.isPremium() && !christmasHatUnlocked && proCosmetic3d == 6) {
+                proCosmetic3d = 0;
+                Module pcMod = ModuleManager.get("pro_cosmetics");
+                if (pcMod != null) {
+                    boolean prevLoading = loading;
+                    loading = true;
+                    try {
+                        pcMod.setEnabled(false);
+                        Setting s3d = pcMod.setting("cosmetic3d");
+                        if (s3d != null) s3d.setValue(0);
+                    } finally {
+                        loading = prevLoading;
+                    }
+                }
+                save();
+            }
 
             String syncId = root.has("sync_id") && root.get("sync_id").isJsonPrimitive()
                     ? root.get("sync_id").getAsString().trim()
@@ -578,14 +623,15 @@ public final class ConfigManager {
                         + (root.has("custom_cape_enabled") && root.get("custom_cape_enabled").getAsBoolean()) + ":" + capMtime + ":"
                         + (root.has("custom_skin_enabled") && root.get("custom_skin_enabled").getAsBoolean()) + ":" + skinMtime + ":"
                         + (root.has("custom_skin_variant") ? root.get("custom_skin_variant").getAsString() : "classic") + ":"
+                        + nextXmasUnlocked + ":"
                         + ntHash + ":" + proHash;
             }
-            String versionedSyncId = "v2:" + syncId;
+            String versionedSyncId = "v3:" + syncId;
             boolean expectedCapeExists = !capeEnabled
                     || (capePath != null && !capePath.isBlank() && Files.isRegularFile(CONFIG_DIR.resolve("capes").resolve(capePath)));
             boolean expectedSkinExists = !skinEnabled
                     || (skinPath != null && !skinPath.isBlank() && Files.isRegularFile(CONFIG_DIR.resolve("skins").resolve(skinPath)));
-            if (!force && versionedSyncId.equals(cosmeticsSyncId) && expectedCapeExists && expectedSkinExists) {
+            if (!force && prevXmasUnlocked == nextXmasUnlocked && versionedSyncId.equals(cosmeticsSyncId) && expectedCapeExists && expectedSkinExists) {
                 return;
             }
             String prevCapePath = capePath;
@@ -1173,6 +1219,11 @@ public final class ConfigManager {
                             if (s3 != null) s3.setValue(proCosmetic3d);
                         } else {
                             applyProCosmeticsFromModule(pcMod);
+                            if (!LauncherGuard.isPremium() && !isCosmetic3dAllowed(proCosmetic3d)) {
+                                Setting s3 = pcMod.setting("cosmetic3d");
+                                if (s3 != null) s3.setValue(0);
+                                pcMod.setEnabled(false);
+                            }
                         }
                     } else if ((LauncherGuard.isPremium() && (proElytraSync || proCosmetic3d > 0 || proPopEffect > 0 || proHitColorEnabled || proGlintEnabled))
                             || (!LauncherGuard.isPremium() && isCosmetic3dAllowed(proCosmetic3d))) {
@@ -1181,6 +1232,9 @@ public final class ConfigManager {
                         if (s3 != null) s3.setValue(proCosmetic3d);
                     } else {
                         resetProCosmetics();
+                        Setting s3 = pcMod.setting("cosmetic3d");
+                        if (s3 != null) s3.setValue(0);
+                        pcMod.setEnabled(false);
                     }
                 }
                 Module mmMod = ModuleManager.get("custom_main_menu");

@@ -172,6 +172,10 @@ class ConfigManager:
             "close_button_behavior": "tray",
             "active_account": "",
             "accounts": {},
+            "christmas_hat_unlocked": False,
+            "christmas_promo_dismissed_forever": False,
+            "christmas_promo_last_shown": 0,
+            "launcher_open_count": 0,
         }
 
     # ------------------------------------------------------------------ keyring helpers
@@ -218,7 +222,7 @@ class ConfigManager:
             return False
         return any(
             isinstance(acc, dict)
-            and acc.get("type") == "ms"
+            and acc.get("type") in ("ms", "microsoft")
             and any(not acc.get(f) for f in self.SECRET_FIELDS)
             for acc in accounts.values()
         )
@@ -235,7 +239,7 @@ class ConfigManager:
                 self._secrets_hydrated = True
                 return
             for acc_id, acc in accounts.items():
-                if not isinstance(acc, dict) or acc.get("type") != "ms":
+                if not isinstance(acc, dict) or acc.get("type") not in ("ms", "microsoft"):
                     continue
                 for field in self.SECRET_FIELDS:
                     if not acc.get(field):
@@ -332,17 +336,17 @@ class ConfigManager:
                 if not isinstance(accounts, dict):
                     accounts = {}
                     payload["accounts"] = accounts
-                has_ms = any(isinstance(a, dict) and a.get("type") == "ms" for a in accounts.values())
+                has_ms = any(isinstance(a, dict) and a.get("type") in ("ms", "microsoft") for a in accounts.values())
                 removed_accs = self._known_accounts - set(accounts.keys())
 
                 if (has_ms or removed_accs) and _get_keyring() is not None:
                     for acc_id, acc in accounts.items():
-                        if not isinstance(acc, dict) or acc.get("type") != "ms":
+                        if not isinstance(acc, dict) or acc.get("type") not in ("ms", "microsoft"):
                             continue
                         for field in self.SECRET_FIELDS:
                             value = acc.get(field)
-                            if value and self._kr_store(acc_id, field, value):
-                                acc[field] = ""  # secret lives in the OS vault, not in the JSON file
+                            if value and self._kr_store(acc_id, field, value) and self._kr_fetch(acc_id, field) == value:
+                                acc[field] = ""  # secret verified in OS vault before blanking JSON copy
                     for removed in removed_accs:
                         self._kr_forget(removed)
                     self._known_accounts = set(accounts.keys())

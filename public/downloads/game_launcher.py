@@ -354,14 +354,8 @@ def sync_cosmetics_to_instance(instance_dir: str, account: dict = None, cfg_data
         nt_gold_name = bool(cfg_data.get("pro_nametag_gold_name", True))
         nt_chroma = bool(cfg_data.get("pro_nametag_chroma", False))
 
-        # 4. PRO-Only In-Game Cosmetics Studio Sync (Santa Hat is free Dec 1 - Jan 2; all other PRO FX/cosmetics stay locked)
-        try:
-            from core.theme_manager import ThemeManager
-            xmas_free = bool(ThemeManager.is_christmas_free_window())
-        except Exception:
-            import datetime
-            _d = datetime.date.today()
-            xmas_free = bool(_d.month == 12 or (_d.month == 1 and _d.day <= 2))
+        # 4. PRO-Only In-Game Cosmetics Studio Sync (Santa Hat unlocks permanently via GitHub Star promo; other PRO FX stay locked)
+        xmas_unlocked = bool(cfg_data.get("christmas_hat_unlocked", False))
 
         pro_elytra = bool(is_premium and cfg_data.get("pro_elytra_sync", True))
         raw_cos3d = str(cfg_data.get("pro_cosmetic_3d", "None") or "None")
@@ -372,7 +366,7 @@ def sync_cosmetics_to_instance(instance_dir: str, account: dict = None, cfg_data
                 else "None"
             )
         else:
-            pro_cos3d = "Santa Hat" if (xmas_free and raw_cos3d == "Santa Hat") else "None"
+            pro_cos3d = "Santa Hat" if (xmas_unlocked and raw_cos3d == "Santa Hat") else "None"
         pro_cos_col = int(cfg_data.get("pro_cosmetic_color", 0xFFF59E0B) if is_premium else 0xFFF59E0B) & 0xFFFFFFFF
         pro_pop_fx = str(cfg_data.get("pro_pop_effect", "None") or "None") if is_premium else "None"
         if pro_pop_fx not in ("None", "Lightning Strike", "Firework Burst", "Ember Vortex", "Chroma Confetti"):
@@ -384,10 +378,10 @@ def sync_cosmetics_to_instance(instance_dir: str, account: dict = None, cfg_data
         pro_glint_chroma = bool(is_premium and cfg_data.get("pro_glint_chroma", False))
 
         sync_payload = (
-            f"v2|{acct_type}|{player_name}|{int(skin_enabled)}|{skin_variant}|{skin_sha}|0|"
+            f"v3|{acct_type}|{player_name}|{int(skin_enabled)}|{skin_variant}|{skin_sha}|0|"
             f"{int(cape_ok)}|{cape_fname}|{cape_sha}|"
             f"{int(nt_custom)}|{nt_style}|{nt_tag}|{int(nt_show_text)}|{int(nt_crown)}|{int(nt_gold_name)}|{int(nt_chroma)}|"
-            f"{int(is_premium)}|{int(pro_elytra)}|{pro_cos3d}|{pro_cos_col:08x}|{pro_pop_fx}|"
+            f"{int(is_premium)}|{int(xmas_unlocked)}|{int(pro_elytra)}|{pro_cos3d}|{pro_cos_col:08x}|{pro_pop_fx}|"
             f"{int(pro_hit_on)}|{pro_hit_col:08x}|{int(pro_glint_on)}|{pro_glint_col:08x}|{int(pro_glint_chroma)}"
         )
         sync_id = hashlib.sha256(sync_payload.encode("utf-8")).hexdigest()[:24]
@@ -400,6 +394,7 @@ def sync_cosmetics_to_instance(instance_dir: str, account: dict = None, cfg_data
         data["ely_fallback_enabled"] = False
         data["custom_cape_enabled"] = cape_ok
         data["custom_cape_file"] = cape_fname if cape_ok else ""
+        data["christmas_hat_unlocked"] = xmas_unlocked
         if nt_custom:
             data["nametag"] = {
                 "customized": True,
@@ -413,11 +408,12 @@ def sync_cosmetics_to_instance(instance_dir: str, account: dict = None, cfg_data
         else:
             data.pop("nametag", None)
 
-        if is_premium or pro_cos3d == "Santa Hat":
+        if is_premium or xmas_unlocked:
             data["pro_cosmetics"] = {
                 "elytraSync": pro_elytra,
                 "cosmetic3d": pro_cos3d,
                 "cosmeticColor": pro_cos_col,
+                "christmasHatUnlocked": xmas_unlocked,
                 "popEffect": pro_pop_fx,
                 "hitColorEnabled": pro_hit_on,
                 "hitColor": pro_hit_col,
@@ -732,8 +728,12 @@ class GameLauncher:
         access_token = account.get("access_token")
         player_name = account.get("name", "Player")
 
-        if account.get("type") == "offline" or not access_token:
+        if account.get("type") == "offline":
             access_token = "0"
+        elif not access_token or str(access_token).strip() in ("", "0"):
+            raise RuntimeError(
+                "Your Microsoft session is missing or expired. Please sign in again in Settings → Accounts."
+            )
 
         launch_env, guard_jvm_props = _build_launch_handshake(
             is_premium=bool(is_premium),

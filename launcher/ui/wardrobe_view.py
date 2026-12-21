@@ -1251,11 +1251,18 @@ class _ViewModePill(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            target = "2d" if event.position().x() >= self.width() / 2.0 else "3d"
-            self.set_mode(target, emit=True)
+            self._is_pressed = True
             event.accept()
             return
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        was_pressed = getattr(self, "_is_pressed", False)
+        self._is_pressed = False
+        super().mouseReleaseEvent(event)
+        if was_pressed and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            target = "2d" if event.position().x() >= self.width() / 2.0 else "3d"
+            self.set_mode(target, emit=True)
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -1328,11 +1335,18 @@ class _PoseModePill(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            target = "pose" if event.position().x() >= self.width() / 2.0 else "walk"
-            self.set_mode(target, emit=True)
+            self._is_pressed = True
             event.accept()
             return
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        was_pressed = getattr(self, "_is_pressed", False)
+        self._is_pressed = False
+        super().mouseReleaseEvent(event)
+        if was_pressed and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            target = "pose" if event.position().x() >= self.width() / 2.0 else "walk"
+            self.set_mode(target, emit=True)
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -2082,6 +2096,12 @@ class SkinStageWidget(QWidget):
         if self._dragging:
             self._dragging = False
             self.setCursor(Qt.CursorShape.OpenHandCursor if self._view_mode == "3d" else Qt.CursorShape.ArrowCursor)
+        try:
+            grabber = QWidget.mouseGrabber()
+            if grabber is not None:
+                grabber.releaseMouse()
+        except Exception:
+            pass
         super().mouseReleaseEvent(event)
 
     # ---- 2D Helpers ----
@@ -3245,6 +3265,7 @@ class WardrobeView(QWidget):
     cosmetics_changed = pyqtSignal(str, int, bool)  # (cosmetic_3d, color_argb, elytra_sync)
     skin_changed = pyqtSignal()
     pro_feature_requested = pyqtSignal(str, str)
+    christmas_promo_requested = pyqtSignal()
 
     def __init__(
         self,
@@ -3448,6 +3469,13 @@ class WardrobeView(QWidget):
                 getattr(self, sw_attr).set_theme(t)
         if hasattr(self, "btn_pro_cos_col"):
             self._refresh_pro_color_buttons()
+        if hasattr(self, "_xmas_hat_card"):
+            _d = getattr(self._cfg, "data", {}) or {}
+            self._refresh_xmas_hat_card_ui(
+                self._is_pro(),
+                self._is_christmas_hat_unlocked(),
+                str(_d.get("pro_cosmetic_3d", "None") or "None"),
+            )
         outline_col = "rgba(15, 23, 42, 0.28)" if t.get("is_light") else "rgba(255, 255, 255, 0.34)"
         self.setStyleSheet(
             f"QWidget#pageBg {{ background: transparent; }}"
@@ -3693,6 +3721,60 @@ class WardrobeView(QWidget):
         self._pro_cos_sub.setStyleSheet("color: #94A3B8; background: transparent;")
         pl.addWidget(self._pro_cos_sub)
 
+        # Limited-time 3D Christmas Hat promo card (GitHub Star unlock)
+        self._xmas_hat_card = QFrame()
+        self._xmas_hat_card.setObjectName("xmasHatPromoCard")
+        self._xmas_hat_card.setStyleSheet(
+            "QFrame#xmasHatPromoCard { background: rgba(220, 38, 38, 0.10); "
+            "border: 1px solid rgba(248, 113, 113, 0.36); border-radius: 11px; }"
+        )
+        xh_row = QHBoxLayout(self._xmas_hat_card)
+        xh_row.setContentsMargins(12, 9, 12, 9)
+        xh_row.setSpacing(10)
+
+        self._xmas_hat_icon = QLabel()
+        self._xmas_hat_icon.setFixedSize(42, 42)
+        self._xmas_hat_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._xmas_hat_icon.setStyleSheet("background: transparent; border: none;")
+        try:
+            from ui.christmas_promo_modal import build_santa_hat_preview_pixmap
+            self._xmas_hat_icon.setPixmap(build_santa_hat_preview_pixmap(38))
+        except Exception:
+            self._xmas_hat_icon.setText("🎄")
+        xh_row.addWidget(self._xmas_hat_icon)
+
+        xh_text_col = QVBoxLayout()
+        xh_text_col.setSpacing(2)
+        xh_title_row = QHBoxLayout()
+        xh_title_row.setSpacing(6)
+        self._xmas_hat_title = QLabel("3D Christmas Hat")
+        self._xmas_hat_title.setFont(_wfont(9, 800))
+        self._xmas_hat_title.setStyleSheet("color: #F8FAFC; background: transparent; border: none;")
+        xh_title_row.addWidget(self._xmas_hat_title)
+
+        self._xmas_hat_badge = QLabel("LOCKED")
+        self._xmas_hat_badge.setFont(_wfont(7, 800))
+        xh_title_row.addWidget(self._xmas_hat_badge)
+        xh_title_row.addStretch()
+        xh_text_col.addLayout(xh_title_row)
+
+        self._xmas_hat_desc = QLabel(
+            "Limited Christmas update cosmetic — star our GitHub repo by January 23, 2027 to unlock free forever."
+        )
+        self._xmas_hat_desc.setWordWrap(True)
+        self._xmas_hat_desc.setFont(_wfont(8, 500))
+        self._xmas_hat_desc.setStyleSheet("color: #CBD5E1; background: transparent; border: none;")
+        xh_text_col.addWidget(self._xmas_hat_desc)
+        xh_row.addLayout(xh_text_col, 1)
+
+        self._btn_xmas_action = QPushButton("⭐ Star Repo to Unlock")
+        self._btn_xmas_action.setFixedHeight(32)
+        self._btn_xmas_action.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_xmas_action.setFont(_wfont(8, 800))
+        self._btn_xmas_action.clicked.connect(self._on_xmas_hat_action_clicked)
+        xh_row.addWidget(self._btn_xmas_action)
+        pl.addWidget(self._xmas_hat_card)
+
         self.chk_pro_elytra = AnimatedToggleSwitch("Animated Elytra Sync (mirror custom cape onto Elytra wings)", self._theme)
         self.chk_pro_elytra.setFont(_wfont(9, 700))
         self.chk_pro_elytra.toggled.connect(lambda _c: self._on_pro_cosmetic_edited())
@@ -3821,14 +3903,119 @@ class WardrobeView(QWidget):
         self._render_official_capes(self._official_capes)
         self.stage.update()
 
-    def _is_christmas_free(self) -> bool:
+    def _is_christmas_hat_unlocked(self) -> bool:
+        data = getattr(self._cfg, "data", {}) or {}
+        return bool(data.get("christmas_hat_unlocked", False))
+
+    @staticmethod
+    def _is_santa_hat_offer_active() -> bool:
         try:
-            from core.theme_manager import ThemeManager
-            return bool(ThemeManager.is_christmas_free_window())
+            from ui.christmas_promo_modal import is_santa_hat_offer_active
+            return bool(is_santa_hat_offer_active())
         except Exception:
             import datetime
-            d = datetime.date.today()
-            return bool(d.month == 12 or (d.month == 1 and d.day <= 2))
+            return datetime.date.today() <= datetime.date(2027, 1, 23)
+
+    @staticmethod
+    def _santa_hat_end_label() -> str:
+        try:
+            from ui.christmas_promo_modal import SANTA_HAT_OFFER_END_LABEL
+            return str(SANTA_HAT_OFFER_END_LABEL)
+        except Exception:
+            return "January 23, 2027"
+
+    def _on_xmas_hat_action_clicked(self) -> None:
+        if self._is_christmas_hat_unlocked() or self._is_pro():
+            idx = self.pro_cos3d_cb.findData("Santa Hat")
+            if idx >= 0:
+                if self.pro_cos3d_cb.currentIndex() == idx:
+                    # Toggle off if already equipped
+                    none_idx = self.pro_cos3d_cb.findData("None")
+                    self.pro_cos3d_cb.setCurrentIndex(none_idx if none_idx >= 0 else 0)
+                else:
+                    self.pro_cos3d_cb.setCurrentIndex(idx)
+            return
+        if not self._is_santa_hat_offer_active():
+            return
+        self.christmas_promo_requested.emit()
+
+    def _refresh_xmas_hat_card_ui(self, is_pro: bool, is_xmas_unlocked: bool, active_c3d: str) -> None:
+        if not hasattr(self, "_xmas_hat_card"):
+            return
+        unlocked = bool(is_pro or is_xmas_unlocked)
+        is_dark = not bool(self._theme.get("is_light", False)) if isinstance(self._theme, dict) else True
+        title_col = "#F8FAFC" if is_dark else "#0F172A"
+        desc_col = "#CBD5E1" if is_dark else "#475569"
+        self._xmas_hat_title.setStyleSheet(f"color: {title_col}; background: transparent; border: none;")
+        self._xmas_hat_desc.setStyleSheet(f"color: {desc_col}; background: transparent; border: none;")
+
+        if unlocked:
+            self._xmas_hat_card.setStyleSheet(
+                "QFrame#xmasHatPromoCard { background: rgba(16, 185, 129, 0.10); "
+                "border: 1px solid rgba(16, 185, 129, 0.38); border-radius: 11px; }"
+            )
+            self._xmas_hat_badge.setText("UNLOCKED")
+            self._xmas_hat_badge.setStyleSheet(
+                "color: #10B981; background: rgba(16, 185, 129, 0.16); "
+                "border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 5px; padding: 1px 6px;"
+            )
+            self._xmas_hat_desc.setText("Unlocked! Works in both the Launcher preview and in-game.")
+            self._btn_xmas_action.setEnabled(True)
+            if active_c3d == "Santa Hat":
+                self._btn_xmas_action.setText("Equipped ✓")
+                self._btn_xmas_action.setStyleSheet(
+                    "QPushButton { background: rgba(16, 185, 129, 0.22); color: #10B981; "
+                    "border: 1px solid rgba(16, 185, 129, 0.55); border-radius: 8px; padding: 0px 12px; }"
+                    "QPushButton:hover { background: rgba(16, 185, 129, 0.32); }"
+                )
+            else:
+                self._btn_xmas_action.setText("Equip 3D Hat")
+                self._btn_xmas_action.setStyleSheet(
+                    "QPushButton { background: #10B981; color: #052E16; "
+                    "border: none; border-radius: 8px; padding: 0px 12px; }"
+                    "QPushButton:hover { background: #34D399; }"
+                )
+        elif self._is_santa_hat_offer_active():
+            end_lbl = self._santa_hat_end_label()
+            self._xmas_hat_card.setStyleSheet(
+                "QFrame#xmasHatPromoCard { background: rgba(220, 38, 38, 0.10); "
+                "border: 1px solid rgba(248, 113, 113, 0.38); border-radius: 11px; }"
+            )
+            self._xmas_hat_badge.setText(f"ENDS {end_lbl.upper()}")
+            self._xmas_hat_badge.setStyleSheet(
+                "color: #FDE68A; background: rgba(220, 38, 38, 0.24); "
+                "border: 1px solid rgba(248, 113, 113, 0.52); border-radius: 5px; padding: 1px 6px;"
+            )
+            self._xmas_hat_desc.setText(
+                f"Limited holiday cosmetic — star our GitHub repo by {end_lbl} to unlock free forever."
+            )
+            self._btn_xmas_action.setEnabled(True)
+            self._btn_xmas_action.setText("⭐ Star Repo to Unlock")
+            self._btn_xmas_action.setStyleSheet(
+                "QPushButton { background: #F59E0B; color: #0F172A; "
+                "border: none; border-radius: 8px; padding: 0px 12px; }"
+                "QPushButton:hover { background: #FBBF24; }"
+            )
+        else:
+            end_lbl = self._santa_hat_end_label()
+            self._xmas_hat_card.setStyleSheet(
+                "QFrame#xmasHatPromoCard { background: rgba(148, 163, 184, 0.08); "
+                "border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 11px; }"
+            )
+            self._xmas_hat_badge.setText("OFFER ENDED")
+            self._xmas_hat_badge.setStyleSheet(
+                "color: #CBD5E1; background: rgba(100, 116, 139, 0.22); "
+                "border: 1px solid rgba(148, 163, 184, 0.42); border-radius: 5px; padding: 1px 6px;"
+            )
+            self._xmas_hat_desc.setText(
+                f"The GitHub star unlock offer ended on {end_lbl}. Existing unlocks remain active forever."
+            )
+            self._btn_xmas_action.setEnabled(False)
+            self._btn_xmas_action.setText("Offer Ended")
+            self._btn_xmas_action.setStyleSheet(
+                "QPushButton { background: rgba(100, 116, 139, 0.26); color: #94A3B8; "
+                "border: 1px solid rgba(148, 163, 184, 0.30); border-radius: 8px; padding: 0px 12px; }"
+            )
 
     def _reload_pro_cosmetics_ui(self) -> None:
         """Load PRO In-Game Cosmetics Studio controls cleanly without triggering recursive saves."""
@@ -3838,7 +4025,7 @@ class WardrobeView(QWidget):
         try:
             data = getattr(self._cfg, "data", {}) or {}
             is_pro = self._is_pro()
-            is_xmas_free = self._is_christmas_free()
+            is_xmas_unlocked = self._is_christmas_hat_unlocked()
             ely = bool(data.get("pro_elytra_sync", True))
             c3d = str(data.get("pro_cosmetic_3d", "None") or "None")
             if c3d not in ("None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion", "Santa Hat"):
@@ -3854,9 +4041,20 @@ class WardrobeView(QWidget):
             lock_pm = _build_lock_pixmap("#F59E0B", 15)
             self.pro_cos3d_cb.clear()
             for opt in ("None", "Halo", "Royal Crown", "Dragon Wings", "Angel Wings", "Shoulder Companion", "Santa Hat"):
-                locked_opt = (not is_pro) and (opt != "None") and not (is_xmas_free and opt == "Santa Hat")
+                if opt == "Santa Hat":
+                    locked_opt = (not is_pro) and (not is_xmas_unlocked)
+                    if locked_opt:
+                        if self._is_santa_hat_offer_active():
+                            lbl = f"{opt} (Star Repo by Jan 23, 2027)"
+                        else:
+                            lbl = f"{opt} (Offer Ended Jan 23, 2027)"
+                    else:
+                        lbl = opt
+                else:
+                    locked_opt = (not is_pro) and (opt != "None")
+                    lbl = f"{opt} (PRO Locked)" if locked_opt else opt
                 self.pro_cos3d_cb.addItem(
-                    f"{opt} (PRO Locked)" if locked_opt else opt,
+                    lbl,
                     opt,
                     icon=(lock_pm if locked_opt else None),
                 )
@@ -3870,7 +4068,7 @@ class WardrobeView(QWidget):
                 )
 
             self.chk_pro_elytra.setChecked(ely if is_pro else False)
-            target_c3d = c3d if (is_pro or (is_xmas_free and c3d == "Santa Hat")) else "None"
+            target_c3d = c3d if (is_pro or (is_xmas_unlocked and c3d == "Santa Hat")) else "None"
             ci = self.pro_cos3d_cb.findData(target_c3d)
             self.pro_cos3d_cb.setCurrentIndex(ci if ci >= 0 else 0)
             target_fx = pop_fx if is_pro else "None"
@@ -3886,6 +4084,8 @@ class WardrobeView(QWidget):
                 _btn.setIcon(QIcon() if is_pro else QIcon(lock_pm))
                 _btn.setIconSize(QSize(14, 14))
 
+            self._refresh_xmas_hat_card_ui(is_pro, is_xmas_unlocked, target_c3d)
+
             if is_pro:
                 self._pro_cos_badge.setText("PRO ACTIVE")
                 self._pro_cos_badge.setStyleSheet(
@@ -3897,14 +4097,14 @@ class WardrobeView(QWidget):
                 )
                 self.stage.set_pro_cosmetics_preview(c3d, c_col, ely)
                 self.cosmetics_changed.emit(c3d, c_col, ely)
-            elif is_xmas_free:
-                self._pro_cos_badge.setText("SANTA HAT FREE")
+            elif is_xmas_unlocked:
+                self._pro_cos_badge.setText("SANTA HAT UNLOCKED")
                 self._pro_cos_badge.setStyleSheet(
                     "color: #FDE68A; background: rgba(225, 29, 72, 0.22); "
                     "border: 1px solid rgba(225, 29, 72, 0.52); border-radius: 7px; padding: 3px 9px;"
                 )
                 self._pro_cos_sub.setText(
-                    "Holiday Gift: 3D Santa Hat is unlocked free for everyone through Jan 2 (works in Launcher & In-Game)! Other 3D cosmetics, Elytra sync & FX require LowCore PRO."
+                    "Your 3D Christmas Hat is unlocked forever (works in Launcher & In-Game)! Other 3D cosmetics, Elytra sync & FX require LowCore PRO."
                 )
                 free_c3d = "Santa Hat" if c3d == "Santa Hat" else "None"
                 self.stage.set_pro_cosmetics_preview(free_c3d, c_col, False)
@@ -3915,9 +4115,14 @@ class WardrobeView(QWidget):
                     "color: #F59E0B; background: rgba(245, 158, 11, 0.14); "
                     "border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 7px; padding: 3px 9px;"
                 )
-                self._pro_cos_sub.setText(
-                    "Requires LowCore PRO to sync in-game. Static capes & the Zero-Lag Replay Vault stay Free for everyone."
-                )
+                if self._is_santa_hat_offer_active():
+                    self._pro_cos_sub.setText(
+                        f"Star our GitHub repo by {self._santa_hat_end_label()} to unlock the 3D Christmas Hat free forever! Other 3D cosmetics, Elytra sync & FX require LowCore PRO."
+                    )
+                else:
+                    self._pro_cos_sub.setText(
+                        f"The 3D Christmas Hat offer ended on {self._santa_hat_end_label()}. 3D cosmetics, Elytra sync & FX require LowCore PRO."
+                    )
                 self.stage.set_pro_cosmetics_preview("None", c_col, False)
                 self.cosmetics_changed.emit("None", c_col, False)
 
@@ -3969,10 +4174,15 @@ class WardrobeView(QWidget):
         if getattr(self, "_pro_ui_loading", False):
             return
         is_pro = self._is_pro()
-        is_xmas_free = self._is_christmas_free()
+        is_xmas_unlocked = self._is_christmas_hat_unlocked()
         chosen_cos = str(self.pro_cos3d_cb.currentData() or self.pro_cos3d_cb.currentText() or "None")
         chosen_fx = str(self.pro_pop_fx_cb.currentData() or self.pro_pop_fx_cb.currentText() or "None")
         if not is_pro:
+            if chosen_cos == "Santa Hat" and not is_xmas_unlocked:
+                self._reload_pro_cosmetics_ui()
+                if self._is_santa_hat_offer_active():
+                    self.christmas_promo_requested.emit()
+                return
             tried_pro_control = (
                 bool(self.chk_pro_elytra.isChecked())
                 or chosen_fx != "None"
@@ -3980,25 +4190,25 @@ class WardrobeView(QWidget):
                 or bool(self.chk_pro_glint.isChecked())
                 or bool(self.chk_pro_glint_chroma.isChecked())
                 or (chosen_cos not in ("None", "Santa Hat"))
-                or (chosen_cos == "Santa Hat" and not is_xmas_free)
             )
             if tried_pro_control:
                 self._reload_pro_cosmetics_ui()
                 self.pro_feature_requested.emit(
                     "In-Game Cosmetics Studio",
                     (
-                        "Animated Elytra Sync, 3D Halo/Crown/Wings, Kill & Totem Pop FX, Hit Tint, and Chroma Glint require LowCore Pro (the 3D Santa Hat stays Free through Jan 2)."
-                        if is_xmas_free
+                        "Animated Elytra Sync, 3D Halo/Crown/Wings, Kill & Totem Pop FX, Hit Tint, and Chroma Glint require LowCore Pro (your 3D Christmas Hat stays unlocked forever)."
+                        if is_xmas_unlocked
                         else "Animated Elytra Sync, 3D Cosmetics, Kill & Totem Pop FX, Hit Tint, and Chroma Glint require LowCore Pro."
                     ),
                 )
                 return
-            self._cfg.data["pro_cosmetic_3d"] = chosen_cos if is_xmas_free else "None"
+            self._cfg.data["pro_cosmetic_3d"] = chosen_cos if is_xmas_unlocked else "None"
             self._save_cfg()
             c_col = int(self._cfg.data.get("pro_cosmetic_color", 0xFFF59E0B)) & 0xFFFFFFFF
             eff_cos = self._cfg.data["pro_cosmetic_3d"]
             self.stage.set_pro_cosmetics_preview(eff_cos, c_col, False)
             self.cosmetics_changed.emit(eff_cos, c_col, False)
+            self._refresh_xmas_hat_card_ui(False, is_xmas_unlocked, eff_cos)
             inst = self._get_instance()
             inst_path = inst.get("path", "") if isinstance(inst, dict) else ""
             acc = self._get_account()
@@ -4033,6 +4243,7 @@ class WardrobeView(QWidget):
         self._cfg.data["pro_glint_enabled"] = bool(self.chk_pro_glint.isChecked())
         self._cfg.data["pro_glint_chroma"] = bool(self.chk_pro_glint_chroma.isChecked())
         self._save_cfg()
+        self._refresh_xmas_hat_card_ui(True, is_xmas_unlocked, chosen_cos)
 
         c_col = int(self._cfg.data.get("pro_cosmetic_color", 0xFFF59E0B)) & 0xFFFFFFFF
         self.stage.set_pro_cosmetics_preview(

@@ -475,7 +475,7 @@ class ThemeManager:
 
     @classmethod
     def should_use_christmas_logo(cls, theme_name: str = "", today=None) -> bool:
-        return bool(cls.is_christmas_free_window(today) or theme_name == "Christmas")
+        return str(theme_name or "").strip() == "Christmas"
 
     @classmethod
     def get_theme_names(cls, unlocked=None, include_premium: bool = False, today=None) -> list:

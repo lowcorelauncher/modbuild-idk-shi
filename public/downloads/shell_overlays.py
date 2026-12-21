@@ -46,11 +46,13 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -135,6 +137,8 @@ class ShellBorderOverlay(QWidget):
         self._border_region = QRegion()
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setEnabled(False)
 
     def _rebuild_border_region(self) -> None:
         w, h = self.width(), self.height()
@@ -230,6 +234,8 @@ class ChristmasLightsOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setEnabled(False)
         self._timer = QTimer(self)
         self._timer.setInterval(180)
         self._timer.timeout.connect(self._on_tick)
@@ -659,6 +665,37 @@ def has_active_dropdown_popup() -> bool:
     return False
 
 
+def release_stuck_mouse_state(owner_win: Any = None, release_win32_capture: bool = False) -> None:
+    """Release any leftover mouse grab, override cursor, or resize drag without hijacking normal clicks."""
+    try:
+        grabber = QWidget.mouseGrabber()
+        if grabber is not None:
+            grabber.releaseMouse()
+    except Exception:
+        pass
+    try:
+        while QApplication.overrideCursor() is not None:
+            QApplication.restoreOverrideCursor()
+    except Exception:
+        pass
+    if release_win32_capture and sys.platform == "win32":
+        try:
+            ctypes.windll.user32.ReleaseCapture()
+        except Exception:
+            pass
+    for p in list(_ACTIVE_DROPDOWN_POPUPS):
+        try:
+            if p is None or not p.isVisible():
+                p._remove_global_filter()
+        except Exception:
+            pass
+    if owner_win is not None and hasattr(owner_win, "_cancel_window_resize_drag"):
+        try:
+            owner_win._cancel_window_resize_drag()
+        except Exception:
+            pass
+
+
 class _AnimatedDropdownPopup(QFrame):
     """Frameless rounded translucent dropdown popup with smooth slide-down expansion."""
 
@@ -681,6 +718,8 @@ class _AnimatedDropdownPopup(QFrame):
         self._buttons: List[QPushButton] = []
         self._filter_installed = False
         self._closed_emitted = False
+        self._cleaned_up = False
+        self._closed_via_pick = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -796,8 +835,19 @@ class _AnimatedDropdownPopup(QFrame):
             self._filter_installed = False
 
     def _pick(self, idx: int) -> None:
-        self.item_selected.emit(idx)
+        # Close popup and release any mouse grab BEFORE invoking callbacks that may switch tabs/views.
+        # Mark _closed_via_pick so owner delays deleteLater() until after item_selected emits.
+        self._closed_via_pick = True
+        self._cleanup_popup_state()
         self.close()
+
+        def _deliver(pop_ref=self, i=idx) -> None:
+            try:
+                pop_ref.item_selected.emit(i)
+            except RuntimeError:
+                pass
+
+        QTimer.singleShot(0, _deliver)
 
     def _clear_host_resize_drag(self) -> None:
         try:
@@ -835,52 +885,49 @@ class _AnimatedDropdownPopup(QFrame):
             if QApplication.activePopupWidget() is not None or has_active_dropdown_popup():
                 return
             try:
-                mg = QWidget.mouseGrabber()
-                if mg is not None:
-                    mg.releaseMouse()
+                while QApplication.overrideCursor() is not None:
+                    QApplication.restoreOverrideCursor()
             except Exception:
                 pass
-            while QApplication.overrideCursor() is not None:
-                QApplication.restoreOverrideCursor()
-
-            gpos = QCursor.pos()
-            hovered = QApplication.widgetAt(gpos)
-            target_shape = cls._resolve_target_cursor_shape(hovered)
-
-            if sys.platform == "win32":
-                try:
-                    user32 = ctypes.windll.user32
-                    user32.ReleaseCapture()
-                    idc = 32512  # IDC_ARROW
-                    if target_shape == Qt.CursorShape.PointingHandCursor:
-                        idc = 32649  # IDC_HAND
-                    elif target_shape == Qt.CursorShape.IBeamCursor:
-                        idc = 32513  # IDC_IBEAM
-                    hcur = user32.LoadCursorW(0, idc)
-                    if hcur:
-                        user32.SetCursor(hcur)
-                except Exception:
-                    pass
-
-            QApplication.setOverrideCursor(target_shape)
-            QApplication.restoreOverrideCursor()
             if owner_win is not None and hasattr(owner_win, "_refresh_cursor_after_popup"):
                 owner_win._refresh_cursor_after_popup()
+            elif owner_win is not None:
+                try:
+                    owner_win.setCursor(Qt.CursorShape.ArrowCursor)
+                except Exception:
+                    pass
+            # Only force Win32 IDC_ARROW when cursor is NOT over an interactive child;
+            # never call SetCursor(IDC_HAND) or overwrite owner_win's base cursor with Hand.
+            if sys.platform == "win32":
+                try:
+                    hovered = QApplication.widgetAt(QCursor.pos())
+                    target_shape = cls._resolve_target_cursor_shape(hovered)
+                    if target_shape == Qt.CursorShape.ArrowCursor:
+                        user32 = ctypes.windll.user32
+                        hcur = user32.LoadCursorW(0, 32512)  # IDC_ARROW
+                        if hcur:
+                            user32.SetCursor(hcur)
+                except Exception:
+                    pass
         except Exception:
             pass
 
     def _cleanup_popup_state(self) -> None:
         self._remove_global_filter()
+        if getattr(self, "_cleaned_up", False):
+            return
+        self._cleaned_up = True
         if self._open_anim is not None:
             try:
                 self._open_anim.stop()
             except Exception:
                 pass
             self._open_anim = None
+        # Only release a mouse grab if it belongs to this popup so clicking another button isn't disrupted.
         try:
-            mg = QWidget.mouseGrabber()
-            if mg is not None and (mg is self or self.isAncestorOf(mg)):
-                mg.releaseMouse()
+            grabber = QWidget.mouseGrabber()
+            if grabber is not None and (grabber is self or self.isAncestorOf(grabber)):
+                grabber.releaseMouse()
         except Exception:
             pass
         for b in self._buttons:
@@ -898,6 +945,10 @@ class _AnimatedDropdownPopup(QFrame):
                 self._owner._last_close_ts = time.monotonic()
                 if hasattr(self._owner, "setDown"):
                     self._owner.setDown(False)
+                if hasattr(self._owner, "_pressed"):
+                    self._owner._pressed = False
+                if hasattr(self._owner, "_is_pressed"):
+                    self._owner._is_pressed = False
                 inside = self._owner.rect().contains(self._owner.mapFromGlobal(QCursor.pos()))
                 if not inside and hasattr(self._owner, "_hover"):
                     if hasattr(self._owner, "_hover_anim"):
@@ -918,10 +969,11 @@ class _AnimatedDropdownPopup(QFrame):
             owner_win = None
         self._restore_cursor_after_popup(owner_win)
         QTimer.singleShot(0, lambda ow=owner_win: self._restore_cursor_after_popup(ow))
-        QTimer.singleShot(35, lambda ow=owner_win: self._restore_cursor_after_popup(ow))
 
     def open_animated(self, anchor_global: QPoint, width: int, target_h: int) -> None:
         self._closed_emitted = False
+        self._cleaned_up = False
+        self._closed_via_pick = False
         self._clear_host_resize_drag()
         screen = QApplication.screenAt(anchor_global) or QApplication.primaryScreen()
         avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
@@ -967,6 +1019,7 @@ class _AnimatedDropdownPopup(QFrame):
     def eventFilter(self, watched: Any, event: Any) -> bool:
         try:
             if not self.isVisible():
+                self._remove_global_filter()
                 return False
             et = event.type()
             if et in (QEvent.Type.MouseButtonPress, QEvent.Type.NonClientAreaMouseButtonPress):
@@ -1167,12 +1220,22 @@ class AnimatedDropdown(QPushButton):
         except Exception:
             pass
 
+    def _on_popup_item_picked(self, idx: int, pop: Optional[_AnimatedDropdownPopup]) -> None:
+        try:
+            self.setCurrentIndex(idx)
+        finally:
+            if pop is not None:
+                try:
+                    pop.deleteLater()
+                except RuntimeError:
+                    pass
+
     def _on_popup_closed(self) -> None:
         self._animate_chevron(False)
         self.setDown(False)
         pop = self._popup
         self._popup = None
-        if pop is not None:
+        if pop is not None and not getattr(pop, "_closed_via_pick", False):
             try:
                 pop.deleteLater()
             except Exception:
@@ -1202,6 +1265,10 @@ class AnimatedDropdown(QPushButton):
                 return
         super().mousePressEvent(event)
 
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        super().mouseReleaseEvent(event)
+        self.setDown(False)
+
     def _toggle_popup(self) -> None:
         self._clear_host_resize_drag()
         if not self._items:
@@ -1217,7 +1284,7 @@ class AnimatedDropdown(QPushButton):
             self.setDown(False)
             return
         pop = _AnimatedDropdownPopup(self._theme, self)
-        pop.item_selected.connect(self.setCurrentIndex)
+        pop.item_selected.connect(lambda i, p=pop: self._on_popup_item_picked(i, p))
         pop.closed.connect(self._on_popup_closed)
         target_h = pop.populate(self._items, self._idx, self._theme)
         self._popup = pop
@@ -1460,6 +1527,8 @@ class InAppModalOverlay(QWidget):
         self._cached_card_h = 0
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setEnabled(False)
         self.hide()
 
         self._card = QFrame(self)
@@ -1547,6 +1616,8 @@ class InAppModalOverlay(QWidget):
 
     def _on_anim_done(self) -> None:
         if self._closing:
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self.setEnabled(False)
             self.hide()
             self._closing = False
             self._clear_card()
@@ -1557,6 +1628,8 @@ class InAppModalOverlay(QWidget):
         self._card.setMinimumWidth(min_w)
         self._card.setMaximumWidth(max_w)
         self._position_card()
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setEnabled(True)
         self.show()
         self.raise_()
         self._anim.stop()
@@ -1566,8 +1639,15 @@ class InAppModalOverlay(QWidget):
 
     def dismiss(self) -> None:
         if not self.isVisible() or self._closing:
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            self.setEnabled(False)
+            self.hide()
             return
         self._closing = True
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setEnabled(False)
+        release_stuck_mouse_state(self.window(), release_win32_capture=False)
+        self._anim.stop()
         cb = self._dismiss_cb
         self._dismiss_cb = None
         if cb:
@@ -1575,8 +1655,15 @@ class InAppModalOverlay(QWidget):
                 cb()
             except Exception:
                 pass
-        self._anim.stop()
-        self._anim.setStartValue(self._dim_alpha / 0.62 if self._dim_alpha > 0 else 1.0)
+        # If the callback re-opened a new modal, do NOT fade out or hide the new modal
+        if not self._closing:
+            return
+        if self._dim_alpha <= 0.01:
+            self.hide()
+            self._closing = False
+            self._clear_card()
+            return
+        self._anim.setStartValue(self._dim_alpha / 0.62)
         self._anim.setEndValue(0.0)
         self._anim.start()
 
@@ -2309,6 +2396,8 @@ class NotificationsDrawer(QFrame):
         self._anim: Optional[QPropertyAnimation] = None
         self.setObjectName("notifDrawer")
         self.setFixedWidth(380)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setEnabled(False)
         self.hide()
 
         lay = QVBoxLayout(self)
@@ -2434,6 +2523,8 @@ class NotificationsDrawer(QFrame):
         end_pos = QPoint(x, 62)
         start_pos = QPoint(x, 48)
         self.move(start_pos)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setEnabled(True)
         self.show()
         self.raise_()
 
@@ -2451,6 +2542,8 @@ class NotificationsDrawer(QFrame):
         anim.start()
 
     def close_drawer(self) -> None:
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setEnabled(False)
         if self.isVisible():
             self.hide()
 
@@ -2470,6 +2563,9 @@ class InAppToast(QFrame):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.hide)
         self.setObjectName("inAppToast")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setEnabled(False)
         self.hide()
 
         lay = QHBoxLayout(self)
@@ -2568,6 +2664,8 @@ class LagSlayerOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setEnabled(False)
         sp = self.sizePolicy()
         sp.setRetainSizeWhenHidden(True)
         self.setSizePolicy(sp)
@@ -2768,5 +2866,553 @@ class LagSlayerOverlay(QWidget):
             p.drawText(txt_r, Qt.AlignmentFlag.AlignCenter, self._subtitle)
 
         p.end()
+
+
+# ---------------------------------------------------------------------------
+# Contact Us Vector Speech-Bubble Callout (100% watermark-free QPainter)
+# ---------------------------------------------------------------------------
+
+
+class ContactUsCalloutBubble(QWidget):
+    """Crisp dark-themed vector callout with TOP triangle pointer targeting Contact Us."""
+
+    yes_clicked = pyqtSignal(bool)       # emits is_dev_test
+    no_clicked = pyqtSignal(bool)        # emits is_dev_test
+    dismissed = pyqtSignal(bool)         # emits is_dev_test
+
+    _POINTER_H = 11
+    _POINTER_HALF_W = 10
+    _RADIUS = 13
+
+    def __init__(self, theme: Dict[str, Any], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._theme = _merge_theme(theme)
+        self._pointer_x: int = 160
+        self._is_dev_test: bool = False
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFixedSize(318, 128)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, self._POINTER_H + 12, 14, 14)
+        root.setSpacing(8)
+
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        top_row.setSpacing(8)
+
+        self._arrow_holder = QWidget(self)
+        self._arrow_holder.setFixedSize(26, 26)
+        self._arrow_holder.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        top_row.addWidget(self._arrow_holder, 0, Qt.AlignmentFlag.AlignTop)
+
+        self._msg_lbl = QLabel("Got an issue with LowCore? Ask for help here.", self)
+        self._msg_lbl.setWordWrap(True)
+        self._msg_lbl.setFont(_sfont(9, 700))
+        self._msg_lbl.setStyleSheet("background: transparent;")
+        top_row.addWidget(self._msg_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        self._close_btn = QPushButton("✕", self)
+        self._close_btn.setFixedSize(24, 24)
+        self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._close_btn.setToolTip("Close")
+        self._close_btn.clicked.connect(self._on_close)
+        top_row.addWidget(self._close_btn, 0, Qt.AlignmentFlag.AlignTop)
+
+        root.addLayout(top_row, 1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(34, 0, 0, 0)
+        btn_row.setSpacing(8)
+
+        self._yes_btn = QPushButton("Yes", self)
+        self._yes_btn.setFixedHeight(30)
+        self._yes_btn.setMinimumWidth(72)
+        self._yes_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._yes_btn.clicked.connect(self._on_yes)
+        btn_row.addWidget(self._yes_btn)
+
+        self._no_btn = QPushButton("No", self)
+        self._no_btn.setFixedHeight(30)
+        self._no_btn.setMinimumWidth(64)
+        self._no_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._no_btn.clicked.connect(self._on_no)
+        btn_row.addWidget(self._no_btn)
+
+        btn_row.addStretch(1)
+        root.addLayout(btn_row)
+
+        self.set_theme(self._theme)
+        self.setEnabled(False)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.hide()
+
+    def set_theme(self, theme: Dict[str, Any]) -> None:
+        self._theme = _merge_theme(theme)
+        t = self._theme
+        ac = t["accent"]
+        ink = _ink(ac)
+        self._msg_lbl.setStyleSheet(f"color: {t['text']}; background: transparent;")
+        self._close_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {t['text_sub']}; border: 1px solid transparent; "
+            f"border-radius: 7px; font-weight: 800; font-size: 11px; padding: 0; }}"
+            f"QPushButton:hover {{ background: {_rgba(t['text'], 0.10)}; color: {t['text']}; }}"
+        )
+        self._yes_btn.setStyleSheet(
+            f"QPushButton {{ background: {ac}; color: {ink}; border: none; border-radius: 8px; "
+            f"font-weight: 800; font-size: 11px; padding: 0 14px; }}"
+            f"QPushButton:hover {{ background: {t['accent_hover']}; }}"
+        )
+        self._no_btn.setStyleSheet(
+            f"QPushButton {{ background: {_rgba(t['pill_bg'], 0.90)}; color: {t['text_sub']}; "
+            f"border: 1px solid {t['border']}; border-radius: 8px; font-weight: 700; font-size: 11px; padding: 0 12px; }}"
+            f"QPushButton:hover {{ background: {t['pill_hover']}; color: {t['text']}; }}"
+        )
+        self.update()
+
+    def show_anchored_below(self, anchor: QWidget, *, is_dev_test: bool = False) -> None:
+        parent = self.parentWidget()
+        if parent is None or anchor is None:
+            return
+        self._is_dev_test = bool(is_dev_test)
+        center_global = anchor.mapToGlobal(QPoint(anchor.width() // 2, anchor.height()))
+        target_local = parent.mapFromGlobal(center_global)
+        w, h = self.width(), self.height()
+        x = max(10, min(target_local.x() - int(w * 0.68), parent.width() - w - 10))
+        y = max(6, min(target_local.y() + 6, parent.height() - h - 10))
+        self._pointer_x = max(28, min(w - 28, target_local.x() - x))
+        self.move(x, y)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setEnabled(True)
+        self.show()
+        self.raise_()
+        self.update()
+
+    def reposition_to_anchor(self, anchor: QWidget) -> None:
+        if not self.isVisible():
+            return
+        self.show_anchored_below(anchor, is_dev_test=self._is_dev_test)
+
+    def dismiss_silent(self) -> None:
+        release_stuck_mouse_state(self.window(), release_win32_capture=False)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setEnabled(False)
+        self.hide()
+
+    def _on_close(self) -> None:
+        dev = self._is_dev_test
+        self.dismiss_silent()
+        self.dismissed.emit(dev)
+
+    def _on_yes(self) -> None:
+        dev = self._is_dev_test
+        self.dismiss_silent()
+        self.yes_clicked.emit(dev)
+
+    def _on_no(self) -> None:
+        dev = self._is_dev_test
+        self.dismiss_silent()
+        self.no_clicked.emit(dev)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w = float(self.width())
+        h = float(self.height())
+        ph = float(self._POINTER_H)
+        pw = float(self._POINTER_HALF_W)
+        px = float(max(24, min(self.width() - 24, self._pointer_x)))
+        r = float(self._RADIUS)
+
+        # Build unified speech-bubble path with TOP triangle pointer
+        body_top = ph + 3.0
+        body_bot = h - 6.0
+        left = 4.0
+        right = w - 4.0
+
+        def _bubble_path(dy: float = 0.0) -> QPainterPath:
+            bt = body_top + dy
+            bb = body_bot + dy
+            path = QPainterPath()
+            path.moveTo(left + r, bt)
+            path.lineTo(px - pw, bt)
+            path.lineTo(px, 2.0 + dy)
+            path.lineTo(px + pw, bt)
+            path.lineTo(right - r, bt)
+            path.quadTo(right, bt, right, bt + r)
+            path.lineTo(right, bb - r)
+            path.quadTo(right, bb, right - r, bb)
+            path.lineTo(left + r, bb)
+            path.quadTo(left, bb, left, bb - r)
+            path.lineTo(left, bt + r)
+            path.quadTo(left, bt, left + r, bt)
+            path.closeSubpath()
+            return path
+
+        # Soft vector shadow (no QGraphicsDropShadowEffect)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 75))
+        p.drawPath(_bubble_path(3.0))
+        p.setBrush(QColor(0, 0, 0, 42))
+        p.drawPath(_bubble_path(5.0))
+
+        # Main dark-themed bubble fill + crisp accent outline
+        t = self._theme
+        bg = QColor("#121721" if not t.get("is_light") else "#FFFFFF")
+        bg.setAlpha(248)
+        ac = QColor(t["accent"])
+        border_c = QColor(ac.red(), ac.green(), ac.blue(), 195)
+        p.setBrush(bg)
+        p.setPen(QPen(border_c, 1.5))
+        p.drawPath(_bubble_path(0.0))
+
+        # Draw crisp curved right-pointing arrow vector icon inside top-left slot
+        ar = self._arrow_holder.geometry()
+        cx = float(ar.center().x())
+        cy = float(ar.center().y())
+        # Subtle tinted circle badge
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(ac.red(), ac.green(), ac.blue(), 40))
+        p.drawEllipse(QPointF(cx, cy), 12.0, 12.0)
+
+        # Curved right-pointing arrow
+        ap = QPainterPath()
+        ap.moveTo(cx - 6.0, cy + 4.5)
+        ap.cubicTo(cx - 5.5, cy - 3.5, cx + 0.5, cy - 3.5, cx + 5.5, cy - 2.0)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(ac, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawPath(ap)
+
+        head = QPainterPath()
+        head.moveTo(cx + 1.8, cy - 6.0)
+        head.lineTo(cx + 6.4, cy - 1.8)
+        head.lineTo(cx + 1.2, cy + 1.6)
+        p.drawPath(head)
+        p.end()
+
+
+# ---------------------------------------------------------------------------
+# Smart Mod Cleaner & Fixer Banner (Directly under Launch Buttons)
+# ---------------------------------------------------------------------------
+
+
+class ModHealthBanner(QFrame):
+    """Compact alert banner shown under Launch buttons ONLY when active mod issues exist."""
+
+    clean_clicked = pyqtSignal()
+    details_clicked = pyqtSignal()
+
+    def __init__(self, theme: Dict[str, Any], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._theme = _merge_theme(theme)
+        self.setObjectName("modHealthBanner")
+        self.setMaximumWidth(620)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 8, 12, 8)
+        row.setSpacing(10)
+
+        self._dot_lbl = QLabel("!", self)
+        self._dot_lbl.setFixedSize(22, 22)
+        self._dot_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._dot_lbl.setFont(_sfont(10, 900))
+        row.addWidget(self._dot_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._text_lbl = QLabel("", self)
+        self._text_lbl.setFont(_sfont(9, 700))
+        self._text_lbl.setWordWrap(True)
+        row.addWidget(self._text_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        self._details_btn = QPushButton("Details", self)
+        self._details_btn.setFixedHeight(28)
+        self._details_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._details_btn.clicked.connect(self.details_clicked.emit)
+        row.addWidget(self._details_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._clean_btn = QPushButton("Clean && Fix Mods", self)
+        self._clean_btn.setFixedHeight(28)
+        self._clean_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._clean_btn.clicked.connect(self.clean_clicked.emit)
+        row.addWidget(self._clean_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.set_theme(self._theme)
+        self.hide()
+
+    def set_theme(self, theme: Dict[str, Any]) -> None:
+        self._theme = _merge_theme(theme)
+        t = self._theme
+        self.setStyleSheet(
+            f"QFrame#modHealthBanner {{ background: rgba(24, 16, 12, 0.90); "
+            f"border: 1px solid rgba(245, 158, 11, 0.62); border-radius: 11px; }}"
+        )
+        self._dot_lbl.setStyleSheet(
+            "background: rgba(245, 158, 11, 0.22); color: #FBBF24; "
+            "border: 1px solid rgba(245, 158, 11, 0.55); border-radius: 11px;"
+        )
+        self._text_lbl.setStyleSheet("color: #FEF3C7; background: transparent;")
+        self._details_btn.setStyleSheet(
+            "QPushButton { background: rgba(255,255,255,0.08); color: #F8FAFC; "
+            "border: 1px solid rgba(255,255,255,0.22); border-radius: 7px; padding: 0 11px; font-weight: 700; font-size: 11px; }"
+            "QPushButton:hover { background: rgba(255,255,255,0.16); }"
+        )
+        self._clean_btn.setStyleSheet(
+            "QPushButton { background: #F59E0B; color: #111827; border: none; "
+            "border-radius: 7px; padding: 0 12px; font-weight: 800; font-size: 11px; }"
+            "QPushButton:hover { background: #FBBF24; }"
+        )
+
+    def set_issues(self, issues: List[Dict[str, Any]]) -> None:
+        if not issues:
+            self.hide()
+            return
+        cnt = len(issues)
+        unoff = sum(1 for i in issues if i.get("category") == "unofficial")
+        crash = sum(1 for i in issues if i.get("category") in ("temp", "corrupt", "duplicate", "conflict"))
+        parts: List[str] = []
+        if crash:
+            parts.append(f"{crash} crash risk{'s' if crash != 1 else ''}")
+        if unoff:
+            parts.append(f"{unoff} Unofficial / Unverified")
+        detail = " • ".join(parts) if parts else f"{cnt} active mod issue{'s' if cnt != 1 else ''}"
+        self._text_lbl.setText(f"Mod Health Alert: {detail}")
+        self._clean_btn.setEnabled(True)
+        self._clean_btn.setText("Clean && Fix Mods")
+        self.show()
+
+    def set_cleaning(self, busy: bool) -> None:
+        self._clean_btn.setEnabled(not busy)
+        self._details_btn.setEnabled(not busy)
+        self._clean_btn.setText("Cleaning..." if busy else "Clean && Fix Mods")
+
+
+# ---------------------------------------------------------------------------
+# Smart LowCore Crash Detector Dialog (Non-modal, safe teardown)
+# ---------------------------------------------------------------------------
+
+
+class CrashDetectorDialog(QDialog):
+    """Shows classified crash details, collapsible short snippet, and other-launcher check."""
+
+    open_support_requested = pyqtSignal(str, str)  # (tested_other_launcher, summary)
+
+    _OTHER_CHOICES = (
+        "Yes — works normally there",
+        "Yes — also crashes there",
+        "No — haven't tested yet",
+    )
+
+    def __init__(self, analysis: Dict[str, Any], theme: Dict[str, Any], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._analysis = dict(analysis or {})
+        self._theme = _merge_theme(theme)
+        self._classification = str(self._analysis.get("classification") or "EXTERNAL_OR_SYSTEM")
+        self._selected_choice: str = ""
+
+        self.setModal(False)
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        self.setWindowTitle(str(self._analysis.get("title") or "Crash Detector"))
+        self.setMinimumWidth(520)
+        self.setMaximumWidth(620)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+
+        t = self._theme
+        ac = t["accent"]
+        ink = _ink(ac)
+        self.setStyleSheet(
+            f"QDialog {{ background: {t['bg']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 14px; }}"
+            f"QLabel {{ background: transparent; color: {t['text']}; }}"
+            f"QPlainTextEdit {{ background: {t['input_bg']}; color: {t['text_sub']}; border: 1px solid {t['border']}; "
+            f"border-radius: 9px; padding: 8px; font-family: 'Cascadia Mono', 'Consolas', monospace; font-size: 10px; }}"
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
+
+        hdr = QLabel(str(self._analysis.get("title") or "Minecraft Crashed"))
+        hdr.setFont(_sfont(13, 800))
+        root.addWidget(hdr)
+
+        expl = QLabel(str(self._analysis.get("explanation") or ""))
+        expl.setWordWrap(True)
+        expl.setFont(_sfont(9, 500))
+        expl.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
+        root.addWidget(expl)
+
+        tips = list(self._analysis.get("tips") or [])
+        if tips:
+            tips_box = QFrame(self)
+            tips_box.setStyleSheet(
+                f"QFrame {{ background: {_rgba(t['card_bg'], 0.9)}; border: 1px solid {t['border']}; border-radius: 10px; }}"
+            )
+            tbl = QVBoxLayout(tips_box)
+            tbl.setContentsMargins(12, 10, 12, 10)
+            tbl.setSpacing(5)
+            tips_hdr = QLabel("Recommended Self-Help Steps" if self._classification != "LOWCORE_SUSPECTED" else "Quick Checks")
+            tips_hdr.setFont(_sfont(9, 800))
+            tbl.addWidget(tips_hdr)
+            for tip in tips[:4]:
+                tl = QLabel(f"• {tip}")
+                tl.setWordWrap(True)
+                tl.setFont(_sfont(9, 500))
+                tl.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
+                tbl.addWidget(tl)
+            root.addWidget(tips_box)
+
+        # Other-launcher question ONLY for LOWCORE_SUSPECTED
+        self._choice_btns: List[QPushButton] = []
+        self._guidance_lbl: Optional[QLabel] = None
+        if self._classification == "LOWCORE_SUSPECTED":
+            q_box = QFrame(self)
+            q_box.setStyleSheet(
+                f"QFrame {{ background: {_rgba(ac, 0.08)}; border: 1px solid {_rgba(ac, 0.35)}; border-radius: 10px; }}"
+            )
+            ql = QVBoxLayout(q_box)
+            ql.setContentsMargins(12, 10, 12, 10)
+            ql.setSpacing(8)
+            q_lbl = QLabel("Did you test the exact same Minecraft version, mods, and settings on another launcher?")
+            q_lbl.setWordWrap(True)
+            q_lbl.setFont(_sfont(9, 700))
+            ql.addWidget(q_lbl)
+            for opt in self._OTHER_CHOICES:
+                b = QPushButton(opt, q_box)
+                b.setFixedHeight(32)
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.clicked.connect(lambda _c=False, v=opt: self._select_other_launcher(v))
+                ql.addWidget(b)
+                self._choice_btns.append(b)
+            self._guidance_lbl = QLabel("")
+            self._guidance_lbl.setWordWrap(True)
+            self._guidance_lbl.setFont(_sfont(8, 600))
+            self._guidance_lbl.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
+            self._guidance_lbl.hide()
+            ql.addWidget(self._guidance_lbl)
+            root.addWidget(q_box)
+
+        # Collapsible concise log snippet (collapsed by default; never 25 KB dump)
+        snippet = str(self._analysis.get("snippet") or "").strip()
+        self._snippet_edit: Optional[QPlainTextEdit] = None
+        if snippet:
+            self._snip_toggle = QPushButton("Show Technical Snippet ▾", self)
+            self._snip_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._snip_toggle.setStyleSheet(
+                f"QPushButton {{ background: transparent; color: {ac}; border: none; text-align: left; font-weight: 700; font-size: 11px; padding: 2px 0; }}"
+            )
+            self._snip_toggle.clicked.connect(self._toggle_snippet)
+            root.addWidget(self._snip_toggle)
+
+            self._snippet_edit = QPlainTextEdit(self)
+            self._snippet_edit.setReadOnly(True)
+            self._snippet_edit.setPlainText(snippet)
+            self._snippet_edit.setFixedHeight(125)
+            self._snippet_edit.hide()
+            root.addWidget(self._snippet_edit)
+
+        # Footer action buttons
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        foot.addStretch(1)
+
+        self._support_btn: Optional[QPushButton] = None
+        if self._classification == "LOWCORE_SUSPECTED":
+            self._support_btn = QPushButton("Contact Support", self)
+            self._support_btn.setFixedHeight(34)
+            self._support_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._support_btn.clicked.connect(self._on_open_support)
+            foot.addWidget(self._support_btn)
+
+        self._close_btn = QPushButton("Close", self)
+        self._close_btn.setFixedHeight(34)
+        self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._close_btn.setStyleSheet(
+            f"QPushButton {{ background: {t['pill_bg']}; color: {t['text']}; border: 1px solid {t['border']}; "
+            f"border-radius: 8px; padding: 0 16px; font-weight: 700; }}"
+            f"QPushButton:hover {{ background: {t['pill_hover']}; }}"
+        )
+        self._close_btn.clicked.connect(self.close)
+        foot.addWidget(self._close_btn)
+
+        root.addLayout(foot)
+        self._refresh_choice_styles()
+
+    def _toggle_snippet(self) -> None:
+        if self._snippet_edit is None:
+            return
+        vis = not self._snippet_edit.isVisible()
+        self._snippet_edit.setVisible(vis)
+        self._snip_toggle.setText("Hide Technical Snippet ▴" if vis else "Show Technical Snippet ▾")
+        self.adjustSize()
+
+    def _select_other_launcher(self, choice: str) -> None:
+        self._selected_choice = choice
+        self._refresh_choice_styles()
+        if self._guidance_lbl is not None:
+            if choice == "Yes — works normally there":
+                self._guidance_lbl.setText(
+                    "Confirmed launcher-specific! Click 'Open Support Ticket' below — we'll pre-fill your crash summary."
+                )
+            elif choice == "Yes — also crashes there":
+                self._guidance_lbl.setText(
+                    "Since it also crashes on another launcher, it's likely a mod, Java, or GPU issue rather than LowCore."
+                )
+            else:
+                self._guidance_lbl.setText(
+                    "Try testing the exact same version & mods on another launcher first if possible, or contact support below."
+                )
+            self._guidance_lbl.show()
+            self.adjustSize()
+
+    def _refresh_choice_styles(self) -> None:
+        t = self._theme
+        ac = t["accent"]
+        ink = _ink(ac)
+        for b in self._choice_btns:
+            active = b.text() == self._selected_choice
+            if active:
+                b.setStyleSheet(
+                    f"QPushButton {{ background: {_rgba(ac, 0.22)}; color: {t['text']}; "
+                    f"border: 1.5px solid {ac}; border-radius: 8px; padding: 0 12px; font-weight: 800; text-align: left; }}"
+                )
+            else:
+                b.setStyleSheet(
+                    f"QPushButton {{ background: {t['pill_bg']}; color: {t['text_sub']}; "
+                    f"border: 1px solid {t['border']}; border-radius: 8px; padding: 0 12px; font-weight: 600; text-align: left; }}"
+                    f"QPushButton:hover {{ background: {t['pill_hover']}; color: {t['text']}; }}"
+                )
+        if self._support_btn is not None:
+            highlight = self._selected_choice == "Yes — works normally there"
+            if highlight:
+                self._support_btn.setText("Open Support Ticket")
+                self._support_btn.setStyleSheet(
+                    f"QPushButton {{ background: {ac}; color: {ink}; border: none; "
+                    f"border-radius: 8px; padding: 0 18px; font-weight: 800; }}"
+                    f"QPushButton:hover {{ background: {t['accent_hover']}; }}"
+                )
+            else:
+                self._support_btn.setText("Contact Support")
+                self._support_btn.setStyleSheet(
+                    f"QPushButton {{ background: {t['pill_bg']}; color: {t['text']}; "
+                    f"border: 1px solid {t['border']}; border-radius: 8px; padding: 0 16px; font-weight: 700; }}"
+                    f"QPushButton:hover {{ background: {t['pill_hover']}; }}"
+                )
+
+    def _on_open_support(self) -> None:
+        choice = self._selected_choice or "No — haven't tested yet"
+        summary = str(self._analysis.get("summary") or "LowCore-related crash detected")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setEnabled(False)
+        self.hide()
+        release_stuck_mouse_state(self.parentWidget().window() if self.parentWidget() else None, release_win32_capture=False)
+        self.open_support_requested.emit(choice, summary)
+        super().accept()
+
+    def closeEvent(self, event) -> None:
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setEnabled(False)
+        self.hide()
+        release_stuck_mouse_state(self.parentWidget().window() if self.parentWidget() else None, release_win32_capture=False)
+        super().closeEvent(event)
+
 
 

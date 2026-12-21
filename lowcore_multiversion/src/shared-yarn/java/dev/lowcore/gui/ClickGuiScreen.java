@@ -89,6 +89,7 @@ public class ClickGuiScreen extends LowCoreScreen {
     private int maxSettingsScroll;
     private int maxServersScroll;
     private String selectedServerCategory = "All";
+    private ServerDirectory.SortMode serverSort = ServerDirectory.SortMode.FEATURED;
     private List<ReplayEngine.ReplaySummary> cachedReplayClips = List.of();
     private long lastReplayScanMs = 0L;
 
@@ -332,10 +333,8 @@ public class ClickGuiScreen extends LowCoreScreen {
             return;
         }
 
-        float openT = MathHelper.clamp((now - openedAtMs) / 140f, 0f, 1f);
-        float ease = 1f - (1f - openT) * (1f - openT);
-
-        int veilAlpha = Math.round((t.light ? 92 : 124) * ease);
+        // Instant open — no fade-in animation lag on low-end GPUs
+        int veilAlpha = t.light ? 92 : 124;
         ctx.fill(0, 0, width, height, GuiUtil.alpha(t.bg, veilAlpha));
 
         float uiScale = computeUiScale();
@@ -606,12 +605,12 @@ public class ClickGuiScreen extends LowCoreScreen {
             boolean lockedPro = m.premium && !proUser;
             int cardAccent = Theme.effectiveAccent(t, row * 90L);
 
-            m.hoverAnim += ((hovered ? 1f : 0f) - m.hoverAnim) * Math.min(1f, dt * 14f);
-            m.toggleAnim += ((m.enabled ? 1f : 0f) - m.toggleAnim) * Math.min(1f, dt * 14f);
+            m.hoverAnim = hovered ? 1f : 0f;
+            m.toggleAnim = m.enabled ? 1f : 0f;
 
             int baseAlpha = t.light ? 214 : (m.enabled ? 148 : 122);
             int hovAlpha = t.light ? 236 : 172;
-            int fillAlpha = Math.round(baseAlpha + (hovAlpha - baseAlpha) * m.hoverAnim);
+            int fillAlpha = hovered ? hovAlpha : baseAlpha;
             int rimCol = isSelected ? GuiUtil.alpha(cardAccent, 235)
                     : (hovered ? GuiUtil.alpha(cardAccent, t.light ? 185 : 165)
                     : (m.enabled && !lockedPro ? GuiUtil.alpha(cardAccent, t.light ? 115 : 92) : glassRim(t)));
@@ -845,20 +844,12 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
 
         if (targetPillX >= 0) {
-            if (dockPillX < 0f) {
-                dockPillX = targetPillX;
-                dockPillW = targetPillW;
-            } else {
-                float k = Math.min(1f, dt * 16f);
-                dockPillX += (targetPillX - dockPillX) * k;
-                dockPillW += (targetPillW - dockPillW) * k;
-            }
-            int apx = Math.round(dockPillX);
-            int apw = Math.max(12, Math.round(dockPillW));
+            dockPillX = targetPillX;
+            dockPillW = targetPillW;
             int fill = t.light ? GuiUtil.alpha(accent, 232) : GuiUtil.alpha(accent, 64);
             int rim = t.light ? accent : GuiUtil.alpha(accent, 210);
-            GuiUtil.fillRounded(ctx, apx, pillY, apw, pillH, pillRad, fill);
-            GuiUtil.drawRoundedBorder(ctx, apx, pillY, apw, pillH, pillRad, rim);
+            GuiUtil.fillRounded(ctx, targetPillX, pillY, targetPillW, pillH, pillRad, fill);
+            GuiUtil.drawRoundedBorder(ctx, targetPillX, pillY, targetPillW, pillH, pillRad, rim);
         }
 
         int ix = dx + 8;
@@ -912,7 +903,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         boolean isSkins = cosmeticSubTab == 1;
         boolean isFx = cosmeticSubTab == 2;
         boolean isPro = LauncherGuard.isPremium();
-        boolean santaFree = Theme.isChristmasFreeWindow();
+        boolean santaFree = ConfigManager.isChristmasHatUnlocked();
         Module pcMod = ModuleManager.get("pro_cosmetics");
         Setting sEly = pcMod != null ? pcMod.setting("elytraSync") : null;
         Setting s3d = pcMod != null ? pcMod.setting("cosmetic3d") : null;
@@ -928,8 +919,10 @@ public class ClickGuiScreen extends LowCoreScreen {
         boolean santaActive = santaFree && accId == 6 && ConfigManager.isCosmetic3dAllowed(6);
 
         String subDesc = isFx
-                ? (!isPro && santaFree
-                ? "Santa Hat is FREE for Holidays! PRO unlocks all 3D & FX"
+                ? (!isPro
+                ? (santaFree
+                ? "Santa Hat unlocked via GitHub Star! PRO unlocks all 3D & FX"
+                : "Star LowCore on GitHub in Launcher for Santa Hat · PRO = all FX")
                 : "Enable/disable & customize 3D wings, crowns, pop FX & glint")
                 : (isSkins
                 ? "Cracked & custom PNG skins or Ely.by — renders in-game"
@@ -941,7 +934,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         String badge;
         if (isFx) {
             if (!isPro) {
-                badge = santaFree ? (santaActive ? "Santa Hat On" : "Santa Hat Free") : "PRO Required";
+                badge = santaFree ? (santaActive ? "Santa Hat On" : "Santa Unlocked") : "Locked";
             } else if (fxOn) {
                 badge = (accId > 0 && s3d != null) ? s3d.getMode() + " On" : "FX Active";
             } else {
@@ -1054,10 +1047,10 @@ public class ClickGuiScreen extends LowCoreScreen {
         GuiUtil.centeredSmall(ctx, "Drag to rotate 360\u00B0", leftX + leftW / 2, innerY + innerH - 36, t.muted);
         if (isFx) {
             String line1 = (isPro ? accId > 0 : santaActive)
-                    ? (accName + (isPro ? " \u00B7 " + GuiUtil.hex(accCol) : " \u00B7 Holiday Gift"))
+                    ? (accName + (isPro ? " \u00B7 " + GuiUtil.hex(accCol) : " \u00B7 GitHub Star"))
                     : "No 3D Accessory";
             String line2 = !isPro
-                    ? (santaFree ? (santaActive ? "Equipped In-Game" : "Click Santa Hat Card ->") : "Requires LowCore PRO")
+                    ? (santaFree ? (santaActive ? "Equipped In-Game" : "Click Santa Hat Card ->") : "Star GitHub Repo in Launcher")
                     : (fxOn ? "Enabled In-Game" : "Disabled In-Game");
             GuiUtil.centeredSmall(ctx, GuiUtil.trim(line1, leftW - 14), leftX + leftW / 2, innerY + innerH - 25, fxOn ? t.text : t.muted);
             GuiUtil.centeredSmall(ctx, GuiUtil.trim(line2, leftW - 14), leftX + leftW / 2, innerY + innerH - 13,
@@ -1160,9 +1153,9 @@ public class ClickGuiScreen extends LowCoreScreen {
                     "Sync Launcher"
             };
             String[] subs = {
-                    !isPro ? (santaFree ? (santaActive ? "Santa Hat Active (Free Gift)" : "Santa Hat Free · PRO = Full FX") : "Requires LowCore PRO")
+                    !isPro ? (santaFree ? (santaActive ? "Santa Hat Active (GitHub Star)" : "Santa Hat Unlocked · PRO = Full FX") : "Star GitHub Repo or Get PRO")
                             : (fxOn ? "Active · Renders in-game" : "Disabled (Master Off)"),
-                    !isPro && santaFree ? (santaActive ? "Santa Hat (Equipped)" : "Santa Hat (Free Gift)")
+                    !isPro ? (santaFree ? (santaActive ? "Santa Hat (Equipped)" : "Santa Hat (Unlocked)") : "Santa Hat: Star GitHub Repo")
                             : (s3d != null ? s3d.getMode() : "None"),
                     GuiUtil.hex(accCol) + " · Pick color",
                     elyOn ? "Mirrors custom cape" : "Default Elytra",
@@ -1206,7 +1199,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                     drawFrostedToggle(ctx, t, tx + tileW - 34, ty + 7, (isPro && elyOn) ? 1f : 0f);
                 } else if (i == 1 || i == 4) {
                     int bCol = cardActive ? GuiUtil.alpha(accent, 80) : (t.light ? 0x16000000 : 0x26FFFFFF);
-                    String pillLbl = (i == 1 && !isPro && santaFree) ? (santaActive ? "ON" : "FREE") : "CYCLE";
+                    String pillLbl = (i == 1 && !isPro) ? (santaFree ? (santaActive ? "ON" : "EQUIP") : "LOCKED") : "CYCLE";
                     GuiUtil.fillRounded(ctx, tx + tileW - 40, ty + 7, 32, 13, 6, bCol);
                     GuiUtil.centeredSmall(ctx, pillLbl, tx + tileW - 24, ty + 10, cardActive ? t.text : ((!isPro && santaFree && i == 1) ? accent : t.muted));
                 } else if (i == 2) {
@@ -1510,12 +1503,43 @@ public class ClickGuiScreen extends LowCoreScreen {
         GuiUtil.drawScrollbar(ctx, t, gx + gw + 2, gy, gh, themeScroll, totalH, gh);
     }
 
+    private void drawSignalBars(DrawContext ctx, int x, int y, ServerDirectory.PingInfo ping, Theme t, long now) {
+        int barW = 2;
+        int gap = 1;
+        int maxH = 10;
+        int bars = ServerDirectory.signalBars(ping);
+        boolean pending = ping.status() == ServerDirectory.PingStatus.PENDING;
+        int pulseBar = pending ? (int) ((now / 180L) % 5L) + 1 : 0;
+        int activeCol;
+        if (pending) {
+            activeCol = t.warning;
+        } else if (bars >= 4) {
+            activeCol = t.success;
+        } else if (bars == 3) {
+            activeCol = t.warning;
+        } else if (bars == 2) {
+            activeCol = 0xFFFB923C;
+        } else {
+            activeCol = t.danger;
+        }
+        int dimCol = t.light ? 0x280F172A : 0x38FFFFFF;
+        for (int i = 0; i < 5; i++) {
+            int bh = 3 + i * 2;
+            if (bh > maxH) bh = maxH;
+            int bx = x + i * (barW + gap);
+            int by = y + (maxH - bh);
+            boolean lit = pending ? (i + 1 == pulseBar) : (i < bars);
+            ctx.fill(bx, by, bx + barW, by + bh, lit ? activeCol : dimCol);
+        }
+    }
+
     private void renderServersView(DrawContext ctx, Theme t, Layout l, int mx, int my) {
         int gx = l.contentX;
         int gy = l.titleY;
         int gw = l.contentW - 6;
         int gh = l.dockY - gy - 10;
         int accent = Theme.effectiveAccent(t, 0L);
+        long now = System.currentTimeMillis();
 
         int cx = gx;
         int cy = gy;
@@ -1532,13 +1556,18 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
 
         int actionY = cy + 20;
-        List<ServerDirectory.Entry> list = ServerDirectory.filter(selectedServerCategory, searchQuery);
+        List<ServerDirectory.Entry> list = ServerDirectory.filter(selectedServerCategory, searchQuery, serverSort);
         boolean hasIp = ServerDirectory.looksLikeIp(searchQuery);
 
         int vanW = 66;
-        int refW = 52;
+        int refW = 50;
+        String sortLabel = "Sort: " + serverSort.label();
+        int sortW = Math.max(72, GuiUtil.smallWidth(sortLabel) + 14);
         int vanX = gx + gw - vanW;
-        int refX = vanX - 5 - refW;
+        int refX = vanX - 4 - refW;
+        int sortX = refX - 4 - sortW;
+        cardButton(ctx, sortX, actionY, sortW, 18, sortLabel,
+                glassPillBg(t), t.text, GuiUtil.hover(mx, my, sortX, actionY, sortW, 18));
         cardButton(ctx, refX, actionY, refW, 18, "Refresh",
                 glassPillBg(t), t.text, GuiUtil.hover(mx, my, refX, actionY, refW, 18));
         cardButton(ctx, vanX, actionY, vanW, 18, "Vanilla List",
@@ -1546,18 +1575,24 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         if (hasIp) {
             String djLabel = "Direct Join: " + searchQuery.trim();
-            int djW = Math.min(refX - gx - 6, Math.max(96, GuiUtil.smallWidth(djLabel) + 18));
+            int djW = Math.min(Math.max(48, sortX - gx - 6), Math.max(92, GuiUtil.smallWidth(djLabel) + 18));
             cardButton(ctx, gx, actionY, djW, 18, djLabel,
                     GuiUtil.alpha(accent, 224), GuiUtil.contrastTextOnAccent(accent),
                     GuiUtil.hover(mx, my, gx, actionY, djW, 18));
         } else {
-            String summary = list.size() + " servers · Live ping & 1-click join";
-            GuiUtil.small(ctx, GuiUtil.trim(summary, Math.max(40, refX - gx - 6)), gx + 2, actionY + 5, t.muted);
+            String countTxt = list.size() + " / " + ServerDirectory.all().size() + " servers";
+            int cw = GuiUtil.smallWidth(countTxt) + 12;
+            GuiUtil.fillRounded(ctx, gx, actionY + 2, cw, 14, 7, GuiUtil.alpha(accent, t.light ? 26 : 36));
+            GuiUtil.centeredSmall(ctx, countTxt, gx + cw / 2, actionY + 5, accent);
+            int hintX = gx + cw + 6;
+            if (sortX - hintX > 56) {
+                GuiUtil.small(ctx, GuiUtil.trim("Live ping · Click row to join", sortX - hintX - 4), hintX, actionY + 5, t.muted);
+            }
         }
 
         int listY = actionY + 23;
         int listH = Math.max(40, (gy + gh) - listY);
-        int rowH = 38;
+        int rowH = 42;
         int gap = 6;
         int totalH = list.size() * (rowH + gap);
         maxServersScroll = Math.max(0, totalH - listH);
@@ -1578,53 +1613,77 @@ public class ClickGuiScreen extends LowCoreScreen {
                 boolean isOnline = ps.status() == ServerDirectory.PingStatus.ONLINE;
                 boolean isPending = ps.status() == ServerDirectory.PingStatus.PENDING;
                 boolean rowHov = GuiUtil.hover(mx, my, gx, ry, cardW, rowH);
-                int rim = rowHov ? GuiUtil.alpha(accent, 185) : glassRim(t);
+                int rim = rowHov ? GuiUtil.alpha(accent, 195) : glassRim(t);
                 drawFrostedBox(ctx, t, gx, ry, cardW, rowH, 8,
-                        rowHov ? (t.light ? 228 : 156) : (t.light ? 204 : 122), rim);
+                        rowHov ? (t.light ? 232 : 162) : (t.light ? 208 : 126), rim);
 
-                int dotCol = isOnline ? t.success : (isPending ? t.warning : t.danger);
-                GuiUtil.fillCircle(ctx, gx + 12, ry + 12, 3, dotCol);
+                // Rounded monogram emblem tile
+                int icoS = 28;
+                int icoX = gx + 7;
+                int icoY = ry + (rowH - icoS) / 2;
+                int badge = e.badgeColor();
+                int tileBg = GuiUtil.alpha(badge, t.light ? 42 : 52);
+                int tileFg = t.light
+                        ? GuiUtil.lerpColor(badge, 0xFF0F172A, 0.36f)
+                        : GuiUtil.lerpColor(badge, 0xFFFFFFFF, 0.45f);
+                GuiUtil.fillRounded(ctx, icoX, icoY, icoS, icoS, 7, tileBg);
+                GuiUtil.drawRoundedBorder(ctx, icoX, icoY, icoS, icoS, 7, GuiUtil.alpha(badge, t.light ? 130 : 155));
+                GuiUtil.centeredHeading(ctx, ServerDirectory.initials(e.name()), icoX + icoS / 2, icoY + 10, tileFg);
 
                 int joinW = 40;
                 int addW = 44;
-                int joinX = gx + cardW - 6 - joinW;
-                int addX = joinX - 5 - addW;
+                int joinX = gx + cardW - 7 - joinW;
+                int addX = joinX - 4 - addW;
 
-                String playersStr = (ps.online() >= 0 && ps.max() > 0)
-                        ? (ps.online() + "/" + ps.max())
-                        : (ps.online() >= 0 ? String.valueOf(ps.online()) : "Online");
-                String liveStr = isOnline
-                        ? (playersStr + " · " + ps.latencyMs() + "ms")
-                        : (isPending ? "Pinging..." : "Offline");
+                // Signal bars + ping + player count column
+                String pingLabel = isOnline ? (ps.latencyMs() + "ms") : (isPending ? "..." : "—");
+                String playersStr = isOnline
+                        ? ((ps.online() >= 0 && ps.max() > 0)
+                            ? (ps.online() + " / " + ps.max())
+                            : (ps.online() >= 0 ? (ps.online() + " online") : "Online"))
+                        : (isPending ? "Pinging" : "Offline");
                 int liveCol = isOnline ? t.success : (isPending ? t.warning : t.muted);
-                int liveW = GuiUtil.smallWidth(liveStr);
-                int nameRightMax = addX - 10 - liveW;
+                int barsW = 14;
+                int statusW = Math.max(barsW + 4 + GuiUtil.smallWidth(pingLabel), GuiUtil.smallWidth(playersStr)) + 8;
+                int statusX = addX - statusW - 4;
+                drawSignalBars(ctx, statusX + 2, ry + 9, ps, t, now);
+                GuiUtil.small(ctx, pingLabel, statusX + 2 + barsW + 3, ry + 10, liveCol);
+                GuiUtil.small(ctx, playersStr, statusX + 2, ry + 24, isOnline ? t.text : t.muted);
+
+                // Name + Category Pill + Version Pill
+                int nameX = icoX + icoS + 9;
                 int catW = GuiUtil.smallWidth(e.category()) + 10;
-
-                int nameX = gx + 20;
-                int maxNameW = Math.max(48, nameRightMax - nameX - catW - 6);
+                int verW = GuiUtil.smallWidth(e.versions()) + 8;
+                int maxNameW = Math.max(44, statusX - nameX - catW - 10);
                 String nameStr = GuiUtil.trimHeading(e.name(), maxNameW);
-                GuiUtil.heading(ctx, nameStr, nameX, ry + 7, t.text);
+                GuiUtil.heading(ctx, nameStr, nameX, ry + 8, t.text);
 
-                int catX = nameX + GuiUtil.headingWidth(nameStr) + 6;
-                if (catX + catW <= nameRightMax) {
-                    GuiUtil.fillRounded(ctx, catX, ry + 6, catW, 12, 6, GuiUtil.alpha(accent, t.light ? 26 : 36));
-                    GuiUtil.centeredSmall(ctx, e.category(), catX + catW / 2, ry + 9, accent);
+                int tagX = nameX + GuiUtil.headingWidth(nameStr) + 6;
+                if (tagX + catW <= statusX - 4) {
+                    GuiUtil.fillRounded(ctx, tagX, ry + 7, catW, 12, 4, GuiUtil.alpha(badge, t.light ? 32 : 46));
+                    GuiUtil.drawRoundedBorder(ctx, tagX, ry + 7, catW, 12, 4, GuiUtil.alpha(badge, 130));
+                    GuiUtil.centeredSmall(ctx, e.category(), tagX + catW / 2, ry + 10, tileFg);
+                    tagX += catW + 4;
+                }
+                if (tagX + verW <= statusX - 4) {
+                    GuiUtil.fillRounded(ctx, tagX, ry + 7, verW, 12, 4, t.light ? 0x12000000 : 0x18FFFFFF);
+                    GuiUtil.centeredSmall(ctx, e.versions(), tagX + verW / 2, ry + 10, t.muted);
                 }
 
-                GuiUtil.small(ctx, liveStr, addX - 6 - liveW, ry + 8, liveCol);
-
-                String meta = e.address() + " · " + e.versions() + " · " + e.tags();
-                GuiUtil.small(ctx, GuiUtil.trim(meta, addX - gx - 24), nameX, ry + 22, t.muted);
+                // Live MOTD or address + tags
+                String subLine = (isOnline && ps.motd() != null && !ps.motd().isBlank())
+                        ? (e.address() + " · " + ps.motd())
+                        : (e.address() + " · " + e.tags());
+                GuiUtil.small(ctx, GuiUtil.trim(subLine, Math.max(40, statusX - nameX - 6)), nameX, ry + 24, t.muted);
 
                 boolean saved = VersionMenuBridge.isServerInList(e.address());
-                cardButton(ctx, addX, ry + 9, addW, 20, saved ? "Saved" : "+ Add",
+                cardButton(ctx, addX, ry + 11, addW, 20, saved ? "Saved" : "+ Add",
                         saved ? GuiUtil.alpha(t.success, 42) : glassPillBg(t),
                         saved ? t.success : t.text,
-                        GuiUtil.hover(mx, my, addX, ry + 9, addW, 20));
-                cardButton(ctx, joinX, ry + 9, joinW, 20, "Join",
+                        GuiUtil.hover(mx, my, addX, ry + 11, addW, 20));
+                cardButton(ctx, joinX, ry + 11, joinW, 20, "Join",
                         GuiUtil.alpha(accent, 224), GuiUtil.contrastTextOnAccent(accent),
-                        GuiUtil.hover(mx, my, joinX, ry + 9, joinW, 20));
+                        GuiUtil.hover(mx, my, joinX, ry + 11, joinW, 20));
             }
         }
         GuiUtil.disableScissor(ctx);
@@ -2277,11 +2336,19 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         int actionY = cy + 20;
         int vanW = 66;
-        int refW = 52;
+        int refW = 50;
+        String sortLabel = "Sort: " + serverSort.label();
+        int sortW = Math.max(72, GuiUtil.smallWidth(sortLabel) + 14);
         int vanX = gx + gw - vanW;
-        int refX = vanX - 5 - refW;
+        int refX = vanX - 4 - refW;
+        int sortX = refX - 4 - sortW;
+        if (GuiUtil.hover(mx, my, sortX, actionY, sortW, 18)) {
+            serverSort = serverSort.next();
+            serversScroll = 0;
+            return true;
+        }
         if (GuiUtil.hover(mx, my, refX, actionY, refW, 18)) {
-            ServerDirectory.refreshAll(ServerDirectory.filter(selectedServerCategory, searchQuery));
+            ServerDirectory.refreshAll(ServerDirectory.filter(selectedServerCategory, searchQuery, serverSort));
             showToast("Refreshing server ping status...");
             return true;
         }
@@ -2291,7 +2358,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
         if (ServerDirectory.looksLikeIp(searchQuery)) {
             String djLabel = "Direct Join: " + searchQuery.trim();
-            int djW = Math.min(refX - gx - 6, Math.max(96, GuiUtil.smallWidth(djLabel) + 18));
+            int djW = Math.min(Math.max(48, sortX - gx - 6), Math.max(92, GuiUtil.smallWidth(djLabel) + 18));
             if (GuiUtil.hover(mx, my, gx, actionY, djW, 18)) {
                 String ip = searchQuery.trim();
                 VersionMenuBridge.joinServerDirect(this, ip, ip);
@@ -2303,8 +2370,8 @@ public class ClickGuiScreen extends LowCoreScreen {
         int listH = Math.max(40, (gy + gh) - listY);
         if (!GuiUtil.hover(mx, my, gx, listY, gw, listH)) return false;
 
-        List<ServerDirectory.Entry> list = ServerDirectory.filter(selectedServerCategory, searchQuery);
-        int rowH = 38;
+        List<ServerDirectory.Entry> list = ServerDirectory.filter(selectedServerCategory, searchQuery, serverSort);
+        int rowH = 42;
         int gap = 6;
         int cardW = gw - 8;
         for (int i = 0; i < list.size(); i++) {
@@ -2315,15 +2382,15 @@ public class ClickGuiScreen extends LowCoreScreen {
 
             int joinW = 40;
             int addW = 44;
-            int joinX = gx + cardW - 6 - joinW;
-            int addX = joinX - 5 - addW;
+            int joinX = gx + cardW - 7 - joinW;
+            int addX = joinX - 4 - addW;
 
-            if (GuiUtil.hover(mx, my, addX, ry + 9, addW, 20)) {
+            if (GuiUtil.hover(mx, my, addX, ry + 11, addW, 20)) {
                 boolean added = VersionMenuBridge.addServerToList(e.name(), e.address());
                 showToast(added ? ("Added " + e.name() + " to server list") : (e.name() + " already saved"));
                 return true;
             }
-            if (GuiUtil.hover(mx, my, joinX, ry + 9, joinW, 20) || GuiUtil.hover(mx, my, gx, ry, cardW, rowH)) {
+            if (GuiUtil.hover(mx, my, joinX, ry + 11, joinW, 20) || GuiUtil.hover(mx, my, gx, ry, cardW, rowH)) {
                 VersionMenuBridge.joinServerDirect(this, e.name(), e.address());
                 return true;
             }
@@ -2593,7 +2660,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                     return true;
                 }
                 if (!LauncherGuard.isPremium()) {
-                    if (Theme.isChristmasFreeWindow() && (i == 0 || i == 1)) {
+                    if (ConfigManager.isChristmasHatUnlocked() && (i == 0 || i == 1)) {
                         if (pcMod != null) {
                             Setting s3 = pcMod.setting("cosmetic3d");
                             int next = (s3 != null && s3.getInt() == 6) ? 0 : 6;
@@ -2601,13 +2668,13 @@ public class ClickGuiScreen extends LowCoreScreen {
                             pcMod.setEnabled(next == 6);
                             ConfigManager.applyProCosmeticsFromModule(pcMod);
                             wardrobeDirty3d = true;
-                            showToast(next == 6 ? "Santa Hat equipped! (Free Holiday Gift)" : "Santa Hat unequipped");
+                            showToast(next == 6 ? "Santa Hat equipped! (GitHub Star Reward)" : "Santa Hat unequipped");
                         }
                         return true;
                     }
-                    showToast(Theme.isChristmasFreeWindow()
-                            ? "Full 3D Studio & FX requires LowCore PRO (Santa Hat is free!)"
-                            : "3D Cosmetics Studio requires LowCore PRO");
+                    showToast(ConfigManager.isChristmasHatUnlocked()
+                            ? "Full 3D Studio & FX requires LowCore PRO (Santa Hat unlocked!)"
+                            : "Star LowCore on GitHub in the Launcher to unlock the Santa Hat!");
                     return true;
                 }
                 if (pcMod == null) return true;
@@ -3511,20 +3578,16 @@ public class ClickGuiScreen extends LowCoreScreen {
         int r = h / 2;
         if (active) {
             int bg = t.light ? Theme.effectiveAccent(t, 0L) : (hovered ? 0xFFF4F7FC : 0xFFE5EAF2);
-            int top = GuiUtil.lerpColor(bg, 0xFFFFFFFF, hovered ? 0.22f : 0.14f);
-            int bot = GuiUtil.lerpColor(bg, 0xFF000000, 0.14f);
             int fg = t.light ? GuiUtil.contrastTextOnAccent(bg) : 0xFF0E131D;
-            GuiUtil.fillRoundedGradient(ctx, x, y, w, h, r, top, bot);
+            GuiUtil.fillRounded(ctx, x, y, w, h, r, bg);
             if (w >= 10) {
-                ctx.fill(x + 4, y + 1, x + w - 4, y + 2, t.light ? 0x55FFFFFF : 0x70FFFFFF);
+                ctx.fill(x + 4, y + 1, x + w - 4, y + 2, t.light ? 0x48FFFFFF : 0x60FFFFFF);
             }
             GuiUtil.drawRoundedBorder(ctx, x, y, w, h, r, t.light ? GuiUtil.alpha(bg, 220) : 0x90FFFFFF);
             GuiUtil.centeredSmall(ctx, GuiUtil.trim(label, w - 8), x + w / 2, y + (h - 7) / 2, fg);
         } else {
             int base = hovered ? (t.light ? 0x2C000000 : 0x36FFFFFF) : (t.light ? 0x16000000 : 0x1EFFFFFF);
-            int top = GuiUtil.lerpColor(base, 0xFFFFFFFF, hovered ? 0.14f : 0.08f);
-            int bot = GuiUtil.lerpColor(base, 0xFF000000, 0.14f);
-            GuiUtil.fillRoundedGradient(ctx, x, y, w, h, r, top, bot);
+            GuiUtil.fillRounded(ctx, x, y, w, h, r, base);
             GuiUtil.drawRoundedBorder(ctx, x, y, w, h, r,
                     hovered ? (t.light ? GuiUtil.alpha(t.border, 210) : 0x58FFFFFF) : (t.light ? 0x26000000 : 0x2CFFFFFF));
             GuiUtil.centeredSmall(ctx, GuiUtil.trim(label, w - 8), x + w / 2, y + (h - 7) / 2, hovered ? t.text : t.muted);
@@ -3603,11 +3666,9 @@ public class ClickGuiScreen extends LowCoreScreen {
     private static void cardButton(DrawContext ctx, int x, int y, int w, int h, String label,
                                    int fill, int textColor, boolean hovered) {
         int bg = hovered ? GuiUtil.lerpColor(fill, 0xFFFFFFFF, 0.12f) : fill;
-        int top = GuiUtil.lerpColor(bg, 0xFFFFFFFF, hovered ? 0.18f : 0.11f);
-        int bot = GuiUtil.lerpColor(bg, 0xFF000000, 0.18f);
-        GuiUtil.fillRoundedGradient(ctx, x, y, w, h, 5, top, bot);
+        GuiUtil.fillRounded(ctx, x, y, w, h, 5, bg);
         if (w >= 8 && h >= 8) {
-            ctx.fill(x + 3, y + 1, x + w - 3, y + 2, hovered ? 0x48FFFFFF : 0x2CFFFFFF);
+            ctx.fill(x + 3, y + 1, x + w - 3, y + 2, hovered ? 0x44FFFFFF : 0x26FFFFFF);
         }
         GuiUtil.drawRoundedBorder(ctx, x, y, w, h, 5, hovered ? 0x64FFFFFF : 0x34FFFFFF);
         GuiUtil.centeredSmall(ctx, GuiUtil.trim(label, w - 8), x + w / 2, y + (h - 7) / 2, textColor);

@@ -21,6 +21,7 @@ class StatsTracker:
 
     def __init__(self, config_dir: Optional[str] = None):
         base = config_dir or os.path.join(os.path.expanduser("~"), ".lowcorelauncher")
+        self.base_dir = base
         os.makedirs(base, exist_ok=True)
         self.path = os.path.join(base, "playtime_stats.json")
         self._lock = threading.Lock()

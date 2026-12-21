@@ -63,6 +63,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
 
     // Integrated Multiplayer Server Browser state
     private String selectedCategory = "All";
+    private ServerDirectory.SortMode serverSort = ServerDirectory.SortMode.FEATURED;
     private String serverSearch = "";
     private boolean serverSearchFocused = false;
     private int serverScroll = 0;
@@ -92,9 +93,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         long ns = System.nanoTime();
         float dt = lastFrameNs == 0L ? 0.016f : Math.min(0.1f, Math.max(0.001f, (ns - lastFrameNs) / 1_000_000_000.0f));
         lastFrameNs = ns;
-        float targetDrawer = customizerOpen ? 1.0f : 0.0f;
-        drawerAnim += (targetDrawer - drawerAnim) * Math.min(1.0f, dt * 15.0f);
-        if (Math.abs(targetDrawer - drawerAnim) < 0.005f) drawerAnim = targetDrawer;
+        drawerAnim = customizerOpen ? 1.0f : 0.0f;
 
         long now = System.currentTimeMillis();
         float anim = (now - openedAtMs) / 1000.0f;
@@ -302,44 +301,26 @@ public class LowCoreTitleScreen extends LowCoreScreen {
 
     private void drawPanel(DrawContext ctx, int x, int y, int w, int h, int rad, boolean dark, int style, int accent, boolean active) {
         int r = Math.max(0, Math.min(rad, Math.min(w, h) / 2));
-        if (style == 1) {
-            int topCol = dark ? (active ? 0x9C182338 : 0x7A101828) : (active ? 0xCCFFFFFF : 0xA8FFFFFF);
-            int botCol = dark ? (active ? 0x7E0D1422 : 0x5E0A101B) : (active ? 0xA8F4F5F7 : 0x82F1F3F6);
-            GuiUtil.fillRoundedGradient(ctx, x, y, w, h, r, topCol, botCol);
-            int specH = Math.max(0, Math.min(h / 2 - 1, 14));
-            if (specH >= 3 && w > 6) {
-                GuiUtil.fillRoundedGradient(ctx, x + 1, y + 1, w - 2, specH, Math.max(1, r - 1),
-                        dark ? 0x26FFFFFF : 0x72FFFFFF, 0x00FFFFFF);
-            }
-            if (w > r * 2 + 2) {
-                ctx.fill(x + r, y + 1, x + w - r, y + 2, dark ? 0x4CFFFFFF : 0xE6FFFFFF);
-            }
-        } else if (style == 0) {
-            int topCol = dark ? (active ? 0xCE141C2E : 0xBC101624) : (active ? 0xF0FFFFFF : 0xDEF8FAFC);
-            int botCol = dark ? (active ? 0xC20D1322 : 0xB00B101C) : (active ? 0xE2F8FAFC : 0xCEEFF2F6);
-            GuiUtil.fillRoundedGradient(ctx, x, y, w, h, r, topCol, botCol);
-            if (w > r * 2 + 2) {
-                ctx.fill(x + r, y + 1, x + w - r, y + 2, dark ? 0x28FFFFFF : 0xC8FFFFFF);
-            }
-        } else {
-            GuiUtil.fillRounded(ctx, x, y, w, h, r, cardBg(dark, style, active));
+        GuiUtil.fillRounded(ctx, x, y, w, h, r, cardBg(dark, style, active));
+        if ((style == 0 || style == 1) && w > r * 2 + 2) {
+            int spec = style == 1 ? (dark ? 0x44FFFFFF : 0xCCFFFFFF) : (dark ? 0x26FFFFFF : 0xB8FFFFFF);
+            ctx.fill(x + r, y + 1, x + w - r, y + 2, spec);
         }
         GuiUtil.drawRoundedBorder(ctx, x, y, w, h, r, cardRim(dark, style, accent, active));
     }
 
     /**
-     * Shaded tactile button with vertical tonal depth, crisp top specular highlight, and rim border.
+     * Crisp tactile button with hover tonal shift, top highlight line, and rim border.
      */
     private void shadedButton(DrawContext ctx, int x, int y, int w, int h, int rad, boolean dark,
                               int baseFill, int rimCol, boolean hovered, boolean isAccent) {
         int r = Math.max(0, Math.min(rad, Math.min(w, h) / 2));
-        int topCol = hovered
-                ? GuiUtil.lerpColor(baseFill, 0xFFFFFFFF, isAccent ? 0.18f : (dark ? 0.16f : 0.28f))
-                : GuiUtil.lerpColor(baseFill, 0xFFFFFFFF, isAccent ? 0.08f : (dark ? 0.06f : 0.16f));
-        int botCol = GuiUtil.lerpColor(baseFill, 0xFF000000, isAccent ? 0.24f : (dark ? 0.26f : 0.10f));
-        GuiUtil.fillRoundedGradient(ctx, x, y, w, h, r, topCol, botCol);
+        int fill = hovered
+                ? GuiUtil.lerpColor(baseFill, 0xFFFFFFFF, isAccent ? 0.14f : (dark ? 0.12f : 0.22f))
+                : baseFill;
+        GuiUtil.fillRounded(ctx, x, y, w, h, r, fill);
         if (w > r * 2 + 2 && h >= 10) {
-            int spec = isAccent ? 0x52FFFFFF : (dark ? 0x2EFFFFFF : 0x9EFFFFFF);
+            int spec = isAccent ? 0x44FFFFFF : (dark ? 0x24FFFFFF : 0x8CFFFFFF);
             ctx.fill(x + Math.max(r, 2), y + 1, x + w - Math.max(r, 2), y + 2, spec);
         }
         GuiUtil.drawRoundedBorder(ctx, x, y, w, h, r, rimCol);
@@ -575,7 +556,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         BufferedImage cape = showCape ? CapeManager.previewFrame() : null;
         int raw3d = ConfigManager.proCosmetic3d();
         int cos3d = (ConfigManager.isCosmetic3dAllowed(raw3d)
-                && (ModuleManager.isEnabled("pro_cosmetics") || (!LauncherGuard.isPremium() && raw3d == 6)))
+                && (ModuleManager.isEnabled("pro_cosmetics") || (!LauncherGuard.isPremium() && ConfigManager.isChristmasHatUnlocked() && raw3d == 6)))
                 ? raw3d
                 : 0;
         int cosCol = ConfigManager.proCosmeticColor() | 0xFF000000;
@@ -594,16 +575,20 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         boolean mouseMoved = Math.abs(mx - lastLookMx) > 1 || Math.abs(my - lastLookMy) > 1;
         float waveCycle = ((anim % 7.0f) + 7.0f) % 7.0f;
         boolean isWaving = waveCycle < 2.9f;
-        long intervalMs = draggingChar ? 32L : ((isWaving || mouseMoved) ? 48L : 120L);
+        long intervalMs = draggingChar ? 30L : (mouseMoved ? 34L : (isWaving ? 48L : 120L));
         if ((dirty3d || player3dTexId == null || (now - last3dRenderMs) >= intervalMs) && rendering3d.compareAndSet(false, true)) {
             last3dRenderMs = now;
             dirty3d = false;
             lastLookMx = mx;
             lastLookMy = my;
             final float rYaw = characterYaw;
-            final float playerCenterY = l.charY + l.charH * 0.25f;
-            final float lookYaw = MathHelper.clamp((mx - l.centerMidX) * 0.14f, -18f, 18f);
-            final float lookPitch = MathHelper.clamp((my - playerCenterY) * 0.10f, -12f, 12f);
+            final float normYaw = MathHelper.wrapDegrees(rYaw);
+            final boolean facingFront = Math.abs(normYaw) < 95f;
+            final float playerHeadY = l.charY + l.charH * 0.22f;
+            final float targetScreenYaw = MathHelper.clamp(((mx - l.centerMidX) / Math.max(80f, width * 0.30f)) * 36f, -38f, 38f);
+            final float lookYaw = facingFront ? MathHelper.clamp(targetScreenYaw - normYaw, -38f, 38f) : 0f;
+            // In Player3DRenderer +Y is screen-down, so negative rx tilts the face downward toward lower cursor positions.
+            final float lookPitch = facingFront ? MathHelper.clamp(-((my - playerHeadY) / Math.max(60f, height * 0.34f)) * 26f, -26f, 26f) : 0f;
             final float rAnim = anim;
             final boolean slim = SkinManager.isSlim();
             OptimizationEngine.submitBackground(() -> {
@@ -723,17 +708,32 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                 qHov ? 0xFFFEE2E2 : textMuted(dark));
     }
 
+    private int measureCatRows(int startX, int maxCatX) {
+        int cx = startX;
+        int rows = 1;
+        for (String cat : ServerDirectory.CATEGORIES) {
+            int cw = GuiUtil.smallWidth(cat) + 12;
+            if (cx + cw > maxCatX && cx > startX) {
+                rows++;
+                cx = startX;
+            }
+            cx += cw + 4;
+        }
+        return rows;
+    }
+
     private BrowserLayout computeBrowserLayout(MenuLayout l) {
-        int bw = Math.min(548, Math.max(296, width - 24));
+        int bw = Math.min(596, Math.max(296, width - 20));
         int bx = (width - bw) / 2;
         int by = l.topBarH + 8;
-        int bh = Math.max(140, height - l.footerH - 8 - by);
+        int bh = Math.max(150, height - l.footerH - 8 - by);
         int pad = 10;
 
         int headerY = by + 8;
         int searchY = by + 30;
         int catY = by + 54;
-        int listY = by + 74;
+        int catRows = measureCatRows(bx + pad, bx + bw - pad);
+        int listY = catY + catRows * 18 + 3;
         int listH = Math.max(46, (by + bh - 8) - listY);
 
         boolean canDirect = ServerDirectory.looksLikeIp(serverSearch);
@@ -742,11 +742,43 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         return new BrowserLayout(bx, by, bw, bh, pad, headerY, searchY, searchW, directW, catY, listY, listH, canDirect);
     }
 
+    private void drawSignalBars(DrawContext ctx, int x, int y, ServerDirectory.PingInfo ping, boolean dark, long now) {
+        int barW = 2;
+        int gap = 1;
+        int maxH = 10;
+        int bars = ServerDirectory.signalBars(ping);
+        boolean pending = ping.status() == ServerDirectory.PingStatus.PENDING;
+        int pulseBar = pending ? (int) ((now / 180L) % 5L) + 1 : 0;
+        int activeCol;
+        if (pending) {
+            activeCol = 0xFFFBBF24;
+        } else if (bars >= 4) {
+            activeCol = 0xFF34D399;
+        } else if (bars == 3) {
+            activeCol = 0xFFFBBF24;
+        } else if (bars == 2) {
+            activeCol = 0xFFFB923C;
+        } else {
+            activeCol = 0xFFEF4444;
+        }
+        int dimCol = dark ? 0x38FFFFFF : 0x280F172A;
+        for (int i = 0; i < 5; i++) {
+            int bh = 3 + i * 2;
+            if (bh > maxH) bh = maxH;
+            int bx = x + i * (barW + gap);
+            int by = y + (maxH - bh);
+            boolean lit = pending ? (i + 1 == pulseBar) : (i < bars);
+            ctx.fill(bx, by, bx + barW, by + bh, lit ? activeCol : dimCol);
+        }
+    }
+
     private void renderMultiplayerBrowser(DrawContext ctx, MenuLayout l, int mx, int my,
                                           boolean dark, int style, int accent, long now) {
         BrowserLayout b = computeBrowserLayout(l);
         int rad = radius(style, 10);
         drawPanel(ctx, b.bx, b.by, b.bw, b.bh, rad, dark, style, accent, false);
+
+        List<ServerDirectory.Entry> entries = ServerDirectory.filter(selectedCategory, serverSearch, serverSort);
 
         // Header Row
         boolean backHov = GuiUtil.hover(mx, my, b.bx + b.pad, b.headerY, 50, 17);
@@ -754,12 +786,29 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                 neutralBtnBase(dark, backHov), neutralBtnRim(dark, backHov, accent), backHov, false);
         GuiUtil.centeredSmall(ctx, "< Home", b.bx + b.pad + 25, b.headerY + 5, textPrimary(dark));
 
-        GuiUtil.heading(ctx, "Server Browser", b.bx + b.pad + 58, b.headerY + 4, textPrimary(dark));
+        String title = "Server Browser";
+        GuiUtil.heading(ctx, title, b.bx + b.pad + 58, b.headerY + 4, textPrimary(dark));
+        int countX = b.bx + b.pad + 64 + GuiUtil.headingWidth(title);
+        String countTxt = entries.size() + " servers";
+        int countW = GuiUtil.smallWidth(countTxt) + 10;
 
-        int vanW = 76;
-        int refW = 54;
+        int vanW = 70;
+        int refW = 48;
+        String sortTxt = "Sort: " + serverSort.label();
+        int sortW = GuiUtil.smallWidth(sortTxt) + 14;
         int vanX = b.bx + b.bw - b.pad - vanW;
-        int refX = vanX - 6 - refW;
+        int refX = vanX - 5 - refW;
+        int sortX = refX - 5 - sortW;
+
+        if (countX + countW + 8 < sortX) {
+            GuiUtil.fillRounded(ctx, countX, b.headerY + 2, countW, 13, 6, dark ? 0x26FFFFFF : 0x160F172A);
+            GuiUtil.centeredSmall(ctx, countTxt, countX + countW / 2, b.headerY + 5, textMuted(dark));
+        }
+
+        boolean sortHov = GuiUtil.hover(mx, my, sortX, b.headerY, sortW, 17);
+        shadedButton(ctx, sortX, b.headerY, sortW, 17, radius(style, 5), dark,
+                neutralBtnBase(dark, sortHov), neutralBtnRim(dark, sortHov, accent), sortHov, false);
+        GuiUtil.centeredSmall(ctx, sortTxt, sortX + sortW / 2, b.headerY + 5, textPrimary(dark));
 
         boolean refHov = GuiUtil.hover(mx, my, refX, b.headerY, refW, 17);
         shadedButton(ctx, refX, b.headerY, refW, 17, radius(style, 5), dark,
@@ -774,17 +823,16 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         // Search + Direct IP Input Row
         int sx = b.bx + b.pad;
         boolean sHov = GuiUtil.hover(mx, my, sx, b.searchY, b.searchW, 19);
-        int inputFill = dark ? (serverSearchFocused ? 0xDC0F172A : 0xB8090E18) : (serverSearchFocused ? 0xFCFFFFFF : 0xE6F8FAFC);
+        int inputFill = dark ? (serverSearchFocused ? 0xE20F172A : 0xC4090E18) : (serverSearchFocused ? 0xFCFFFFFF : 0xEBF8FAFC);
         int inputRim = serverSearchFocused ? accent : (sHov ? GuiUtil.alpha(accent, 145) : (dark ? 0x36FFFFFF : 0x320F172A));
         GuiUtil.fillRounded(ctx, sx, b.searchY, b.searchW, 19, radius(style, 6), inputFill);
         GuiUtil.drawRoundedBorder(ctx, sx, b.searchY, b.searchW, 19, radius(style, 6), inputRim);
 
-        // Search glass icon
         int gCol = serverSearchFocused ? accent : textMuted(dark);
         GuiUtil.drawRoundedBorder(ctx, sx + 8, b.searchY + 6, 6, 6, 3, gCol);
         ctx.fill(sx + 13, b.searchY + 11, sx + 15, b.searchY + 13, gCol);
 
-        String placeholder = "Search servers, PvP, SMP, SkyBlock, or type an IP...";
+        String placeholder = "Search " + ServerDirectory.all().size() + " servers, PvP, SMP, SkyBlock, Cracked, or type an IP...";
         String display = (serverSearch.isEmpty() && !serverSearchFocused) ? placeholder : (serverSearch + (serverSearchFocused ? "_" : ""));
         GuiUtil.small(ctx, GuiUtil.trim(display, b.searchW - 32), sx + 19, b.searchY + 6,
                 serverSearch.isEmpty() && !serverSearchFocused ? textMuted(dark) : textPrimary(dark));
@@ -800,26 +848,30 @@ public class LowCoreTitleScreen extends LowCoreScreen {
             GuiUtil.centeredSmall(ctx, "Direct Join", dx + b.directW / 2, b.searchY + 6, GuiUtil.contrastTextOnAccent(accent));
         }
 
-        // Category Filter Pills
-        int cx = b.bx + b.pad;
+        // Wrapped Category Filter Pills (shows all 13 categories cleanly)
+        int startCatX = b.bx + b.pad;
         int maxCatX = b.bx + b.bw - b.pad;
+        int cx = startCatX;
+        int cy = b.catY;
         for (String cat : ServerDirectory.CATEGORIES) {
-            int cw = GuiUtil.smallWidth(cat) + 14;
-            if (cx + cw > maxCatX) break;
+            int cw = GuiUtil.smallWidth(cat) + 12;
+            if (cx + cw > maxCatX && cx > startCatX) {
+                cy += 18;
+                cx = startCatX;
+            }
             boolean active = cat.equalsIgnoreCase(selectedCategory);
-            boolean cHov = GuiUtil.hover(mx, my, cx, b.catY, cw, 15);
-            shadedButton(ctx, cx, b.catY, cw, 15, radius(style, 7), dark,
+            boolean cHov = GuiUtil.hover(mx, my, cx, cy, cw, 15);
+            shadedButton(ctx, cx, cy, cw, 15, radius(style, 6), dark,
                     active ? accent : neutralBtnBase(dark, cHov),
                     active ? accent : neutralBtnRim(dark, cHov, accent), cHov, active);
-            GuiUtil.centeredSmall(ctx, cat, cx + cw / 2, b.catY + 4,
+            GuiUtil.centeredSmall(ctx, cat, cx + cw / 2, cy + 4,
                     active ? GuiUtil.contrastTextOnAccent(accent) : (cHov ? textPrimary(dark) : textMuted(dark)));
             cx += cw + 4;
         }
 
         // Server List
-        List<ServerDirectory.Entry> entries = ServerDirectory.filter(selectedCategory, serverSearch);
         int rowW = b.bw - b.pad * 2 - 8;
-        int rowH = 38;
+        int rowH = 42;
         int gap = 5;
         int totalH = entries.size() * (rowH + gap);
         maxServerScroll = Math.max(0, totalH - b.listH);
@@ -839,22 +891,28 @@ public class LowCoreTitleScreen extends LowCoreScreen {
 
                 ServerDirectory.PingInfo ping = ServerDirectory.getOrQueuePing(e.address());
                 boolean rowHov = GuiUtil.hover(mx, my, b.bx + b.pad, ry, rowW, rowH);
-                drawPanel(ctx, b.bx + b.pad, ry, rowW, rowH, radius(style, 7), dark, style, accent, rowHov);
+                int rowFill = dark ? (rowHov ? 0xD8172236 : 0xBA0E1523) : (rowHov ? 0xF5FFFFFF : 0xE2F8FAFC);
+                int rowRim = rowHov ? GuiUtil.alpha(accent, 190) : (dark ? 0x2AFFFFFF : 0x240F172A);
+                GuiUtil.fillRounded(ctx, b.bx + b.pad, ry, rowW, rowH, radius(style, 6), rowFill);
+                GuiUtil.drawRoundedBorder(ctx, b.bx + b.pad, ry, rowW, rowH, radius(style, 6), rowRim);
 
-                // Category badge swatch + live status dot
-                int statusCol = switch (ping.status()) {
-                    case ONLINE -> 0xFF34D399;
-                    case OFFLINE -> 0xFFEF4444;
-                    default -> 0xFFFBBF24;
-                };
-                GuiUtil.fillCircle(ctx, b.bx + b.pad + 10, ry + 13, 3, statusCol);
+                // Crisp server monogram emblem tile
+                int icoX = b.bx + b.pad + 7;
+                int icoY = ry + 7;
+                int icoS = 28;
+                GuiUtil.fillRounded(ctx, icoX, icoY, icoS, icoS, radius(style, 6),
+                        GuiUtil.alpha(e.badgeColor(), dark ? 68 : 42));
+                GuiUtil.drawRoundedBorder(ctx, icoX, icoY, icoS, icoS, radius(style, 6),
+                        GuiUtil.alpha(e.badgeColor(), 195));
+                GuiUtil.centeredHeading(ctx, ServerDirectory.initials(e.name()), icoX + icoS / 2, icoY + 9,
+                        dark ? GuiUtil.lerpColor(e.badgeColor(), 0xFFFFFFFF, 0.55f) : GuiUtil.lerpColor(e.badgeColor(), 0xFF0F172A, 0.45f));
 
                 // Right-side Join & + Add buttons
                 int addW = 42;
                 int joinW = 38;
                 int addX = b.bx + b.pad + rowW - 8 - addW;
                 int joinX = addX - 5 - joinW;
-                int btnY = ry + 10;
+                int btnY = ry + 12;
                 boolean joinHov = GuiUtil.hover(mx, my, joinX, btnY, joinW, 18);
                 boolean addHov = GuiUtil.hover(mx, my, addX, btnY, addW, 18);
                 boolean saved = VersionMenuBridge.isServerInList(e.address());
@@ -869,42 +927,54 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                 GuiUtil.centeredSmall(ctx, saved ? "Saved" : "+ Add", addX + addW / 2, btnY + 5,
                         saved ? (dark ? 0xFF6EE7B7 : 0xFF047857) : textPrimary(dark));
 
-                // Ping + Player Count badge left of buttons
+                // 5-bar signal icon + live player count / latency badge
                 String pingLabel;
                 int pingCol;
                 if (ping.status() == ServerDirectory.PingStatus.ONLINE) {
-                    String playersStr = ping.online() >= 0 ? String.format(Locale.ROOT, "%,d", ping.online()) : "Online";
+                    String playersStr = ping.online() >= 0 ? String.format(Locale.ROOT, "%,d", ping.online()) : "On";
                     pingLabel = playersStr + " · " + ping.latencyMs() + "ms";
                     pingCol = ping.latencyMs() <= 80 ? 0xFF34D399 : (ping.latencyMs() <= 160 ? 0xFFFBBF24 : 0xFFFB923C);
                 } else if (ping.status() == ServerDirectory.PingStatus.OFFLINE) {
                     pingLabel = "Offline";
                     pingCol = 0xFFF87171;
                 } else {
-                    pingLabel = "Pinging...";
+                    pingLabel = "Pinging";
                     pingCol = textMuted(dark);
                 }
-                int pingW = GuiUtil.smallWidth(pingLabel) + 12;
+                int barsW = 16;
+                int pingW = GuiUtil.smallWidth(pingLabel) + 12 + barsW;
                 int pingX = joinX - 7 - pingW;
-                GuiUtil.fillRounded(ctx, pingX, ry + 11, pingW, 16, 8, dark ? 0x36000000 : 0x16000000);
-                GuiUtil.centeredSmall(ctx, pingLabel, pingX + pingW / 2, ry + 15, pingCol);
+                GuiUtil.fillRounded(ctx, pingX, ry + 13, pingW, 16, 5, dark ? 0x3A000000 : 0x16000000);
+                drawSignalBars(ctx, pingX + 5, ry + 16, ping, dark, now);
+                GuiUtil.small(ctx, pingLabel, pingX + 5 + barsW, ry + 17, pingCol);
 
-                // Name + Category Pill + Description
+                // Name + Category Pill + Version Pill + Live MOTD / Tags
+                int infoX = icoX + icoS + 9;
                 int catPillW = GuiUtil.smallWidth(e.category()) + 10;
-                int infoX = b.bx + b.pad + 18;
-                int maxNameArea = Math.max(60, pingX - infoX - catPillW - 14);
+                int verPillW = GuiUtil.smallWidth(e.versions()) + 8;
+                int maxNameArea = Math.max(54, pingX - infoX - catPillW - 12);
                 String titleTxt = GuiUtil.trimHeading(e.name(), maxNameArea);
-                GuiUtil.heading(ctx, titleTxt, infoX, ry + 8, textPrimary(dark));
+                GuiUtil.heading(ctx, titleTxt, infoX, ry + 7, textPrimary(dark));
 
                 int tagX = infoX + GuiUtil.headingWidth(titleTxt) + 6;
                 if (tagX + catPillW <= pingX - 4) {
-                    GuiUtil.fillRounded(ctx, tagX, ry + 7, catPillW, 12, 6, GuiUtil.alpha(e.badgeColor(), dark ? 52 : 36));
-                    GuiUtil.drawRoundedBorder(ctx, tagX, ry + 7, catPillW, 12, 6, GuiUtil.alpha(e.badgeColor(), 150));
-                    GuiUtil.centeredSmall(ctx, e.category(), tagX + catPillW / 2, ry + 9,
-                            dark ? GuiUtil.lerpColor(e.badgeColor(), 0xFFFFFFFF, 0.35f) : GuiUtil.lerpColor(e.badgeColor(), 0xFF0F172A, 0.35f));
+                    GuiUtil.fillRounded(ctx, tagX, ry + 6, catPillW, 12, 4, GuiUtil.alpha(e.badgeColor(), dark ? 54 : 36));
+                    GuiUtil.drawRoundedBorder(ctx, tagX, ry + 6, catPillW, 12, 4, GuiUtil.alpha(e.badgeColor(), 150));
+                    GuiUtil.centeredSmall(ctx, e.category(), tagX + catPillW / 2, ry + 8,
+                            dark ? GuiUtil.lerpColor(e.badgeColor(), 0xFFFFFFFF, 0.42f) : GuiUtil.lerpColor(e.badgeColor(), 0xFF0F172A, 0.38f));
+                    tagX += catPillW + 4;
+                }
+                if (tagX + verPillW <= pingX - 4) {
+                    GuiUtil.fillRounded(ctx, tagX, ry + 6, verPillW, 12, 4, dark ? 0x22FFFFFF : 0x140F172A);
+                    GuiUtil.centeredSmall(ctx, e.versions(), tagX + verPillW / 2, ry + 8, textMuted(dark));
                 }
 
-                String subLine = e.address() + " · " + e.versions() + " · " + e.tags();
-                GuiUtil.small(ctx, GuiUtil.trim(subLine, Math.max(70, pingX - infoX - 6)), infoX, ry + 22, textMuted(dark));
+                String subLine = (ping.status() == ServerDirectory.PingStatus.ONLINE && ping.motd() != null && !ping.motd().isBlank())
+                        ? ping.motd()
+                        : (e.address() + " · " + e.tags());
+                GuiUtil.small(ctx, GuiUtil.trim(subLine, Math.max(70, pingX - infoX - 6)), infoX, ry + 20, textMuted(dark));
+                GuiUtil.small(ctx, GuiUtil.trim(e.address() + " · " + e.tags(), Math.max(70, pingX - infoX - 6)),
+                        infoX, ry + 30, dark ? 0xFF6B7C96 : 0xFF64748B);
             }
         }
         GuiUtil.disableScissor(ctx);
@@ -1241,12 +1311,20 @@ public class LowCoreTitleScreen extends LowCoreScreen {
             return true;
         }
 
-        int vanW = 76;
-        int refW = 54;
+        int vanW = 70;
+        int refW = 48;
+        String sortTxt = "Sort: " + serverSort.label();
+        int sortW = GuiUtil.smallWidth(sortTxt) + 14;
         int vanX = b.bx + b.bw - b.pad - vanW;
-        int refX = vanX - 6 - refW;
+        int refX = vanX - 5 - refW;
+        int sortX = refX - 5 - sortW;
+        if (GuiUtil.hover(mx, my, sortX, b.headerY, sortW, 17)) {
+            serverSort = serverSort.next();
+            serverScroll = 0;
+            return true;
+        }
         if (GuiUtil.hover(mx, my, refX, b.headerY, refW, 17)) {
-            ServerDirectory.refreshAll(ServerDirectory.filter(selectedCategory, serverSearch));
+            ServerDirectory.refreshAll(ServerDirectory.filter(selectedCategory, serverSearch, serverSort));
             showBrowserToast("Refreshing server pings...");
             return true;
         }
@@ -1272,12 +1350,17 @@ public class LowCoreTitleScreen extends LowCoreScreen {
             return true;
         }
 
-        int cx = b.bx + b.pad;
+        int startCatX = b.bx + b.pad;
         int maxCatX = b.bx + b.bw - b.pad;
+        int cx = startCatX;
+        int cy = b.catY;
         for (String cat : ServerDirectory.CATEGORIES) {
-            int cw = GuiUtil.smallWidth(cat) + 14;
-            if (cx + cw > maxCatX) break;
-            if (GuiUtil.hover(mx, my, cx, b.catY, cw, 15)) {
+            int cw = GuiUtil.smallWidth(cat) + 12;
+            if (cx + cw > maxCatX && cx > startCatX) {
+                cy += 18;
+                cx = startCatX;
+            }
+            if (GuiUtil.hover(mx, my, cx, cy, cw, 15)) {
                 selectedCategory = cat;
                 serverScroll = 0;
                 return true;
@@ -1286,9 +1369,9 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         }
 
         if (GuiUtil.hover(mx, my, b.bx + b.pad, b.listY, b.bw - b.pad * 2, b.listH)) {
-            List<ServerDirectory.Entry> entries = ServerDirectory.filter(selectedCategory, serverSearch);
+            List<ServerDirectory.Entry> entries = ServerDirectory.filter(selectedCategory, serverSearch, serverSort);
             int rowW = b.bw - b.pad * 2 - 8;
-            int rowH = 38;
+            int rowH = 42;
             int gap = 5;
             for (int i = 0; i < entries.size(); i++) {
                 int ry = b.listY + i * (rowH + gap) - serverScroll;
@@ -1300,7 +1383,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                 int joinW = 38;
                 int addX = b.bx + b.pad + rowW - 8 - addW;
                 int joinX = addX - 5 - joinW;
-                int btnY = ry + 10;
+                int btnY = ry + 12;
 
                 if (GuiUtil.hover(mx, my, addX, btnY, addW, 18)) {
                     boolean added = VersionMenuBridge.addServerToList(e.name(), e.address());

@@ -130,8 +130,8 @@ public final class Player3DRenderer {
                 : defaultAgentSkin();
 
         this.yawRad = Math.toRadians(yawDeg);
-        this.headLookYawRad = Math.toRadians(Math.max(-22f, Math.min(22f, lookYawDeg)));
-        this.headLookPitchRad = Math.toRadians(Math.max(-16f, Math.min(16f, lookPitchDeg)));
+        this.headLookYawRad = Math.toRadians(Math.max(-38f, Math.min(38f, lookYawDeg)));
+        this.headLookPitchRad = Math.toRadians(Math.max(-26f, Math.min(26f, lookPitchDeg)));
         this.cx = ssW * 0.5;
         this.cy = ssH * 0.53;
         this.camDist = 58.0;
