@@ -20,6 +20,21 @@ public final class VersionTextureBackend implements TextureBackend {
         return uploadBuffered(image, namespace, path);
     }
 
+    @Override
+    public boolean canUploadNow() {
+        Minecraft mc = Minecraft.getInstance();
+        return mc != null && mc.isSameThread();
+    }
+
+    @Override
+    public void enqueueOnRenderThread(Runnable task) {
+        if (task == null) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null) {
+            mc.execute(task);
+        }
+    }
+
     public static Identifier uploadBuffered(BufferedImage image, String namespace, String path) throws Exception {
         Identifier id = Identifier.fromNamespaceAndPath(namespace, path);
         NativeImage pixels;

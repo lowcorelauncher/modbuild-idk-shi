@@ -97,6 +97,7 @@ from PyQt6.QtWidgets import (
 from ui.shell_overlays import (
     AnimatedDropdown,
     AnimatedDropdownPopup,
+    AnimatedToggleSwitch,
     ChristmasLightsOverlay,
     ContactUsCalloutBubble,
     CrashDetectorDialog,
@@ -1637,6 +1638,302 @@ class _CrashAnalyzeWorker(QThread):
             analysis = None
         if analysis and not self.isInterruptionRequested():
             self.ready.emit(analysis, self._inst_name, self._mc_ver)
+
+
+class _LaunchBoostPassWorker(QThread):
+    """Fast (~0.8-1.4s) off-thread 4-step pre-flight Boost Pass before launching Minecraft."""
+
+    step_update = pyqtSignal(int, str, str)  # (step_idx, state: 'active'|'done', detail)
+    finished_pass = pyqtSignal(int, dict)  # (seq, summary)
+
+    def __init__(
+        self,
+        seq: int,
+        base_dir: str,
+        inst: Dict[str, Any],
+        is_horizon: bool = False,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._seq = int(seq)
+        self._base_dir = str(base_dir or "")
+        self._inst = dict(inst or {})
+        self._is_horizon = bool(is_horizon)
+
+    def _pace_to(self, start_ts: float, target_sec: float) -> bool:
+        """Sleep in short slices so Skip/interruption responds immediately. Returns False if interrupted."""
+        while True:
+            if self.isInterruptionRequested():
+                return False
+            rem = target_sec - (time.monotonic() - start_ts)
+            if rem <= 0:
+                return True
+            self.msleep(min(30, max(5, int(rem * 1000))))
+
+    def _detect_local_java_status(self, mc_version: str) -> Tuple[int, bool]:
+        """Offline-safe check for required Java major and whether a local runtime exists."""
+        major = 21
+        try:
+            from core.java_manager import JavaManager
+            local_m = JavaManager._local_java_major(mc_version, self._base_dir)
+            if local_m is None:
+                local_m = JavaManager._fallback_java_major(mc_version)
+            major = JavaManager._to_available(int(local_m))
+        except Exception:
+            major = 21
+        exe_name = "java.exe" if sys.platform == "win32" else "java"
+        java_root = os.path.join(self._base_dir, "java", f"java-{major}")
+        found = False
+        if os.path.isdir(java_root):
+            try:
+                for cur_root, _dirs, files in os.walk(java_root):
+                    if exe_name in files and os.path.basename(cur_root) == "bin":
+                        found = True
+                        break
+            except OSError:
+                pass
+        return major, found
+
+    def run(self) -> None:
+        inst_path = str(self._inst.get("path") or "").strip()
+        inst_name = str(self._inst.get("name") or "Instance").strip()
+        mc_ver = str(self._inst.get("version") or "1.21.4").strip()
+        loader = str(self._inst.get("loader") or "Fabric").strip()
+
+        summary: Dict[str, Any] = {
+            "inst_ok": False,
+            "java_major": 21,
+            "java_found": False,
+            "temp_cleared": 0,
+            "temp_bytes": 0,
+            "active_mods": 0,
+            "quarantined_mods": 0,
+            "flagged_issues": 0,
+            "is_horizon": self._is_horizon,
+        }
+
+        # Step 0: Verifying isolated instance & Java runtime
+        t0 = time.monotonic()
+        self.step_update.emit(0, "active", "Checking instance & runtime...")
+        inst_ok = bool(inst_path and os.path.isdir(inst_path))
+        summary["inst_ok"] = inst_ok
+        if self._is_horizon:
+            step0_detail = "Horizon profile ready" if inst_ok else "Preparing isolated profile"
+        else:
+            j_major, j_found = self._detect_local_java_status(mc_ver)
+            summary["java_major"] = j_major
+            summary["java_found"] = j_found
+            j_txt = f"Java {j_major} ready" if j_found else f"Java {j_major} queued"
+            step0_detail = f"Isolated dir ok • {j_txt}" if inst_ok else j_txt
+        if not self._pace_to(t0, 0.25):
+            return
+        self.step_update.emit(0, "done", step0_detail)
+
+        # Step 1: Sweeping leftover .temp / .tmp / .part / 0-byte cache files (never .disabled or disabled/)
+        t1 = time.monotonic()
+        self.step_update.emit(1, "active", "Scanning temp & cache files...")
+        try:
+            from core.mod_health import sweep_temp_cache_files
+            sweep_res = sweep_temp_cache_files(inst_path, self._base_dir)
+            cleared = int(sweep_res.get("cleared_count") or 0)
+            cleared_bytes = int(sweep_res.get("cleared_bytes") or 0)
+        except Exception:
+            cleared = 0
+            cleared_bytes = 0
+        summary["temp_cleared"] = cleared
+        summary["temp_bytes"] = cleared_bytes
+        step1_detail = (
+            f"{cleared} temp/cache file{'s' if cleared != 1 else ''} cleared"
+            if cleared > 0
+            else "0 temp files found"
+        )
+        if not self._pace_to(t1, 0.25):
+            return
+        self.step_update.emit(1, "done", step1_detail)
+
+        # Step 2: Checking active mod quarantine & conflict status
+        t2 = time.monotonic()
+        self.step_update.emit(2, "active", "Checking active mods & quarantine...")
+        if self._is_horizon:
+            step2_detail = "Native profile • 0 Java mods"
+        else:
+            try:
+                from core.mod_health import count_active_and_quarantined_mods, scan_active_mods
+                counts = count_active_and_quarantined_mods(inst_path)
+                active_n = int(counts.get("active_mods") or 0)
+                quar_n = int(counts.get("quarantined_mods") or 0)
+                flagged = scan_active_mods(inst_path, mc_version=mc_ver, loader=loader)
+                flagged_n = len(flagged or [])
+            except Exception:
+                active_n = 0
+                quar_n = 0
+                flagged_n = 0
+            summary["active_mods"] = active_n
+            summary["quarantined_mods"] = quar_n
+            summary["flagged_issues"] = flagged_n
+            step2_detail = f"{active_n} active • {quar_n} quarantined"
+            if flagged_n > 0:
+                step2_detail += f" • {flagged_n} flagged"
+        if not self._pace_to(t2, 0.28):
+            return
+        self.step_update.emit(2, "done", step2_detail)
+
+        # Step 3: Handing off to Minecraft
+        t3 = time.monotonic()
+        self.step_update.emit(3, "active", f"Handing off to {inst_name}...")
+        if not self._pace_to(t3, 0.22):
+            return
+        self.step_update.emit(3, "done", f"Launching {inst_name}")
+        if not self.isInterruptionRequested():
+            self.finished_pass.emit(self._seq, summary)
+
+
+class LaunchBoostPassCard(QFrame):
+    """Compact inline 4-step 'Every Drop of FPS' Launch Boost Pass card (hidden when inactive)."""
+
+    skip_clicked = pyqtSignal()
+    toggle_changed = pyqtSignal(bool)
+
+    STEP_TITLES = (
+        "Verifying isolated instance & Java runtime",
+        "Sweeping leftover .temp / .tmp / .part / 0-byte cache files",
+        "Checking active mod quarantine & conflict status",
+        "Handing off to Minecraft",
+    )
+
+    def __init__(self, theme: Dict[str, Any], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setObjectName("launchBoostPassCard")
+        self.setFixedWidth(480)
+        self._theme = dict(theme or {})
+        self._states: List[str] = ["pending"] * 4
+        self._details: List[str] = [""] * 4
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 11, 14, 10)
+        lay.setSpacing(6)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        self._bolt_lbl = QLabel("⚡")
+        self._bolt_lbl.setFont(_make_font(10, 800))
+        hdr.addWidget(self._bolt_lbl)
+        self._title_lbl = QLabel("Every Drop of FPS  •  Boost Pass")
+        self._title_lbl.setFont(_make_font(9, 800))
+        hdr.addWidget(self._title_lbl, 1)
+        self._skip_btn = QPushButton("Skip")
+        self._skip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._skip_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._skip_btn.setFixedHeight(22)
+        self._skip_btn.setFont(_make_font(8, 700))
+        self._skip_btn.clicked.connect(self.skip_clicked.emit)
+        hdr.addWidget(self._skip_btn)
+        lay.addLayout(hdr)
+
+        self._step_rows: List[Tuple[QLabel, QLabel, QLabel]] = []
+        for title in self.STEP_TITLES:
+            r = QHBoxLayout()
+            r.setContentsMargins(0, 0, 0, 0)
+            r.setSpacing(7)
+            ico = QLabel("○")
+            ico.setFixedWidth(14)
+            ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            ico.setFont(_make_font(8, 800))
+            tl = QLabel(title)
+            tl.setFont(_make_font(8, 600))
+            dl = QLabel("")
+            dl.setFont(_make_font(7, 600))
+            dl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            r.addWidget(ico)
+            r.addWidget(tl, 1)
+            r.addWidget(dl)
+            lay.addLayout(r)
+            self._step_rows.append((ico, tl, dl))
+
+        ftr = QHBoxLayout()
+        ftr.setContentsMargins(0, 3, 0, 0)
+        ftr.setSpacing(8)
+        self._summary_lbl = QLabel("Running pre-flight checks...")
+        self._summary_lbl.setFont(_make_font(7, 600))
+        ftr.addWidget(self._summary_lbl, 1)
+        self._show_toggle = AnimatedToggleSwitch("Show on launch")
+        self._show_toggle.setFont(_make_font(7, 600))
+        self._show_toggle.setChecked(True)
+        self._show_toggle.toggled.connect(self.toggle_changed.emit)
+        ftr.addWidget(self._show_toggle)
+        lay.addLayout(ftr)
+
+        self.set_theme(self._theme)
+        self.hide()
+
+    def set_theme(self, theme: Dict[str, Any]) -> None:
+        self._theme = dict(theme or {})
+        is_light = bool(self._theme.get("is_light", False))
+        ac = self._theme.get("accent", "#E85A52")
+        bg = "rgba(255, 255, 255, 0.90)" if is_light else "rgba(15, 19, 28, 0.88)"
+        bd = "rgba(15, 23, 42, 0.16)" if is_light else "rgba(255, 255, 255, 0.14)"
+        text = self._theme.get("text", "#F8FAFC")
+        text_sub = self._theme.get("text_sub", "#94A3B8")
+        self.setStyleSheet(
+            f"QFrame#launchBoostPassCard {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 14px; }}"
+        )
+        self._bolt_lbl.setStyleSheet(f"color: {ac}; background: transparent; border: none;")
+        self._title_lbl.setStyleSheet(f"color: {text}; background: transparent; border: none;")
+        self._summary_lbl.setStyleSheet(f"color: {text_sub}; background: transparent; border: none;")
+        btn_bg = "rgba(15, 23, 42, 0.08)" if is_light else "rgba(255, 255, 255, 0.10)"
+        btn_hov = "rgba(15, 23, 42, 0.14)" if is_light else "rgba(255, 255, 255, 0.18)"
+        self._skip_btn.setStyleSheet(
+            f"QPushButton {{ background: {btn_bg}; color: {text}; border: 1px solid {bd}; "
+            f"border-radius: 8px; padding: 0 11px; }}"
+            f"QPushButton:hover {{ background: {btn_hov}; }}"
+        )
+        self._show_toggle.setStyleSheet(f"color: {text_sub}; background: transparent;")
+        self._refresh_step_styles()
+
+    def _refresh_step_styles(self) -> None:
+        is_light = bool(self._theme.get("is_light", False))
+        ac = self._theme.get("accent", "#E85A52")
+        ok_col = "#047857" if is_light else "#6EE7B7"
+        text = self._theme.get("text", "#F8FAFC")
+        text_sub = self._theme.get("text_sub", "#94A3B8")
+        for idx, (ico, tl, dl) in enumerate(self._step_rows):
+            st = self._states[idx]
+            if st == "done":
+                ico.setText("✓")
+                ico.setStyleSheet(f"color: {ok_col}; background: transparent; border: none;")
+                tl.setStyleSheet(f"color: {text}; background: transparent; border: none;")
+                dl.setStyleSheet(f"color: {ok_col}; background: transparent; border: none;")
+            elif st == "active":
+                ico.setText("●")
+                ico.setStyleSheet(f"color: {ac}; background: transparent; border: none;")
+                tl.setStyleSheet(f"color: {text}; background: transparent; border: none;")
+                dl.setStyleSheet(f"color: {ac}; background: transparent; border: none;")
+            else:
+                ico.setText("○")
+                ico.setStyleSheet(f"color: {text_sub}; background: transparent; border: none;")
+                tl.setStyleSheet(f"color: {text_sub}; background: transparent; border: none;")
+                dl.setStyleSheet(f"color: {text_sub}; background: transparent; border: none;")
+            dl.setText(self._details[idx])
+
+    def reset_pass(self, show_on_launch: bool = True) -> None:
+        self._states = ["pending"] * 4
+        self._details = [""] * 4
+        self._summary_lbl.setText("Running pre-flight checks...")
+        self._show_toggle.blockSignals(True)
+        self._show_toggle.setChecked(bool(show_on_launch))
+        self._show_toggle.blockSignals(False)
+        self._refresh_step_styles()
+
+    def set_step(self, idx: int, state: str, detail: str) -> None:
+        if 0 <= idx < len(self._states):
+            self._states[idx] = state
+            self._details[idx] = str(detail or "")
+            self._refresh_step_styles()
+
+    def set_summary(self, temp_cleared: int, active_mods: int, quarantined_mods: int) -> None:
+        self._summary_lbl.setText(
+            f"Temp cleared: {int(temp_cleared)}  •  Active mods: {int(active_mods)}  •  Quarantined: {int(quarantined_mods)}"
+        )
 
 
 class LaunchWorker(QThread):
@@ -5437,6 +5734,9 @@ class LowCoreShellWindow(QMainWindow):
         self._mod_health_issues: List[Dict[str, Any]] = []
         self._mod_health_inst_path: str = ""
         self._crash_worker: Optional[_CrashAnalyzeWorker] = None
+        self._launch_boost_worker: Optional[_LaunchBoostPassWorker] = None
+        self._launch_boost_seq: int = 0
+        self._pending_launch_ctx: Optional[Dict[str, Any]] = None
         self._crash_dialog_open: bool = False
         self._last_crash_popup_ts: float = 0.0
         self._active_launch_mc_ver: str = ""
@@ -5675,6 +5975,9 @@ class LowCoreShellWindow(QMainWindow):
         self._resize_settle_timer.setSingleShot(True)
         self._resize_settle_timer.setInterval(160)
         self._resize_settle_timer.timeout.connect(self._on_resize_settled)
+        self._resize_cursor_timer = QTimer(self)
+        self._resize_cursor_timer.setInterval(50)
+        self._resize_cursor_timer.timeout.connect(self._update_resize_cursor_from_pos)
         self._prev_tab_before_settings: int = 0
 
     def _setup_tray(self) -> None:
@@ -6850,8 +7153,6 @@ class LowCoreShellWindow(QMainWindow):
             page.apply_update_requested.connect(self._start_update_now)
             page.review_tos_requested.connect(lambda: self._open_tos_modal(require_acceptance=False))
             page.disable_lowcore_warn_requested.connect(self._confirm_disable_lowcore_warning)
-            if hasattr(page, "test_contact_tooltip_requested"):
-                page.test_contact_tooltip_requested.connect(lambda: self._show_contact_callout(is_dev_test=True))
             if getattr(self, "_pending_staged_ver", ""):
                 page.set_update_staged(self._pending_staged_ver, self._pending_staged_btn_label or "Restart Now")
             elif self._pending_update_info:
@@ -7073,12 +7374,12 @@ class LowCoreShellWindow(QMainWindow):
         self.profile_chip.setObjectName("profileChip")
         self.profile_chip.setCursor(Qt.CursorShape.PointingHandCursor)
         self.profile_chip.setFixedHeight(34)
-        self.profile_chip.mouseReleaseEvent = lambda e: (
-            QFrame.mouseReleaseEvent(self.profile_chip, e),
-            self._open_accounts()
-            if (e.button() == Qt.MouseButton.LeftButton and self.profile_chip.rect().contains(e.position().toPoint()))
-            else None,
-        )
+        def _on_profile_chip_release(e: Any) -> None:
+            QFrame.mouseReleaseEvent(self.profile_chip, e)
+            if e.button() == Qt.MouseButton.LeftButton and self.profile_chip.rect().contains(e.position().toPoint()):
+                self._open_accounts()
+
+        self.profile_chip.mouseReleaseEvent = _on_profile_chip_release
         pc_l = QHBoxLayout(self.profile_chip)
         pc_l.setContentsMargins(6, 3, 12, 3)
         pc_l.setSpacing(8)
@@ -7264,6 +7565,17 @@ class LowCoreShellWindow(QMainWindow):
         lp_l.addStretch(1)
         self.launch_progress_wrap.hide()
         lay.addWidget(self.launch_progress_wrap)
+
+        # Compact inline "Every Drop of FPS" Launch Boost Pass micro-stage (hidden when inactive)
+        boost_row = QHBoxLayout()
+        boost_row.setContentsMargins(0, 6, 0, 0)
+        boost_row.addStretch(1)
+        self.boost_pass_card = LaunchBoostPassCard(self._theme, center_stage)
+        self.boost_pass_card.skip_clicked.connect(self._skip_launch_boost_pass)
+        self.boost_pass_card.toggle_changed.connect(self._on_boost_pass_toggle_changed)
+        boost_row.addWidget(self.boost_pass_card)
+        boost_row.addStretch(1)
+        lay.addLayout(boost_row)
 
         # Smart Mod Cleaner & Fixer banner directly underneath the main Launch buttons (hidden when clean!)
         mod_banner_row = QHBoxLayout()
@@ -8415,6 +8727,8 @@ class LowCoreShellWindow(QMainWindow):
             self.contact_callout.set_theme(t)
         if hasattr(self, "mod_health_banner"):
             self.mod_health_banner.set_theme(t)
+        if hasattr(self, "boost_pass_card"):
+            self.boost_pass_card.set_theme(t)
         if hasattr(self, "home_biome_cb"):
             self.home_biome_cb.set_theme(t)
         if hasattr(self, "biome_ico_lbl"):
@@ -9282,7 +9596,7 @@ class LowCoreShellWindow(QMainWindow):
         self._schedule_mod_health_scan()
         self._sync_discord_menu_rpc()
 
-    # ------------------------------------------------------------------ Contact Us Callout & Dev Test Trigger
+    # ------------------------------------------------------------------ Contact Us Callout
 
     def _maybe_show_contact_callout(self) -> None:
         if not self.isVisible() or self.isMinimized():
@@ -9304,24 +9618,24 @@ class LowCoreShellWindow(QMainWindow):
             return
         data["contact_callout_last_shown"] = now
         _cfg_save(self.cfg)
-        self._show_contact_callout(is_dev_test=False)
+        self._show_contact_callout()
 
-    def _show_contact_callout(self, *, is_dev_test: bool = False) -> None:
+    def _show_contact_callout(self) -> None:
         if not hasattr(self, "contact_callout") or not hasattr(self, "contact_btn"):
             return
         if not self.contact_btn.isVisible():
             return
         self.contact_callout.set_theme(self._theme)
-        self.contact_callout.show_anchored_below(self.contact_btn, is_dev_test=is_dev_test)
+        self.contact_callout.show_anchored_below(self.contact_btn)
 
-    def _on_contact_callout_yes(self, is_dev_test: bool) -> None:
-        if not is_dev_test and isinstance(getattr(self.cfg, "data", None), dict):
+    def _on_contact_callout_yes(self) -> None:
+        if isinstance(getattr(self.cfg, "data", None), dict):
             self.cfg.data["contact_callout_dismissed_ts"] = time.time()
             _cfg_save(self.cfg)
         self._switch_tab(9)
 
-    def _on_contact_callout_dismiss(self, is_dev_test: bool) -> None:
-        if not is_dev_test and isinstance(getattr(self.cfg, "data", None), dict):
+    def _on_contact_callout_dismiss(self) -> None:
+        if isinstance(getattr(self.cfg, "data", None), dict):
             self.cfg.data["contact_callout_dismissed_ts"] = time.time()
             _cfg_save(self.cfg)
 
@@ -10985,7 +11299,7 @@ class LowCoreShellWindow(QMainWindow):
         skip_first_opt: bool = False,
         skip_mod_guard: bool = False,
     ) -> None:
-        if self._is_worker_running(self._launch_worker) or self._is_worker_running(self._opt_worker):
+        if self._is_worker_running(self._launch_worker) or self._is_worker_running(self._opt_worker) or self._is_worker_running(self._launch_boost_worker):
             return
         if not self._is_tos_accepted():
             self._open_tos_modal(
@@ -11073,6 +11387,124 @@ class LowCoreShellWindow(QMainWindow):
                 return
 
         is_pro = self._is_premium_user()
+        show_boost = bool(self.cfg.data.get("show_launch_boost_pass", True))
+        if show_boost and hasattr(self, "boost_pass_card"):
+            self._start_launch_boost_pass(inst, account, is_pro, is_horizon)
+        else:
+            self._spawn_minecraft_launch_worker(inst, account, is_pro)
+
+    def _cleanup_overlays_and_grabs_for_launch(self) -> None:
+        try:
+            grabber = QWidget.mouseGrabber()
+            if grabber is not None:
+                grabber.releaseMouse()
+        except Exception:
+            pass
+        try:
+            release_stuck_mouse_state()
+        except Exception:
+            pass
+        if hasattr(self, "boost_pass_card") and self.boost_pass_card.isVisible():
+            self.boost_pass_card.hide()
+        if hasattr(self, "contact_callout") and self.contact_callout.isVisible():
+            self.contact_callout.dismiss_silent()
+
+    def _on_boost_pass_toggle_changed(self, checked: bool) -> None:
+        self.cfg.data["show_launch_boost_pass"] = bool(checked)
+        _cfg_save(self.cfg)
+        if getattr(self, "settings_page", None) is not None and hasattr(self.settings_page, "chk_boost_pass"):
+            try:
+                prev_sync = getattr(self.settings_page, "_syncing", False)
+                self.settings_page._syncing = True
+                self.settings_page.chk_boost_pass.setChecked(bool(checked))
+                self.settings_page._syncing = prev_sync
+            except Exception:
+                pass
+
+    def _start_launch_boost_pass(
+        self,
+        inst: Dict[str, Any],
+        account: Dict[str, Any],
+        is_pro: bool,
+        is_horizon: bool,
+    ) -> None:
+        if self.tabs.currentIndex() != 0:
+            self._switch_tab(0, animate=True)
+        self._launch_boost_seq += 1
+        seq = self._launch_boost_seq
+        self._pending_launch_ctx = {"inst": dict(inst), "account": dict(account), "is_pro": bool(is_pro)}
+
+        starting_txt = self._tr("ui_launching", "Launching...")
+        self.hero_launch_btn.set_busy(True, starting_txt)
+        if self.instances_page is not None:
+            self.insp_launch_btn.set_busy(True, starting_txt)
+        if self.detail_page is not None:
+            self.det_launch_btn.set_busy(True, starting_txt)
+
+        self.launch_progress_wrap.hide()
+        self.boost_pass_card.reset_pass(show_on_launch=bool(self.cfg.data.get("show_launch_boost_pass", True)))
+        self.boost_pass_card.set_theme(self._theme)
+        self.boost_pass_card.show()
+
+        worker = _LaunchBoostPassWorker(seq, self.base_dir, inst, is_horizon=is_horizon, parent=self)
+        self._launch_boost_worker = worker
+        worker.step_update.connect(self._on_launch_boost_step)
+        worker.finished_pass.connect(self._on_launch_boost_finished)
+
+        def _cleanup_bw(w=worker) -> None:
+            if self._launch_boost_worker is w:
+                self._launch_boost_worker = None
+            w.deleteLater()
+
+        worker.finished.connect(_cleanup_bw)
+        worker.start()
+
+    def _on_launch_boost_step(self, idx: int, state: str, detail: str) -> None:
+        if hasattr(self, "boost_pass_card") and self._pending_launch_ctx is not None:
+            self.boost_pass_card.set_step(idx, state, detail)
+
+    def _on_launch_boost_finished(self, seq: int, summary: dict) -> None:
+        if seq != self._launch_boost_seq or self._pending_launch_ctx is None:
+            return
+        if hasattr(self, "boost_pass_card"):
+            self.boost_pass_card.set_summary(
+                int(summary.get("temp_cleared") or 0),
+                int(summary.get("active_mods") or 0),
+                int(summary.get("quarantined_mods") or 0),
+            )
+        def _handoff(expected_seq=seq) -> None:
+            if expected_seq != self._launch_boost_seq or self._pending_launch_ctx is None:
+                return
+            c = self._pending_launch_ctx
+            self._pending_launch_ctx = None
+            self._spawn_minecraft_launch_worker(c["inst"], c["account"], c["is_pro"])
+
+        QTimer.singleShot(180, _handoff)
+
+    def _skip_launch_boost_pass(self) -> None:
+        ctx = self._pending_launch_ctx
+        self._launch_boost_seq += 1
+        self._pending_launch_ctx = None
+        bw = getattr(self, "_launch_boost_worker", None)
+        if bw is not None:
+            try:
+                bw.requestInterruption()
+            except Exception:
+                pass
+        if ctx is not None:
+            self._spawn_minecraft_launch_worker(ctx["inst"], ctx["account"], ctx["is_pro"])
+        else:
+            self._cleanup_overlays_and_grabs_for_launch()
+
+    def _spawn_minecraft_launch_worker(
+        self,
+        inst: Dict[str, Any],
+        account: Dict[str, Any],
+        is_pro: bool,
+    ) -> None:
+        if self._is_worker_running(self._launch_worker):
+            return
+        self._cleanup_overlays_and_grabs_for_launch()
         self._play_lag_slayer_fx(
             "launch",
             f"LAG DESTROYED  •  LAUNCHING {inst.get('version', 'MC')}",
@@ -11901,6 +12333,101 @@ class LowCoreShellWindow(QMainWindow):
             return Qt.CursorShape.SizeVerCursor
         return Qt.CursorShape.ArrowCursor
 
+    def _set_resize_cursor(self, edges: Qt.Edge, *, force_win32: bool = False) -> None:
+        shape = self._cursor_for_edges(edges) if edges != Qt.Edge(0) else Qt.CursorShape.ArrowCursor
+        self._last_cursor_edges = edges
+        self.setCursor(shape)
+        if sys.platform == "win32" and (edges != Qt.Edge(0) or force_win32):
+            try:
+                from ctypes import wintypes
+                idc_map = {
+                    Qt.CursorShape.SizeFDiagCursor: 32642,  # IDC_SIZENWSE
+                    Qt.CursorShape.SizeBDiagCursor: 32643,  # IDC_SIZENESW
+                    Qt.CursorShape.SizeHorCursor: 32644,    # IDC_SIZEWE
+                    Qt.CursorShape.SizeVerCursor: 32645,    # IDC_SIZENS
+                    Qt.CursorShape.ArrowCursor: 32512,      # IDC_ARROW
+                }
+                idc = idc_map.get(shape, 32512)
+                u32 = ctypes.windll.user32
+                u32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+                u32.LoadCursorW.restype = wintypes.HCURSOR
+                u32.SetCursor.argtypes = [wintypes.HCURSOR]
+                u32.SetCursor.restype = wintypes.HCURSOR
+                hcur = u32.LoadCursorW(None, ctypes.c_void_p(idc))
+                if hcur:
+                    u32.SetCursor(hcur)
+            except Exception:
+                pass
+
+    def _sync_resize_cursor_timer(self) -> None:
+        tmr = getattr(self, "_resize_cursor_timer", None)
+        if tmr is None:
+            return
+        want = bool(self.isVisible() and self.isActiveWindow() and not self.isMinimized() and not self.isMaximized())
+        if want:
+            if not tmr.isActive():
+                tmr.start()
+        else:
+            if tmr.isActive():
+                tmr.stop()
+            if self._last_cursor_edges != Qt.Edge(0):
+                self._set_resize_cursor(Qt.Edge(0), force_win32=True)
+
+    def _update_resize_cursor_from_pos(self) -> None:
+        try:
+            if not self.isVisible() or not self.isActiveWindow() or self.isMinimized() or self.isMaximized():
+                self._sync_resize_cursor_timer()
+                return
+            if self._resize_edges != Qt.Edge(0):
+                if not self._is_left_mouse_physically_down():
+                    self._cancel_window_resize_drag()
+                    return
+                self._set_resize_cursor(self._resize_edges, force_win32=True)
+                return
+            if (
+                self._drag_pos is not None
+                or QApplication.activePopupWidget() is not None
+                or has_active_dropdown_popup()
+                or (hasattr(self, "modal") and self.modal.isVisible())
+                or (hasattr(self, "notif_drawer") and self.notif_drawer.isVisible())
+                or (QApplication.mouseButtons() & Qt.MouseButton.LeftButton)
+            ):
+                if self._last_cursor_edges != Qt.Edge(0):
+                    self._set_resize_cursor(Qt.Edge(0), force_win32=True)
+                return
+            gpos = QCursor.pos()
+            geom = self.geometry()
+            m = self._resize_margin
+            if (
+                not geom.contains(gpos)
+                or (
+                    (geom.left() + m) < gpos.x() < (geom.right() - m)
+                    and (geom.top() + 4) < gpos.y() < (geom.bottom() - m)
+                )
+            ):
+                if self._last_cursor_edges != Qt.Edge(0):
+                    self._set_resize_cursor(Qt.Edge(0), force_win32=True)
+                return
+            lpos = self.mapFromGlobal(gpos)
+            edges = self._detect_resize_edges(lpos)
+            target = self.childAt(lpos) if edges != Qt.Edge(0) else None
+            if edges != Qt.Edge(0) and self._is_interactive_target(target):
+                edges = Qt.Edge(0)
+            if edges != self._last_cursor_edges:
+                reset_win32 = False
+                if edges == Qt.Edge(0):
+                    try:
+                        cshape = target.cursor().shape() if target is not None else Qt.CursorShape.ArrowCursor
+                    except Exception:
+                        cshape = Qt.CursorShape.ArrowCursor
+                    reset_win32 = cshape not in (Qt.CursorShape.PointingHandCursor, Qt.CursorShape.IBeamCursor)
+                self._set_resize_cursor(edges, force_win32=reset_win32)
+            elif edges != Qt.Edge(0) and sys.platform == "win32":
+                # Keep native cursor locked to the resize shape while hovering the border over child widgets
+                self._set_resize_cursor(edges, force_win32=True)
+        except Exception:
+            pass
+
     @staticmethod
     def _is_left_mouse_physically_down(event: Any = None) -> bool:
         if event is not None:
@@ -11921,8 +12448,9 @@ class LowCoreShellWindow(QMainWindow):
         return True
 
     def _cancel_window_resize_drag(self) -> None:
+        had_resize = self._resize_edges != Qt.Edge(0)
         had_state = (
-            self._resize_edges != Qt.Edge(0)
+            had_resize
             or self._drag_pos is not None
             or self._resize_start_pos is not None
             or self._resize_start_geom is not None
@@ -11931,9 +12459,8 @@ class LowCoreShellWindow(QMainWindow):
         self._resize_edges = Qt.Edge(0)
         self._resize_start_pos = None
         self._resize_start_geom = None
-        if self._last_cursor_edges != Qt.Edge(0):
-            self._last_cursor_edges = Qt.Edge(0)
-            self.setCursor(Qt.CursorShape.ArrowCursor)
+        if self._last_cursor_edges != Qt.Edge(0) or had_resize:
+            self._set_resize_cursor(Qt.Edge(0), force_win32=had_resize)
         if had_state and self._is_resizing:
             self._resize_settle_timer.start()
 
@@ -12300,6 +12827,7 @@ class LowCoreShellWindow(QMainWindow):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._sync_responsive_nav()
+        self._sync_resize_cursor_timer()
         if hasattr(self, "christmas_lights") and (self.christmas_lights.isVisible() or ThemeManager.should_use_christmas_logo(self._active_theme_name)):
             self.christmas_lights.sync_bounds()
             QTimer.singleShot(0, self.christmas_lights.sync_bounds)
@@ -12359,6 +12887,7 @@ class LowCoreShellWindow(QMainWindow):
                     self._idle_trim_timer.stop()
                 if self._rgb_stops and not self._rgb_timer.isActive():
                     self._rgb_timer.start()
+            self._sync_resize_cursor_timer()
         elif et == QEvent.Type.ActivationChange:
             win_live = self.isActiveWindow() and self.isVisible() and not self.isMinimized()
             active_now = self.stack.currentIndex() == 0 and win_live
@@ -12384,6 +12913,7 @@ class LowCoreShellWindow(QMainWindow):
                     self._rgb_timer.start()
                 if (time.time() - getattr(self, "_account_health_last_check", 0.0)) > 180.0:
                     self._check_ms_account_health(force=False)
+            self._sync_resize_cursor_timer()
 
     def _on_ms_account_updated(self, acc: dict) -> None:
         if not isinstance(acc, dict) or not acc.get("id"):
@@ -12481,6 +13011,7 @@ class LowCoreShellWindow(QMainWindow):
                 self._resize_edges = edges
                 self._resize_start_pos = event.globalPosition().toPoint()
                 self._resize_start_geom = self.geometry()
+                self._set_resize_cursor(edges, force_win32=True)
                 return
             tb_h = self.title_bar.height() if hasattr(self, "title_bar") else 62
             if pos.y() <= tb_h:
@@ -12495,10 +13026,13 @@ class LowCoreShellWindow(QMainWindow):
         if not self._is_left_mouse_physically_down(event):
             if self._resize_edges != Qt.Edge(0) or self._drag_pos is not None:
                 self._cancel_window_resize_drag()
+            else:
+                self._update_resize_cursor_from_pos()
             super().mouseMoveEvent(event)
             return
 
         if self._resize_edges != Qt.Edge(0) and self._resize_start_pos is not None and self._resize_start_geom is not None:
+            self._set_resize_cursor(self._resize_edges, force_win32=True)
             self._apply_manual_resize(event.globalPosition().toPoint())
             return
 
@@ -12529,7 +13063,7 @@ class LowCoreShellWindow(QMainWindow):
         self._threads_shut_down = True
 
         self._cancel_icon_batch_worker()
-        for tmr_name in ("_idle_trim_timer", "_periodic_update_timer", "_account_health_timer", "_rgb_timer"):
+        for tmr_name in ("_idle_trim_timer", "_periodic_update_timer", "_account_health_timer", "_rgb_timer", "_resize_cursor_timer"):
             tmr = getattr(self, tmr_name, None)
             if tmr is not None:
                 try:
@@ -12570,6 +13104,7 @@ class LowCoreShellWindow(QMainWindow):
 
         for attr in (
             "_launch_worker",
+            "_launch_boost_worker",
             "_opt_worker",
             "_server_stats_worker",
             "_mod_health_worker",

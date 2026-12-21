@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class LocalTexture {
     public static final int MAX_FRAMES = 64;
@@ -58,6 +59,10 @@ public final class LocalTexture {
     private final List<Integer> delays = new ArrayList<>();
     private final Map<Integer, Object> textures = new HashMap<>();
     private final Set<Integer> failedFrames = new HashSet<>();
+    private final AtomicBoolean uploadQueued = new AtomicBoolean(false);
+    private Object lastUploadedId;
+    private BufferedImage cachedPreviewRaw;
+    private BufferedImage cachedPreviewOut;
 
     private String status;
     private String loadedName = "";
@@ -167,19 +172,57 @@ public final class LocalTexture {
         }
     }
 
+    public BufferedImage transformedPreviewFrame() {
+        BufferedImage raw;
+        TextureTransform tt;
+        synchronized (lock) {
+            if (frames.isEmpty()) return null;
+            raw = frames.get(Math.min(frames.size() - 1, currentFrame()));
+            if (cachedPreviewRaw == raw && cachedPreviewOut != null) {
+                return cachedPreviewOut;
+            }
+            tt = textureTransform;
+        }
+        if (tt == null) {
+            synchronized (lock) {
+                cachedPreviewRaw = raw;
+                cachedPreviewOut = raw;
+            }
+            return raw;
+        }
+        try {
+            BufferedImage transformed = tt.transform(raw);
+            synchronized (lock) {
+                if (!frames.isEmpty()) {
+                    cachedPreviewRaw = raw;
+                    cachedPreviewOut = transformed;
+                }
+            }
+            return transformed;
+        } catch (Throwable ignored) {
+            return raw;
+        }
+    }
+
     public Object activeIdentifier() {
         BufferedImage raw;
         TextureTransform tt;
         TextureBackend tb;
+        Object fallbackId;
         int idx;
         synchronized (lock) {
             if (frames.isEmpty() || backend == null) return null;
             idx = currentFrame();
             if (textures.containsKey(idx)) return textures.get(idx);
-            if (failedFrames.contains(idx)) return null;
+            if (failedFrames.contains(idx)) return lastUploadedId;
             raw = frames.get(idx);
             tt = textureTransform;
             tb = backend;
+            fallbackId = lastUploadedId;
+        }
+        if (!tb.canUploadNow()) {
+            scheduleRenderThreadUpload(tb);
+            return fallbackId;
         }
         try {
             BufferedImage ready = tt != null ? tt.transform(raw) : raw;
@@ -188,17 +231,52 @@ public final class LocalTexture {
             synchronized (lock) {
                 if (idx < frames.size() && frames.get(idx) == raw) {
                     textures.put(idx, id);
+                    lastUploadedId = id;
                     return id;
                 }
             }
             return id;
         } catch (Throwable t) {
+            if (isWrongThreadError(t)) {
+                scheduleRenderThreadUpload(tb);
+                return fallbackId;
+            }
             synchronized (lock) {
                 failedFrames.add(idx);
-                status = "Upload failed: " + t.getMessage();
+                status = "Upload failed: " + describe(t);
             }
-            return null;
+            return fallbackId;
         }
+    }
+
+    private void scheduleRenderThreadUpload(TextureBackend tb) {
+        if (tb == null || !uploadQueued.compareAndSet(false, true)) return;
+        tb.enqueueOnRenderThread(() -> {
+            uploadQueued.set(false);
+            try {
+                activeIdentifier();
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private static boolean isWrongThreadError(Throwable t) {
+        Throwable cur = t;
+        for (int depth = 0; cur != null && depth < 5; depth++) {
+            String msg = cur.getMessage();
+            if (msg != null) {
+                String lower = msg.toLowerCase(Locale.ROOT);
+                if (lower.contains("rendersystem")
+                        || lower.contains("wrong thread")
+                        || lower.contains("render thread")
+                        || lower.contains("not on the main thread")
+                        || lower.contains("opengl context")) {
+                    return true;
+                }
+            }
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     public File folder() {
@@ -227,6 +305,9 @@ public final class LocalTexture {
         synchronized (lock) {
             textures.clear();
             failedFrames.clear();
+            lastUploadedId = null;
+            cachedPreviewRaw = null;
+            cachedPreviewOut = null;
         }
         loadConfigured(path);
     }
@@ -319,6 +400,9 @@ public final class LocalTexture {
         delays.clear();
         textures.clear();
         failedFrames.clear();
+        lastUploadedId = null;
+        cachedPreviewRaw = null;
+        cachedPreviewOut = null;
     }
 
     private void addFrame(BufferedImage raw, int delayMs) {

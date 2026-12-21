@@ -170,6 +170,7 @@ class ConfigManager:
             "theme_user_selected": False,
             "on_launch_behavior": "minimize_to_tray",
             "close_button_behavior": "tray",
+            "show_launch_boost_pass": True,
             "active_account": "",
             "accounts": {},
             "christmas_hat_unlocked": False,
@@ -278,6 +279,7 @@ class ConfigManager:
                 "theme_user_selected": False,
                 "on_launch_behavior": "minimize_to_tray",
                 "close_button_behavior": "tray",
+                "show_launch_boost_pass": True,
                 "active_account": "",
                 "accounts": {},
             }

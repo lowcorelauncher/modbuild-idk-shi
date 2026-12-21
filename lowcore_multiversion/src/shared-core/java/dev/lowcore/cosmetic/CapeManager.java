@@ -107,7 +107,7 @@ public final class CapeManager {
     }
 
     public static BufferedImage previewFrame() {
-        return TEXTURE.previewFrame();
+        return TEXTURE.transformedPreviewFrame();
     }
 
     public static Object activeIdentifier() {

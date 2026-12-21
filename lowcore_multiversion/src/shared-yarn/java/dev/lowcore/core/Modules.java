@@ -249,8 +249,8 @@ public final class Modules {
                 .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
         proCosmetics.add(Setting.color("cosmeticColor", "Accessory Tint", 0xFFFFD447)
                 .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
-        proCosmetics.add(Setting.bool("firstPerson", "Show in 1st Person", true)
-                .describe("Renders your 3D accessory subtly around you in 1st-person view as well as F5.")
+        proCosmetics.add(Setting.bool("firstPerson", "Allow Cosmetic Particles in 1st Person", false)
+                .describe("Renders cosmetic particles around you in 1st-person view. Off by default because it can reduce FPS.")
                 .onChange(s -> ConfigManager.applyProCosmeticsFromModule(proCosmetics)));
         proCosmetics.add(Setting.mode("popEffect", "Kill & Totem FX", 0,
                 "None", "Lightning Strike", "Firework Burst", "Ember Vortex", "Chroma Confetti")

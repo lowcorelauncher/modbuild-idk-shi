@@ -2876,9 +2876,9 @@ class LagSlayerOverlay(QWidget):
 class ContactUsCalloutBubble(QWidget):
     """Crisp dark-themed vector callout with TOP triangle pointer targeting Contact Us."""
 
-    yes_clicked = pyqtSignal(bool)       # emits is_dev_test
-    no_clicked = pyqtSignal(bool)        # emits is_dev_test
-    dismissed = pyqtSignal(bool)         # emits is_dev_test
+    yes_clicked = pyqtSignal()
+    no_clicked = pyqtSignal()
+    dismissed = pyqtSignal()
 
     _POINTER_H = 11
     _POINTER_HALF_W = 10
@@ -2888,7 +2888,6 @@ class ContactUsCalloutBubble(QWidget):
         super().__init__(parent)
         self._theme = _merge_theme(theme)
         self._pointer_x: int = 160
-        self._is_dev_test: bool = False
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setFixedSize(318, 128)
@@ -2970,11 +2969,10 @@ class ContactUsCalloutBubble(QWidget):
         )
         self.update()
 
-    def show_anchored_below(self, anchor: QWidget, *, is_dev_test: bool = False) -> None:
+    def show_anchored_below(self, anchor: QWidget) -> None:
         parent = self.parentWidget()
         if parent is None or anchor is None:
             return
-        self._is_dev_test = bool(is_dev_test)
         center_global = anchor.mapToGlobal(QPoint(anchor.width() // 2, anchor.height()))
         target_local = parent.mapFromGlobal(center_global)
         w, h = self.width(), self.height()
@@ -2991,7 +2989,7 @@ class ContactUsCalloutBubble(QWidget):
     def reposition_to_anchor(self, anchor: QWidget) -> None:
         if not self.isVisible():
             return
-        self.show_anchored_below(anchor, is_dev_test=self._is_dev_test)
+        self.show_anchored_below(anchor)
 
     def dismiss_silent(self) -> None:
         release_stuck_mouse_state(self.window(), release_win32_capture=False)
@@ -3000,19 +2998,16 @@ class ContactUsCalloutBubble(QWidget):
         self.hide()
 
     def _on_close(self) -> None:
-        dev = self._is_dev_test
         self.dismiss_silent()
-        self.dismissed.emit(dev)
+        self.dismissed.emit()
 
     def _on_yes(self) -> None:
-        dev = self._is_dev_test
         self.dismiss_silent()
-        self.yes_clicked.emit(dev)
+        self.yes_clicked.emit()
 
     def _on_no(self) -> None:
-        dev = self._is_dev_test
         self.dismiss_silent()
-        self.no_clicked.emit(dev)
+        self.no_clicked.emit()
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)

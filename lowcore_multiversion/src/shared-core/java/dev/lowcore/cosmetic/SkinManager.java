@@ -101,7 +101,7 @@ public final class SkinManager {
     }
 
     public static BufferedImage previewFrame() {
-        return TEXTURE.previewFrame();
+        return TEXTURE.transformedPreviewFrame();
     }
 
     /**

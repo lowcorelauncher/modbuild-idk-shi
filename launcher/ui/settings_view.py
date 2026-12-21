@@ -328,7 +328,6 @@ class BuiltInSettingsView(QWidget):
     apply_update_requested = pyqtSignal()
     review_tos_requested = pyqtSignal()
     disable_lowcore_warn_requested = pyqtSignal()
-    test_contact_tooltip_requested = pyqtSignal()
     dirty_changed = pyqtSignal(bool)
     _avatar_ready_sig = pyqtSignal()
 
@@ -526,6 +525,7 @@ class BuiltInSettingsView(QWidget):
         self.rpc_custom_in.textChanged.connect(lambda _s="": self._on_rpc_option_changed())
         self.chk_spotify_bar.toggled.connect(self._on_spotify_bar_toggled)
         self.chk_auto_console.toggled.connect(lambda _c=False: self._mark_dirty())
+        self.chk_boost_pass.toggled.connect(lambda _c=False: self._mark_dirty())
 
         self.chk_proxy.toggled.connect(lambda _c=False: self._mark_dirty())
         self.proxy_type.currentIndexChanged.connect(lambda _i=0: self._mark_dirty())
@@ -632,6 +632,10 @@ class BuiltInSettingsView(QWidget):
             "Auto-redirect to Console tab when game assets finish loading", 9, 600
         )
         cl.addWidget(self.chk_auto_console)
+        self.chk_boost_pass = self._make_toggle(
+            "Show Boost Pass on Launch", 9, 600
+        )
+        cl.addWidget(self.chk_boost_pass)
 
         self._lbl_language = self._field_lbl("Language")
         cl.addWidget(self._lbl_language)
@@ -655,27 +659,6 @@ class BuiltInSettingsView(QWidget):
         cl.addLayout(dir_row)
 
         lay.addWidget(self._gen_card)
-
-        # Dev-only Contact Tooltip tester (completely hidden unless LOWCORE_DEV_MODE=1 or cfg.dev_mode=True)
-        self._dev_card, dl = self._make_card(
-            "Developer Tools",
-            "Visible only in developer mode (LOWCORE_DEV_MODE=1).",
-        )
-        dev_row = QHBoxLayout()
-        dev_row.setSpacing(8)
-        self._btn_test_contact_tooltip = QPushButton("Test Contact Tooltip")
-        self._btn_test_contact_tooltip.setFixedHeight(36)
-        self._btn_test_contact_tooltip.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn_test_contact_tooltip.clicked.connect(self.test_contact_tooltip_requested.emit)
-        dev_row.addWidget(self._btn_test_contact_tooltip, 0)
-        dev_row.addStretch(1)
-        dl.addLayout(dev_row)
-        try:
-            from core.mod_health import is_dev_mode
-            self._dev_card.setVisible(is_dev_mode(getattr(self.cfg, "data", None)))
-        except Exception:
-            self._dev_card.hide()
-        lay.addWidget(self._dev_card)
 
         lay.addStretch(1)
         return w
@@ -1465,6 +1448,7 @@ class BuiltInSettingsView(QWidget):
         self._lbl_mem_release.setText(_st("ui_mem_release", "Memory Release on Game Launch"))
         self._lbl_close_mode.setText(_st("ui_close_behavior", "Close Button (X) Behavior"))
         self.chk_auto_console.setText(_st("ui_auto_console", "Auto-redirect to Console tab when game assets finish loading"))
+        self.chk_boost_pass.setText(_st("ui_boost_pass", "Show Boost Pass on Launch"))
         self._lbl_language.setText(_st("ui_language", "Language"))
         self._lbl_game_dir.setText(_st("ui_game_dir", "Minecraft Game Directory"))
         self._btn_browse_dir.setText(_bt(_st("ui_browse", "Browse...")))
@@ -1708,6 +1692,7 @@ class BuiltInSettingsView(QWidget):
             ci = self.close_cb.findData(close_mode)
             self.close_cb.setCurrentIndex(ci if ci >= 0 else 0)
             self.chk_auto_console.setChecked(bool(self.cfg.get("auto_open_console_on_launch", True)))
+            self.chk_boost_pass.setChecked(bool(self.cfg.get("show_launch_boost_pass", True)))
 
             lang = str(self.cfg.get("language", "en"))
             self._saved_lang = lang
@@ -1787,6 +1772,7 @@ class BuiltInSettingsView(QWidget):
         self.cfg.set("on_launch_behavior", chosen_behavior)
         self.cfg.set("close_button_behavior", str(self.close_cb.currentData() or "tray"))
         self.cfg.set("auto_open_console_on_launch", self.chk_auto_console.isChecked())
+        self.cfg.set("show_launch_boost_pass", self.chk_boost_pass.isChecked())
         chosen_lang = str(self._selected_lang or self.lang_cb.currentData() or "en")
         self._saved_lang = chosen_lang
         self.cfg.set("language", chosen_lang)

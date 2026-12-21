@@ -104,7 +104,7 @@ public final class ConfigManager {
     private static int proCosmetic3d = 0; // 0=None, 1=Halo, 2=Royal Crown, 3=Dragon Wings, 4=Angel Wings, 5=Shoulder Companion, 6=Santa Hat
     private static volatile boolean christmasHatUnlocked = false;
     private static int proCosmeticColor = 0xFFFFD447;
-    private static boolean proCosmeticFirstPerson = true;
+    private static boolean proCosmeticFirstPerson = false;
     private static int proPopEffect = 0; // 0=None, 1=Lightning Strike, 2=Firework Burst, 3=Ember Vortex, 4=Chroma Confetti
     private static boolean proHitColorEnabled = false;
     private static int proHitColor = 0x9EFF3B5C;
@@ -1514,7 +1514,7 @@ public final class ConfigManager {
                     themeId = Theme.byId(root.get("theme").getAsString()).id;
                 }
                 if (root.has("chroma") && root.get("chroma").isJsonPrimitive()) {
-                    chroma = root.get("chroma").getAsBoolean();
+                    chroma = LauncherGuard.isPremium() && root.get("chroma").getAsBoolean();
                 }
                 if (root.has("customFont") && root.get("customFont").isJsonPrimitive()) {
                     customFont = root.get("customFont").getAsBoolean();

@@ -621,3 +621,130 @@ def analyze_crash(
         "summary": f"{title}" + (f" ({crash_file})" if crash_file else ""),
         "flagged_mods": flagged_names,
     }
+
+
+def _has_disabled_segment(path: str) -> bool:
+    parts = [p.lower() for p in os.path.normpath(path).split(os.sep)]
+    return "disabled" in parts
+
+
+def sweep_temp_cache_files(instance_dir: str, base_dir: str = "") -> Dict[str, Any]:
+    """Safely clear leftover .temp/.tmp/.part files and 0-byte cache files.
+
+    Strictly leaves .disabled mods and any disabled/ folder untouched.
+    """
+    cleared_files: List[str] = []
+    cleared_bytes = 0
+    errors: List[str] = []
+    if not instance_dir or not os.path.isdir(instance_dir):
+        return {
+            "cleared_count": 0,
+            "cleared_files": cleared_files,
+            "cleared_bytes": 0,
+            "errors": errors,
+        }
+
+    # 1. Top-level leftover temp files in mods/ and logs/ (never 0-byte jars or disabled files)
+    for sub in ("mods", "logs"):
+        folder = os.path.join(instance_dir, sub)
+        if not os.path.isdir(folder):
+            continue
+        try:
+            entries = os.listdir(folder)
+        except OSError:
+            continue
+        for name in entries:
+            low = name.lower()
+            if low == "disabled" or low.endswith(".disabled"):
+                continue
+            full_path = os.path.join(folder, name)
+            if os.path.isdir(full_path):
+                continue
+            if any(low.endswith(ext) for ext in TEMP_EXTENSIONS):
+                try:
+                    sz = os.path.getsize(full_path)
+                    os.remove(full_path)
+                    cleared_files.append(os.path.join(sub, name))
+                    cleared_bytes += max(0, int(sz))
+                except OSError as exc:
+                    errors.append(f"{name}: {exc}")
+
+    # 2. Dedicated cache/temp folders: leftover temp files AND 0-byte cache files
+    cache_roots = [
+        os.path.join(instance_dir, "cache"),
+        os.path.join(instance_dir, ".cache"),
+        os.path.join(instance_dir, "lowcore_cache"),
+        os.path.join(instance_dir, "tmp"),
+    ]
+    if base_dir and os.path.isdir(base_dir):
+        cache_roots.append(os.path.join(base_dir, "tmp"))
+
+    seen_dirs: Set[str] = set()
+    for c_root in cache_roots:
+        norm = os.path.normcase(os.path.abspath(c_root))
+        if norm in seen_dirs or not os.path.isdir(c_root):
+            continue
+        seen_dirs.add(norm)
+        for cur_root, dirs, files in os.walk(c_root):
+            dirs[:] = [d for d in dirs if d.lower() != "disabled"]
+            if _has_disabled_segment(cur_root):
+                continue
+            for name in files:
+                low = name.lower()
+                if low.endswith(".disabled"):
+                    continue
+                full_path = os.path.join(cur_root, name)
+                try:
+                    sz = os.path.getsize(full_path)
+                except OSError:
+                    continue
+                is_temp = any(low.endswith(ext) for ext in TEMP_EXTENSIONS)
+                is_zero_cache = (sz == 0)
+                if is_temp or is_zero_cache:
+                    try:
+                        os.remove(full_path)
+                        cleared_files.append(name)
+                        cleared_bytes += max(0, int(sz))
+                    except OSError as exc:
+                        errors.append(f"{name}: {exc}")
+
+    return {
+        "cleared_count": len(cleared_files),
+        "cleared_files": cleared_files[:20],
+        "cleared_bytes": cleared_bytes,
+        "errors": errors,
+    }
+
+
+def count_active_and_quarantined_mods(instance_dir: str) -> Dict[str, int]:
+    """Count active .jar mods (ignoring disabled) and quarantined .jar files honestly."""
+    active_mods = 0
+    quarantined_mods = 0
+    if not instance_dir or not os.path.isdir(instance_dir):
+        return {"active_mods": 0, "quarantined_mods": 0}
+
+    mods_dir = os.path.join(instance_dir, "mods")
+    if os.path.isdir(mods_dir):
+        disabled_set = _load_disabled_names_from_manifests(instance_dir, mods_dir)
+        try:
+            for name in os.listdir(mods_dir):
+                full_path = os.path.join(mods_dir, name)
+                if os.path.isdir(full_path):
+                    continue
+                low = name.lower()
+                if _is_disabled_filename(name, disabled_set):
+                    continue
+                if low.endswith(".jar"):
+                    active_mods += 1
+        except OSError:
+            pass
+
+    q_root = os.path.join(instance_dir, "lowcore_quarantine")
+    if os.path.isdir(q_root):
+        for cur_root, _dirs, files in os.walk(q_root):
+            for name in files:
+                if name.lower().endswith(".jar"):
+                    quarantined_mods += 1
+
+    return {"active_mods": active_mods, "quarantined_mods": quarantined_mods}
+

@@ -75,9 +75,126 @@ TICKET_API_URL = "http://78.154.103.10:14765"
 REQUEST_TIMEOUT_SEC = 60
 COOLDOWN_SECONDS = 3 * 60 * 60  # 3 hours
 MESSAGE_COOLDOWN_SECONDS = 5  # 5-second anti-spam cooldown between sent messages
+PING_MOD_COOLDOWN_SECONDS = 15 * 60  # 15 minutes (900s) per-ticket cooldown for Ping Moderator
+PING_OWNER_COOLDOWN_SECONDS = 20 * 60  # 20 minutes (1200s) per-ticket cooldown for Ping Owner
+PING_COOLDOWN_BY_ROLE: Dict[str, int] = {
+    "MOD": PING_MOD_COOLDOWN_SECONDS,
+    "OWNER": PING_OWNER_COOLDOWN_SECONDS,
+}
+GROUP_WINDOW_SECONDS = 300  # 5-minute window for grouping consecutive same-sender bubbles
+PING_MOD_MARKER = "[[PING:MOD]]"
+PING_OWNER_MARKER = "[[PING:OWNER]]"
+PING_MOD_ROLE_ID = "1561463737888800865"
+PING_OWNER_ROLE_ID = "1561463737888800866"
+
+
+def _format_ping_countdown(rem_sec: int) -> str:
+    """Format remaining seconds as MM:SS (e.g., 14:55, 19:55)."""
+    sec = max(0, int(rem_sec))
+    mins, secs = divmod(sec, 60)
+    return f"{mins:02d}:{secs:02d}"
 POLL_INTERVAL_MS = 5000
 MAX_MESSAGE_CHARS = 2000  # Discord standard message limit
 MAX_DESCRIPTION_CHARS = MAX_MESSAGE_CHARS
+
+WAITING_CLAIM_MARKER = "[[WAITING_CLAIM]]"
+CLAIMED_MARKER = "[[CLAIMED]]"
+_WAITING_CLAIM_TITLE = "Waiting for LowCore Staff to claim your ticket"
+_WAITING_CLAIM_SUBTITLE = (
+    "This may take up to 1 day max. If you have any helpful info, crash logs, or details, drop them now!"
+)
+_PLACEHOLDER_UNCLAIMED = "Drop any helpful info, crash logs, or steps here..."
+_PLACEHOLDER_CLAIMED = "Type your reply to support..."
+
+_STAFF_PREFIX_RE = re.compile(r"^\s*\[[^\]]{1,64}\]\s*:\s*")
+_STAFF_JOINED_RE = re.compile(r"^\[\[STAFF_JOINED:([1-7])\]\]$")
+_STAFF_HEADER_RE = re.compile(r"^\s*\[\[STAFF:([2-7])\]\]\s*")
+
+
+def _parse_ping_marker(content: str) -> Optional[Tuple[str, str]]:
+    """Return ('MOD', 'Requested Moderator ping') / ('OWNER', 'Requested Owner ping') for ping markers."""
+    txt = str(content or "").strip()
+    if txt == PING_MOD_MARKER:
+        return ("MOD", "Requested Moderator ping")
+    if txt == PING_OWNER_MARKER:
+        return ("OWNER", "Requested Owner ping")
+    return None
+
+
+def _parse_system_marker(content: str) -> Optional[Tuple[str, str]]:
+    """Parse ticket system markers: [[WAITING_CLAIM]], [[CLAIMED]], and [[STAFF_JOINED:1..7]]."""
+    txt = str(content or "").strip()
+    if txt == WAITING_CLAIM_MARKER:
+        return ("WAITING_CLAIM", _WAITING_CLAIM_TITLE)
+    if txt == CLAIMED_MARKER:
+        return ("CLAIMED", "Ticket claimed by LowCore Staff")
+    m = _STAFF_JOINED_RE.match(txt)
+    if m:
+        n = int(m.group(1))
+        label = "LowCore Staff joined the chat" if n == 1 else f"LowCore Staff #{n} joined the chat"
+        return ("STAFF_JOINED", label)
+    return None
+
+
+def _extract_staff_label_and_body(content: str) -> Tuple[str, str]:
+    """Return (sender_label, clean_body) for staff messages, mapping [[STAFF:2..7]] to LowCore Staff #N."""
+    raw = str(content or "").strip()
+    if not raw or _parse_ping_marker(raw) is not None or _parse_system_marker(raw) is not None:
+        return ("LowCore Staff", raw)
+    m = _STAFF_HEADER_RE.match(raw)
+    if m:
+        n = min(7, max(2, int(m.group(1))))
+        body = raw[m.end():].strip()
+        body = _STAFF_PREFIX_RE.sub("", body, count=1).strip()
+        return (f"LowCore Staff #{n}", body)
+    body = _STAFF_PREFIX_RE.sub("", raw, count=1).strip()
+    return ("LowCore Staff", body)
+
+
+def _strip_staff_prefix(content: str) -> str:
+    """Strip leading [[STAFF:2..7]] / [StaffName]: prefix from staff messages without affecting markers."""
+    txt = str(content or "").strip()
+    if not txt or _parse_ping_marker(txt) is not None or _parse_system_marker(txt) is not None:
+        return txt
+    _label, body = _extract_staff_label_and_body(txt)
+    return body
+
+
+def _parse_msg_timestamp(raw_ts: str) -> Optional[float]:
+    """Parse an ISO-8601 message timestamp into UTC epoch seconds, or None if unavailable."""
+    s = str(raw_ts or "").strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def _can_group_messages(prev_msg: Optional[Dict[str, Any]], cur_msg: Optional[Dict[str, Any]]) -> bool:
+    """Group consecutive messages from the same sender within a 5-minute window (excluding status pills)."""
+    if not prev_msg or not cur_msg:
+        return False
+    prev_c = str(prev_msg.get("content") or "")
+    cur_c = str(cur_msg.get("content") or "")
+    if _parse_ping_marker(prev_c) is not None or _parse_system_marker(prev_c) is not None:
+        return False
+    if _parse_ping_marker(cur_c) is not None or _parse_system_marker(cur_c) is not None:
+        return False
+    prev_sender = str(prev_msg.get("sender") or "")
+    cur_sender = str(cur_msg.get("sender") or "")
+    if not prev_sender or prev_sender != cur_sender:
+        return False
+    prev_ts = _parse_msg_timestamp(str(prev_msg.get("created_at") or ""))
+    cur_ts = _parse_msg_timestamp(str(cur_msg.get("created_at") or ""))
+    if prev_ts is not None and cur_ts is not None:
+        return abs(cur_ts - prev_ts) <= float(GROUP_WINDOW_SECONDS)
+    return True
 
 ISSUE_CATEGORIES = (
     "Game Crash / Exit Code",
@@ -667,13 +784,15 @@ class _SmoothPillButton(QPushButton):
 
 
 class _ChatBubbleFrame(QFrame):
-    """Anti-aliased asymmetric rounded chat bubble (16px/4px corners + 1px hairline border + smooth reveal)."""
+    """Anti-aliased grouped rounded chat bubble (16px outer corners, 4px inner/avatar-adjacent corners)."""
 
     def __init__(
         self,
         is_user: bool,
         fill_col: QColor,
         border_col: QColor,
+        is_first_in_group: bool = True,
+        is_last_in_group: bool = True,
         animate_in: bool = False,
         parent: Optional[QWidget] = None,
     ):
@@ -681,6 +800,8 @@ class _ChatBubbleFrame(QFrame):
         self._is_user = bool(is_user)
         self._fill = QColor(fill_col)
         self._border = QColor(border_col)
+        self._is_first = bool(is_first_in_group)
+        self._is_last = bool(is_last_in_group)
         self._reveal = 0.0 if animate_in else 1.0
         self._reveal_anim: Optional[QVariantAnimation] = None
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -697,6 +818,14 @@ class _ChatBubbleFrame(QFrame):
     def _on_reveal(self, val: Any) -> None:
         self._reveal = float(val)
         self.update()
+
+    def set_group_position(self, is_first_in_group: bool, is_last_in_group: bool) -> None:
+        nf = bool(is_first_in_group)
+        nl = bool(is_last_in_group)
+        if nf != self._is_first or nl != self._is_last:
+            self._is_first = nf
+            self._is_last = nl
+            self.update()
 
     def update_colors(self, fill_col: QColor, border_col: QColor) -> None:
         self._fill = QColor(fill_col)
@@ -718,11 +847,17 @@ class _ChatBubbleFrame(QFrame):
             p.end()
             return
 
-        # Asymmetric corners: 16px everywhere except 4px on speaker tail corner
-        tl = 16.0
-        tr = 16.0
-        br = 4.0 if self._is_user else 16.0
-        bl = 16.0 if self._is_user else 4.0
+        # Connected grouped corners: flatten avatar-adjacent inner corners (4px) and round outer corners (16px).
+        if self._is_user:
+            tl = 16.0
+            bl = 16.0
+            tr = 16.0 if self._is_first else 4.0
+            br = 16.0 if (self._is_last and not self._is_first) else 4.0
+        else:
+            tr = 16.0
+            br = 16.0
+            tl = 16.0 if self._is_first else 4.0
+            bl = 16.0 if (self._is_last and not self._is_first) else 4.0
 
         x, y = r.x(), r.y()
         path = QPainterPath()
@@ -1292,6 +1427,8 @@ class SupportTicketsView(QWidget):
         self._selected_history_id: str = ""
         self._workers: List[QThread] = []
         self._bubble_frames: List[_ChatBubbleFrame] = []
+        self._last_bubble_frame: Optional[_ChatBubbleFrame] = None
+        self._last_bubble_is_first: bool = True
         self._smooth_buttons: List[_SmoothPillButton] = []
         self._quick_buttons: List[_SmoothPillButton] = []
         self._scroll_anim: Optional[QPropertyAnimation] = None
@@ -1335,6 +1472,14 @@ class SupportTicketsView(QWidget):
         self._send_cooldown_timer = QTimer(self)
         self._send_cooldown_timer.setInterval(250)
         self._send_cooldown_timer.timeout.connect(self._tick_send_cooldown)
+
+        # Separate per-ticket cooldowns: Moderator (15m / 900s) & Owner (20m / 1200s)
+        self._ping_cooldown_until: Dict[str, Dict[str, float]] = {}
+        self._ping_cooldown_last_pair: Tuple[int, int] = (0, 0)
+        self._pinging_role: str = ""
+        self._ping_cooldown_timer = QTimer(self)
+        self._ping_cooldown_timer.setInterval(500)
+        self._ping_cooldown_timer.timeout.connect(self._tick_ping_cooldown)
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(POLL_INTERVAL_MS)
@@ -1426,6 +1571,20 @@ class SupportTicketsView(QWidget):
         payload["messages"] = self._sanitize_messages_for_storage(self._messages)
         payload["last_message_id"] = self._last_message_id
         payload["unread_staff_count"] = int(self._unread_staff_count)
+        tid = str(payload.get("ticket_id") or "")
+        payload.pop("ping_cooldown_until", None)
+        if tid:
+            now_ts = time.time()
+            role_map = self._ping_cooldown_until.get(tid) or {}
+            active_map = {
+                rk: float(val)
+                for rk, val in role_map.items()
+                if rk in PING_COOLDOWN_BY_ROLE and float(val or 0.0) > now_ts
+            }
+            if active_map:
+                payload["ping_cooldowns"] = active_map
+            else:
+                payload.pop("ping_cooldowns", None)
         self._write_json(self._active_ticket_file, payload)
 
     def _load_ticket_history(self) -> List[Dict[str, Any]]:
@@ -1468,6 +1627,20 @@ class SupportTicketsView(QWidget):
         saved = self._read_json(self._active_ticket_file)
         if saved and saved.get("ticket_id") and saved.get("secret_token"):
             self._active_ticket = saved
+            tid = str(saved.get("ticket_id") or "")
+            now_ts = time.time()
+            raw_cd_map = saved.get("ping_cooldowns")
+            if tid and isinstance(raw_cd_map, dict):
+                parsed_map: Dict[str, float] = {}
+                for rk in ("MOD", "OWNER"):
+                    try:
+                        val = float(raw_cd_map.get(rk) or 0.0)
+                    except (TypeError, ValueError):
+                        val = 0.0
+                    if val > now_ts:
+                        parsed_map[rk] = val
+                if parsed_map:
+                    self._ping_cooldown_until[tid] = parsed_map
             self._unread_staff_count = max(0, int(saved.get("unread_staff_count") or 0))
             self._bot_mc_username = str(saved.get("mc_username") or self._detect_active_mc_username() or "").strip()
             self._messages = []
@@ -1476,6 +1649,8 @@ class SupportTicketsView(QWidget):
             for m in saved.get("messages") or []:
                 if isinstance(m, dict):
                     self._ingest_message(m, append_ui=False, scroll_mode="none")
+            if tid:
+                self._sync_ping_cooldowns_from_messages(tid)
             self._enter_live_ticket_mode()
             self.unread_count_changed.emit(self._unread_staff_count)
         else:
@@ -1617,6 +1792,31 @@ class SupportTicketsView(QWidget):
         cl_l.addWidget(self.start_new_btn)
         self.closed_banner.hide()
         root.addWidget(self.closed_banner)
+
+        # Waiting-for-Claim Centered System Notice Banner (shown while an open ticket is unclaimed)
+        self.waiting_claim_banner = QFrame()
+        self.waiting_claim_banner.setObjectName("supportWaitingClaimBanner")
+        wc_outer = QHBoxLayout(self.waiting_claim_banner)
+        wc_outer.setContentsMargins(0, 0, 0, 0)
+        wc_outer.addStretch(1)
+        self.waiting_claim_card = QFrame()
+        self.waiting_claim_card.setObjectName("supportWaitingClaimCard")
+        wc_l = QVBoxLayout(self.waiting_claim_card)
+        wc_l.setContentsMargins(18, 10, 18, 10)
+        wc_l.setSpacing(3)
+        self.waiting_claim_title_lbl = QLabel(_WAITING_CLAIM_TITLE)
+        self.waiting_claim_title_lbl.setFont(_sfont(9, 800))
+        self.waiting_claim_title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        wc_l.addWidget(self.waiting_claim_title_lbl)
+        self.waiting_claim_sub_lbl = QLabel(_WAITING_CLAIM_SUBTITLE)
+        self.waiting_claim_sub_lbl.setFont(_sfont(8, 500))
+        self.waiting_claim_sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.waiting_claim_sub_lbl.setWordWrap(True)
+        wc_l.addWidget(self.waiting_claim_sub_lbl)
+        wc_outer.addWidget(self.waiting_claim_card)
+        wc_outer.addStretch(1)
+        self.waiting_claim_banner.hide()
+        root.addWidget(self.waiting_claim_banner)
 
         # Main Unified Chat & Transcripts Stack Surface
         self.chat_card = QFrame()
@@ -1767,6 +1967,37 @@ class SupportTicketsView(QWidget):
         self.chat_warn_lbl.setWordWrap(True)
         self.chat_warn_lbl.hide()
         cc_l.addWidget(self.chat_warn_lbl)
+
+        # Compact Live-Ticket Ping Toolbar (separate 15m Moderator & 20m Owner cooldowns)
+        self.ping_bar = QFrame()
+        self.ping_bar.setObjectName("supportPingBar")
+        pb_l = QHBoxLayout(self.ping_bar)
+        pb_l.setContentsMargins(2, 0, 2, 2)
+        pb_l.setSpacing(8)
+
+        self.ping_hint_lbl = QLabel("Need a faster reply?")
+        self.ping_hint_lbl.setFont(_sfont(8, 600))
+        pb_l.addWidget(self.ping_hint_lbl)
+
+        self.btn_ping_mod = _SmoothPillButton("Ping Moderator", variant="secondary", radius=9.0)
+        self.btn_ping_mod.setFixedHeight(27)
+        self.btn_ping_mod.setFont(_sfont(8, 700))
+        self.btn_ping_mod.setToolTip("Request a Moderator ping in Discord for this ticket (15-min cooldown)")
+        self._smooth_buttons.append(self.btn_ping_mod)
+        self.btn_ping_mod.clicked.connect(lambda: self._send_role_ping("MOD"))
+        pb_l.addWidget(self.btn_ping_mod)
+
+        self.btn_ping_owner = _SmoothPillButton("Ping Owner", variant="secondary", radius=9.0)
+        self.btn_ping_owner.setFixedHeight(27)
+        self.btn_ping_owner.setFont(_sfont(8, 700))
+        self.btn_ping_owner.setToolTip("Request an Owner ping in Discord for this ticket (20-min cooldown)")
+        self._smooth_buttons.append(self.btn_ping_owner)
+        self.btn_ping_owner.clicked.connect(lambda: self._send_role_ping("OWNER"))
+        pb_l.addWidget(self.btn_ping_owner)
+
+        pb_l.addStretch(1)
+        self.ping_bar.hide()
+        cc_l.addWidget(self.ping_bar)
 
         # Composer Bar (text-only, Discord 2,000-character limit + live counter + 5s cooldown)
         comp_row = QHBoxLayout()
@@ -2145,8 +2376,13 @@ class SupportTicketsView(QWidget):
         self._seen_msg_ids.clear()
         self._last_message_id = None
         self._reset_send_cooldown()
+        self._pinging_role = ""
+        if hasattr(self, "ping_bar"):
+            self.ping_bar.hide()
         self._set_chat_warning("")
         self.closed_banner.hide()
+        if hasattr(self, "waiting_claim_banner"):
+            self.waiting_claim_banner.hide()
         self.step5_card.hide()
         self.disclaimer_banner.show()
         if not keep_solved_banner:
@@ -2526,6 +2762,180 @@ class SupportTicketsView(QWidget):
             self.send_btn.setText("Send")
             self.send_btn.setEnabled(True)
 
+    def _sync_ping_cooldowns_from_messages(self, tid: str) -> None:
+        """Derive per-role cooldowns from existing [[PING:MOD]] / [[PING:OWNER]] timestamps in ticket history."""
+        if not tid:
+            return
+        now_ts = time.time()
+        role_map = self._ping_cooldown_until.setdefault(tid, {})
+        for m in self._messages:
+            pinfo = _parse_ping_marker(str(m.get("content") or ""))
+            if pinfo is None:
+                continue
+            rk = pinfo[0]
+            cd_sec = PING_COOLDOWN_BY_ROLE.get(rk)
+            msg_ts = _parse_msg_timestamp(str(m.get("created_at") or ""))
+            if cd_sec is None or msg_ts is None:
+                continue
+            until = msg_ts + float(cd_sec)
+            if until > now_ts and until > float(role_map.get(rk, 0.0) or 0.0):
+                role_map[rk] = until
+
+    def _ping_cooldown_remaining_sec(self, role_key: str) -> int:
+        if not self._active_ticket:
+            return 0
+        rk = str(role_key or "").upper()
+        if rk not in PING_COOLDOWN_BY_ROLE:
+            return 0
+        tid = str(self._active_ticket.get("ticket_id") or "")
+        until = float((self._ping_cooldown_until.get(tid) or {}).get(rk, 0.0) or 0.0)
+        if until <= 0.0:
+            return 0
+        rem = until - time.time()
+        return max(0, int(math.ceil(rem))) if rem > 0.0 else 0
+
+    def _start_ping_cooldown(self, tid: str, role_key: str) -> None:
+        rk = str(role_key or "").upper()
+        cd_sec = PING_COOLDOWN_BY_ROLE.get(rk)
+        if not tid or cd_sec is None:
+            return
+        self._ping_cooldown_until.setdefault(tid, {})[rk] = time.time() + float(cd_sec)
+        self._ping_cooldown_last_pair = (
+            self._ping_cooldown_remaining_sec("MOD"),
+            self._ping_cooldown_remaining_sec("OWNER"),
+        )
+        self._apply_ping_buttons_state()
+        if not self._ping_cooldown_timer.isActive():
+            self._ping_cooldown_timer.start()
+
+    def _tick_ping_cooldown(self) -> None:
+        mod_rem = self._ping_cooldown_remaining_sec("MOD")
+        owner_rem = self._ping_cooldown_remaining_sec("OWNER")
+        pair = (mod_rem, owner_rem)
+        if mod_rem <= 0 and owner_rem <= 0:
+            self._ping_cooldown_last_pair = (0, 0)
+            if self._ping_cooldown_timer.isActive():
+                self._ping_cooldown_timer.stop()
+            self._apply_ping_buttons_state()
+            return
+        if pair != self._ping_cooldown_last_pair:
+            self._ping_cooldown_last_pair = pair
+            self._apply_ping_buttons_state()
+
+    def _apply_ping_buttons_state(self) -> None:
+        if not hasattr(self, "ping_bar"):
+            return
+        if self._active_ticket is None or str(self._active_ticket.get("status") or "").lower() == "closed":
+            self.ping_bar.hide()
+            if self._ping_cooldown_timer.isActive():
+                self._ping_cooldown_timer.stop()
+            return
+        self.ping_bar.show()
+        mod_rem = self._ping_cooldown_remaining_sec("MOD")
+        owner_rem = self._ping_cooldown_remaining_sec("OWNER")
+
+        if self._pinging_role == "MOD":
+            self.btn_ping_mod.setEnabled(False)
+            self.btn_ping_mod.setText("Pinging...")
+        elif mod_rem > 0:
+            self.btn_ping_mod.setEnabled(False)
+            self.btn_ping_mod.setText(f"Ping Moderator ({_format_ping_countdown(mod_rem)})")
+        else:
+            self.btn_ping_mod.setEnabled(True)
+            self.btn_ping_mod.setText("Ping Moderator")
+
+        if self._pinging_role == "OWNER":
+            self.btn_ping_owner.setEnabled(False)
+            self.btn_ping_owner.setText("Pinging...")
+        elif owner_rem > 0:
+            self.btn_ping_owner.setEnabled(False)
+            self.btn_ping_owner.setText(f"Ping Owner ({_format_ping_countdown(owner_rem)})")
+        else:
+            self.btn_ping_owner.setEnabled(True)
+            self.btn_ping_owner.setText("Ping Owner")
+
+        if (mod_rem > 0 or owner_rem > 0) and not self._ping_cooldown_timer.isActive():
+            self._ping_cooldown_timer.start()
+
+    def _send_role_ping(self, role_key: str) -> None:
+        rk = "OWNER" if str(role_key).upper() == "OWNER" else "MOD"
+        if not self._active_ticket or self._pinging_role == rk:
+            return
+        if str(self._active_ticket.get("status") or "").lower() == "closed":
+            return
+        rem = self._ping_cooldown_remaining_sec(rk)
+        is_owner = (rk == "OWNER")
+        marker = PING_OWNER_MARKER if is_owner else PING_MOD_MARKER
+        role_label = "Owner" if is_owner else "Moderator"
+        role_id = PING_OWNER_ROLE_ID if is_owner else PING_MOD_ROLE_ID
+        if rem > 0:
+            self._apply_ping_buttons_state()
+            self.toast_requested.emit(
+                f"Please wait {_format_ping_countdown(rem)} before pinging {role_label} again."
+            )
+            return
+
+        self._set_chat_warning("")
+        self._pinging_role = rk
+        self._apply_ping_buttons_state()
+        self.chat_conn_lbl.setText(f"Pinging {role_label}...")
+
+        tid = str(self._active_ticket["ticket_id"])
+        token = str(self._active_ticket["secret_token"])
+
+        worker = _TicketHttpWorker(
+            "POST",
+            f"{TICKET_API_URL.rstrip('/')}/tickets/{tid}/message",
+            headers={"X-Ticket-Token": token},
+            json_body={"content": marker, "ping_role_id": role_id},
+            timeout=REQUEST_TIMEOUT_SEC,
+            parent=self,
+        )
+
+        def _on_ok(data: Dict[str, Any]) -> None:
+            if self._pinging_role == rk:
+                self._pinging_role = ""
+            self.chat_conn_lbl.setText("")
+            new_status = str(data.get("status") or self._active_ticket.get("status") or "open").lower()
+            sent_msg = data.get("message") if isinstance(data.get("message"), dict) else None
+            if sent_msg is not None:
+                m_obj = dict(sent_msg)
+                if not str(m_obj.get("content") or "").strip():
+                    m_obj["content"] = marker
+                self._ingest_message(m_obj, append_ui=True, scroll_mode="force")
+            else:
+                self._ingest_message(
+                    {
+                        "id": str(data.get("message_id") or data.get("id") or ""),
+                        "sender": "user",
+                        "content": marker,
+                        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    },
+                    append_ui=True,
+                    scroll_mode="force",
+                )
+            self._apply_ticket_status_ui(new_status)
+            if new_status != "closed":
+                self._start_ping_cooldown(tid, rk)
+                self.toast_requested.emit(f"Requested {role_label} ping!")
+            self._save_active_ticket_state()
+
+        def _on_err(err: str, code: int) -> None:
+            if self._pinging_role == rk:
+                self._pinging_role = ""
+            self.chat_conn_lbl.setText("")
+            if code in (403, 409) and "closed" in err.lower():
+                self._apply_ticket_status_ui("closed")
+                self._save_active_ticket_state()
+            else:
+                self._apply_ping_buttons_state()
+                self._set_chat_warning(err)
+                self.toast_requested.emit(err)
+
+        worker.succeeded.connect(_on_ok)
+        worker.failed.connect(_on_err)
+        self._track_and_start_worker(worker)
+
     def _update_cooldown_ui(self) -> None:
         rem = self._cooldown_remaining_sec()
         on_cd = rem > 0
@@ -2764,7 +3174,6 @@ class SupportTicketsView(QWidget):
         ign_part = f"IGN {ign}  •  " if ign else ""
         self.chat_info_pill.setText(f"{ign_part}MC {mc_v}  •  LowCore {lc_v}")
         self.btn_header_action.setText("Refresh")
-        self.reply_in.setPlaceholderText("Type your reply to support...")
 
         if rebuild_bubbles:
             self._rebuild_message_bubbles(animate_scroll=False, force_scroll=True)
@@ -2774,10 +3183,55 @@ class SupportTicketsView(QWidget):
             if not self._poll_timer.isActive():
                 self._poll_timer.start()
 
+    def _is_ticket_claimed(self) -> bool:
+        tk = self._active_ticket
+        if not tk:
+            return False
+        if tk.get("claimed") is True or bool(tk.get("claimed_by")):
+            return True
+        if str(tk.get("status") or "").lower() == "claimed":
+            return True
+        for m in self._messages:
+            if str(m.get("sender") or "").lower() == "staff":
+                mc = str(m.get("content") or "").strip()
+                if mc != WAITING_CLAIM_MARKER:
+                    return True
+        return False
+
+    def _has_waiting_claim_marker(self) -> bool:
+        return any(
+            str(m.get("content") or "").strip() == WAITING_CLAIM_MARKER
+            for m in self._messages
+        )
+
+    def _update_waiting_claim_banner(self) -> None:
+        if not hasattr(self, "waiting_claim_banner"):
+            return
+        tk = self._active_ticket
+        if tk is None:
+            self.waiting_claim_banner.hide()
+            return
+        is_closed = (str(tk.get("status") or "").lower() == "closed")
+        if is_closed:
+            self.waiting_claim_banner.hide()
+            self.reply_in.setPlaceholderText(_PLACEHOLDER_CLAIMED)
+            return
+        is_claimed = self._is_ticket_claimed()
+        if is_claimed and tk.get("claimed") is not True:
+            tk["claimed"] = True
+        self.reply_in.setPlaceholderText(_PLACEHOLDER_CLAIMED if is_claimed else _PLACEHOLDER_UNCLAIMED)
+        if not is_claimed and not self._has_waiting_claim_marker():
+            self.waiting_claim_banner.show()
+        else:
+            self.waiting_claim_banner.hide()
+
     def _apply_ticket_status_ui(self, status: str) -> None:
-        is_closed = (str(status or "").lower() == "closed")
+        raw_status = str(status or "").lower()
+        is_closed = (raw_status == "closed")
         if self._active_ticket is not None:
             prev_status = str(self._active_ticket.get("status") or "open").lower()
+            if raw_status == "claimed":
+                self._active_ticket["claimed"] = True
             self._active_ticket["status"] = "closed" if is_closed else "open"
             if is_closed and prev_status != "closed":
                 self._archive_ticket_to_history(mark_closed=True)
@@ -2791,6 +3245,8 @@ class SupportTicketsView(QWidget):
             self.closed_banner.show()
             self.reply_in.setEnabled(False)
             self._reset_send_cooldown()
+            self._apply_ping_buttons_state()
+            self._update_waiting_claim_banner()
             if self._poll_timer.isActive():
                 self._poll_timer.stop()
         else:
@@ -2803,6 +3259,8 @@ class SupportTicketsView(QWidget):
             self.closed_banner.hide()
             self.reply_in.setEnabled(not self._is_sending)
             self._apply_send_button_state()
+            self._apply_ping_buttons_state()
+            self._update_waiting_claim_banner()
 
     # ------------------------------------------------------------------ Composer & Chat Messages
 
@@ -2964,6 +3422,16 @@ class SupportTicketsView(QWidget):
             sender = "user" if sender in ("client", "player", "you") else "staff"
 
         content = str(raw.get("content") or raw.get("message") or raw.get("text") or "").strip()
+        if sender == "staff":
+            if _parse_system_marker(content) is None and _parse_ping_marker(content) is None:
+                m_hdr = _STAFF_HEADER_RE.match(content)
+                if m_hdr:
+                    n = min(7, max(2, int(m_hdr.group(1))))
+                    body = content[m_hdr.end():].strip()
+                    body = _STAFF_PREFIX_RE.sub("", body, count=1).strip()
+                    content = f"[[STAFF:{n}]] {body}" if body else f"[[STAFF:{n}]]"
+                else:
+                    content = _strip_staff_prefix(content)
         created = str(raw.get("created_at") or raw.get("timestamp") or "").strip()
         return {
             "id": str(msg_id) if msg_id is not None else "",
@@ -3004,12 +3472,23 @@ class SupportTicketsView(QWidget):
                             self._last_message_id = mid
                         return None
 
-        prev_sender = self._messages[-1]["sender"] if self._messages else None
-        is_first_in_group = (m["sender"] != prev_sender)
+        prev_msg = self._messages[-1] if self._messages else None
+        grouped_with_prev = _can_group_messages(prev_msg, m)
+        is_first_in_group = not grouped_with_prev
         was_near_bottom = self._is_near_bottom(48) if append_ui else False
         self._messages.append(m)
         if append_ui:
-            self._append_message_bubble(m, is_first_in_group=is_first_in_group, animate_in=self._should_animate_new_bubbles)
+            if grouped_with_prev and self._last_bubble_frame is not None:
+                try:
+                    self._last_bubble_frame.set_group_position(self._last_bubble_is_first, False)
+                except RuntimeError:
+                    pass
+            self._append_message_bubble(
+                m,
+                is_first_in_group=is_first_in_group,
+                is_last_in_group=True,
+                animate_in=self._should_animate_new_bubbles,
+            )
             if scroll_mode == "force":
                 self._schedule_scroll_to_bottom(animate=True, force=True)
             elif scroll_mode == "auto" and was_near_bottom:
@@ -3019,16 +3498,25 @@ class SupportTicketsView(QWidget):
     def _rebuild_message_bubbles(self, animate_scroll: bool = False, force_scroll: bool = False) -> None:
         was_near_bottom = self._is_near_bottom(48)
         self._bubble_frames.clear()
+        self._last_bubble_frame = None
+        self._last_bubble_is_first = True
         while self.msg_lay.count() > 1:
             it = self.msg_lay.takeAt(0)
             w = it.widget()
             if w is not None and w is not self._typing_row_widget:
                 w.deleteLater()
-        prev_sender: Optional[str] = None
-        for m in self._messages:
-            first_in_group = (m.get("sender") != prev_sender)
-            self._append_message_bubble(m, is_first_in_group=first_in_group, animate_in=False)
-            prev_sender = m.get("sender")
+        msgs = self._messages
+        for i, m in enumerate(msgs):
+            prev_m = msgs[i - 1] if i > 0 else None
+            next_m = msgs[i + 1] if (i + 1) < len(msgs) else None
+            first_in_group = not _can_group_messages(prev_m, m)
+            last_in_group = not _can_group_messages(m, next_m)
+            self._append_message_bubble(
+                m,
+                is_first_in_group=first_in_group,
+                is_last_in_group=last_in_group,
+                animate_in=False,
+            )
         if force_scroll or was_near_bottom:
             self._schedule_scroll_to_bottom(animate=animate_scroll, force=force_scroll)
 
@@ -3154,6 +3642,7 @@ class SupportTicketsView(QWidget):
         self,
         msg: Dict[str, Any],
         is_first_in_group: bool = True,
+        is_last_in_group: bool = True,
         animate_in: bool = False,
     ) -> None:
         sender = msg.get("sender")
@@ -3165,6 +3654,148 @@ class SupportTicketsView(QWidget):
         ac = t.get("accent", "#10B981")
         text = t.get("text", "#F8FAFC")
         text_sub = t.get("text_sub", "#94A3B8")
+
+        raw_content = str(msg.get("content") or "").strip()
+        sys_info = _parse_system_marker(raw_content)
+        if sys_info is not None and (sys_info[0] == "WAITING_CLAIM" or sender == "staff"):
+            sys_kind, sys_label = sys_info
+            ts_raw = str(msg.get("created_at") or "").strip()
+            ts_short = ts_raw[11:16] if len(ts_raw) >= 16 and "T" in ts_raw else ts_raw
+
+            row_w = QWidget()
+            row_w.setStyleSheet("background: transparent;")
+            row_l = QHBoxLayout(row_w)
+            row_l.setContentsMargins(0, 12, 0, 0)
+            row_l.setSpacing(0)
+            row_l.addStretch(1)
+
+            if sys_kind == "WAITING_CLAIM":
+                card_bg = "rgba(245, 158, 11, 0.10)" if not is_light else "rgba(245, 158, 11, 0.12)"
+                card_bd = "rgba(245, 158, 11, 0.30)" if not is_light else "rgba(217, 119, 6, 0.32)"
+                title_fg = "#FDE68A" if not is_light else "#92400E"
+                sub_fg = text_sub
+                card = QFrame()
+                card.setStyleSheet(
+                    f"QFrame {{ background: {card_bg}; border: 1px solid {card_bd}; border-radius: 12px; }}"
+                )
+                cl = QVBoxLayout(card)
+                cl.setContentsMargins(18, 10, 18, 10)
+                cl.setSpacing(3)
+                tl = QLabel(_WAITING_CLAIM_TITLE)
+                tl.setFont(_sfont(9, 800))
+                tl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                tl.setStyleSheet(f"color: {title_fg}; background: transparent; border: none;")
+                cl.addWidget(tl)
+                sl = QLabel(_WAITING_CLAIM_SUBTITLE)
+                sl.setFont(_sfont(8, 500))
+                sl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                sl.setWordWrap(True)
+                sl.setStyleSheet(f"color: {sub_fg}; background: transparent; border: none;")
+                cl.addWidget(sl)
+                row_l.addWidget(card)
+            else:
+                if sys_kind == "CLAIMED":
+                    pill_bg = "rgba(16, 185, 129, 0.14)"
+                    pill_bd = "rgba(16, 185, 129, 0.38)"
+                    pill_fg = "#6EE7B7" if not is_light else "#047857"
+                else:
+                    pill_bg = "rgba(56, 189, 248, 0.14)"
+                    pill_bd = "rgba(56, 189, 248, 0.38)"
+                    pill_fg = "#7DD3FC" if not is_light else "#0369A1"
+
+                pill = QFrame()
+                pill.setStyleSheet(
+                    f"QFrame {{ background: {pill_bg}; border: 1px solid {pill_bd}; border-radius: 12px; }}"
+                )
+                pl = QHBoxLayout(pill)
+                pl.setContentsMargins(12, 5, 12, 5)
+                pl.setSpacing(7)
+
+                dot = QLabel("●")
+                dot.setFont(_sfont(7, 800))
+                dot.setStyleSheet(f"color: {pill_fg}; background: transparent; border: none;")
+                pl.addWidget(dot)
+
+                pl_lbl = QLabel(sys_label)
+                pl_lbl.setFont(_sfont(8, 700))
+                pl_lbl.setStyleSheet(f"color: {pill_fg}; background: transparent; border: none;")
+                pl.addWidget(pl_lbl)
+
+                if ts_short:
+                    ts_lbl = QLabel(ts_short)
+                    ts_lbl.setFont(_sfont(7, 600))
+                    ts_lbl.setStyleSheet(f"color: {text_sub}; background: transparent; border: none;")
+                    pl.addWidget(ts_lbl)
+
+                row_l.addWidget(pill)
+
+            row_l.addStretch(1)
+            self._last_bubble_frame = None
+            self._last_bubble_is_first = True
+
+            insert_pos = max(0, self.msg_lay.count() - 1)
+            if self._typing_row_widget is not None:
+                idx_typing = self.msg_lay.indexOf(self._typing_row_widget)
+                if idx_typing >= 0:
+                    insert_pos = idx_typing
+            self.msg_lay.insertWidget(insert_pos, row_w)
+            return
+
+        ping_info = _parse_ping_marker(raw_content)
+        if ping_info is not None:
+            role_key, ping_label = ping_info
+            is_owner = (role_key == "OWNER")
+            pill_bg = "rgba(245, 158, 11, 0.14)" if is_owner else "rgba(59, 130, 246, 0.14)"
+            pill_bd = "rgba(245, 158, 11, 0.38)" if is_owner else "rgba(59, 130, 246, 0.38)"
+            pill_fg = "#FCD34D" if is_owner else "#93C5FD"
+            if is_light:
+                pill_fg = "#B45309" if is_owner else "#1D4ED8"
+
+            row_w = QWidget()
+            row_w.setStyleSheet("background: transparent;")
+            row_l = QHBoxLayout(row_w)
+            row_l.setContentsMargins(0, 12, 0, 0)
+            row_l.setSpacing(0)
+            row_l.addStretch(1)
+
+            pill = QFrame()
+            pill.setStyleSheet(
+                f"QFrame {{ background: {pill_bg}; border: 1px solid {pill_bd}; border-radius: 12px; }}"
+            )
+            pl = QHBoxLayout(pill)
+            pl.setContentsMargins(12, 5, 12, 5)
+            pl.setSpacing(7)
+
+            dot = QLabel("●")
+            dot.setFont(_sfont(7, 800))
+            dot.setStyleSheet(f"color: {pill_fg}; background: transparent; border: none;")
+            pl.addWidget(dot)
+
+            pl_lbl = QLabel(ping_label)
+            pl_lbl.setFont(_sfont(8, 700))
+            pl_lbl.setStyleSheet(f"color: {pill_fg}; background: transparent; border: none;")
+            pl.addWidget(pl_lbl)
+
+            ts_raw = str(msg.get("created_at") or "").strip()
+            ts_short = ts_raw[11:16] if len(ts_raw) >= 16 and "T" in ts_raw else ts_raw
+            if ts_short:
+                ts_lbl = QLabel(ts_short)
+                ts_lbl.setFont(_sfont(7, 600))
+                ts_lbl.setStyleSheet(f"color: {text_sub}; background: transparent; border: none;")
+                pl.addWidget(ts_lbl)
+
+            row_l.addWidget(pill)
+            row_l.addStretch(1)
+            self._last_bubble_frame = None
+            self._last_bubble_is_first = True
+
+            insert_pos = max(0, self.msg_lay.count() - 1)
+            if self._typing_row_widget is not None:
+                idx_typing = self.msg_lay.indexOf(self._typing_row_widget)
+                if idx_typing >= 0:
+                    insert_pos = idx_typing
+            self.msg_lay.insertWidget(insert_pos, row_w)
+            return
 
         if is_user:
             tint = _soft_tint(ac, is_light)
@@ -3181,16 +3812,28 @@ class SupportTicketsView(QWidget):
         row_l.setContentsMargins(0, top_pad, 0, 0)
         row_l.setSpacing(10)
 
-        # Build bubble card with asymmetric 16px/4px corners & 12px 16px padding
-        bubble = _ChatBubbleFrame(is_user=is_user, fill_col=fill_c, border_col=border_c, animate_in=animate_in)
+        # Build connected bubble card with grouped corner radii
+        bubble = _ChatBubbleFrame(
+            is_user=is_user,
+            fill_col=fill_c,
+            border_col=border_c,
+            is_first_in_group=is_first_in_group,
+            is_last_in_group=is_last_in_group,
+            animate_in=animate_in,
+        )
         bubble.setMaximumWidth(self._bubble_max_width())
         bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         self._bubble_frames.append(bubble)
+        self._last_bubble_frame = bubble
+        self._last_bubble_is_first = bool(is_first_in_group)
 
         bl = QVBoxLayout(bubble)
-        bl.setContentsMargins(16, 12, 16, 12)
+        bl.setContentsMargins(16, 12 if is_first_in_group else 9, 16, 12 if is_last_in_group else 9)
         bl.setSpacing(5)
 
+        staff_label, staff_clean_body = (
+            _extract_staff_label_and_body(raw_content) if (not is_user and not is_bot) else ("LowCore Staff", raw_content)
+        )
         if is_first_in_group:
             meta_row = QHBoxLayout()
             meta_row.setSpacing(8)
@@ -3202,7 +3845,7 @@ class SupportTicketsView(QWidget):
                 who_text = "LowCore Support Bot"
                 who_color = text
             else:
-                who_text = "LowCore Staff"
+                who_text = staff_label
                 who_color = "#60A5FA"
             who_lbl = QLabel(who_text)
             who_lbl.setFont(_sfont(8, 800, 0.2))
@@ -3219,7 +3862,7 @@ class SupportTicketsView(QWidget):
             meta_row.addStretch(1)
             bl.addLayout(meta_row)
 
-        content_txt = str(msg.get("content") or "").strip()
+        content_txt = staff_clean_body if (not is_user and not is_bot) else raw_content
         if content_txt:
             body_lbl = QLabel(content_txt)
             body_lbl.setFont(_sfont(9, 500))
@@ -3422,6 +4065,14 @@ class SupportTicketsView(QWidget):
                             if ingested.get("sender") == "staff":
                                 new_staff_msgs.append(ingested)
 
+            if changed:
+                self._sync_ping_cooldowns_from_messages(tid)
+
+            if data.get("claimed") is True or bool(data.get("claimed_by")):
+                if self._active_ticket.get("claimed") is not True:
+                    self._active_ticket["claimed"] = True
+                    changed = True
+
             status = str(data.get("status") or self._active_ticket.get("status") or "open").lower()
             if status != str(self._active_ticket.get("status") or "open").lower():
                 changed = True
@@ -3430,6 +4081,14 @@ class SupportTicketsView(QWidget):
             if new_staff_msgs:
                 latest_staff = new_staff_msgs[-1]
                 preview = str(latest_staff.get("content") or "").strip()
+                sinfo = _parse_system_marker(preview)
+                pinfo = _parse_ping_marker(preview)
+                if sinfo is not None:
+                    preview = sinfo[1]
+                elif pinfo is not None:
+                    preview = pinfo[1]
+                else:
+                    preview = _strip_staff_prefix(preview)
                 if len(preview) > 140:
                     preview = preview[:137].rstrip() + "..."
                 if not preview:
@@ -3616,8 +4275,24 @@ class SupportTicketsView(QWidget):
             if not isinstance(m, dict):
                 continue
             sender = str(m.get("sender") or "staff").lower()
-            who = "You" if sender == "user" else ("LowCore Support Bot" if sender == "bot" else "LowCore Staff")
-            who_col = text if sender == "user" else (ac if sender == "bot" else "#60A5FA")
+            raw_body = str(m.get("content") or "").strip()
+            sinfo = _parse_system_marker(raw_body)
+            pinfo = _parse_ping_marker(raw_body)
+            if sinfo is not None and (sinfo[0] == "WAITING_CLAIM" or sender == "staff"):
+                who = "System"
+                who_col = "#FCD34D" if sinfo[0] == "WAITING_CLAIM" else ("#6EE7B7" if sinfo[0] == "CLAIMED" else "#7DD3FC")
+                body_txt = f"{sinfo[1]}\n{_WAITING_CLAIM_SUBTITLE}" if sinfo[0] == "WAITING_CLAIM" else sinfo[1]
+            elif pinfo is not None:
+                who = "System"
+                who_col = text_sub
+                body_txt = pinfo[1]
+            elif sender == "staff":
+                who, body_txt = _extract_staff_label_and_body(raw_body)
+                who_col = "#60A5FA"
+            else:
+                who = "You" if sender == "user" else "LowCore Support Bot"
+                who_col = text if sender == "user" else ac
+                body_txt = raw_body
             ts_raw = str(m.get("created_at") or "").replace("T", " ")[:16]
 
             card = QFrame()
@@ -3641,7 +4316,6 @@ class SupportTicketsView(QWidget):
             hdr.addStretch(1)
             cl.addLayout(hdr)
 
-            body_txt = str(m.get("content") or "").strip()
             if body_txt:
                 bl = QLabel(body_txt)
                 bl.setFont(_sfont(9, 500))
@@ -3671,10 +4345,20 @@ class SupportTicketsView(QWidget):
             if not isinstance(m, dict):
                 continue
             sender = str(m.get("sender") or "staff").lower()
-            who = "You" if sender == "user" else ("LowCore Support Bot" if sender == "bot" else "LowCore Staff")
             ts = str(m.get("created_at") or "").replace("T", " ")[:19]
             txt = str(m.get("content") or "").strip()
-            lines.append(f"[{ts}] {who}: {txt}")
+            sinfo = _parse_system_marker(txt)
+            pinfo = _parse_ping_marker(txt)
+            if sinfo is not None and (sinfo[0] == "WAITING_CLAIM" or sender == "staff"):
+                lines.append(f"[{ts}] {sinfo[1]}")
+            elif pinfo is not None:
+                lines.append(f"[{ts}] {pinfo[1]}")
+            elif sender == "staff":
+                who, clean_txt = _extract_staff_label_and_body(txt)
+                lines.append(f"[{ts}] {who}: {clean_txt}")
+            else:
+                who = "You" if sender == "user" else "LowCore Support Bot"
+                lines.append(f"[{ts}] {who}: {txt}")
         cb = QApplication.clipboard()
         if cb is not None:
             cb.setText("\n".join(lines))
@@ -3738,6 +4422,8 @@ class SupportTicketsView(QWidget):
                 self._cooldown_timer.stop()
             if self._send_cooldown_timer.isActive():
                 self._send_cooldown_timer.stop()
+            if self._ping_cooldown_timer.isActive():
+                self._ping_cooldown_timer.stop()
         except Exception:
             pass
         for w in list(self._workers):
@@ -3803,6 +4489,16 @@ class SupportTicketsView(QWidget):
             "QFrame#supportClosedBanner { background-color: rgba(239, 68, 68, 0.10); "
             "border: 1px solid rgba(239, 68, 68, 0.26); border-radius: 12px; }"
         )
+        if hasattr(self, "waiting_claim_card"):
+            wc_bg = "rgba(245, 158, 11, 0.12)" if is_light else "rgba(245, 158, 11, 0.10)"
+            wc_bd = "rgba(217, 119, 6, 0.32)" if is_light else "rgba(245, 158, 11, 0.30)"
+            wc_title = "#92400E" if is_light else "#FDE68A"
+            self.waiting_claim_banner.setStyleSheet("QFrame#supportWaitingClaimBanner { background: transparent; border: none; }")
+            self.waiting_claim_card.setStyleSheet(
+                f"QFrame#supportWaitingClaimCard {{ background-color: {wc_bg}; border: 1px solid {wc_bd}; border-radius: 12px; }}"
+            )
+            self.waiting_claim_title_lbl.setStyleSheet(f"color: {wc_title}; background: transparent; border: none;")
+            self.waiting_claim_sub_lbl.setStyleSheet(f"color: {text_sub}; background: transparent; border: none;")
         disc_bg = "rgba(15, 23, 42, 0.04)" if is_light else "rgba(255, 255, 255, 0.04)"
         self.disclaimer_banner.setStyleSheet(
             f"QFrame#supportDisclaimerBanner {{ background-color: {disc_bg}; "
@@ -3818,6 +4514,10 @@ class SupportTicketsView(QWidget):
 
         self.title_lbl.setStyleSheet(f"color: {text}; background: transparent;")
         self.subtitle_lbl.setStyleSheet(f"color: {text_sub}; background: transparent;")
+        if hasattr(self, "ping_hint_lbl"):
+            self.ping_hint_lbl.setStyleSheet(f"color: {text_sub}; background: transparent;")
+        if hasattr(self, "ping_bar"):
+            self.ping_bar.setStyleSheet("QFrame#supportPingBar { background: transparent; border: none; }")
         self.cooldown_lbl.setStyleSheet("color: #FDE68A; background: transparent;")
         self.solved_lbl.setStyleSheet(f"color: {ac}; background: transparent;")
         self.chat_ticket_lbl.setStyleSheet(f"color: {text}; background: transparent;")

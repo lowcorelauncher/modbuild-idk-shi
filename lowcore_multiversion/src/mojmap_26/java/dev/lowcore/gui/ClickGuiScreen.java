@@ -1720,7 +1720,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                 vanilla, GuiUtil.hover(mx, my, gx + 16 + halfW, y + 28, halfW, 20));
 
         String[] styleNames = {"Frosted", "Glass", "Minimal"};
-        String[] styleSubs = {"OneClient blur", "See-through glass", "Crisp minimal"};
+        String[] styleSubs = {"Frosted blur", "See-through glass", "Crisp minimal"};
         int thirdW = (gw - 32) / 3;
         int sy = y + 54;
         for (int i = 0; i < 3; i++) {
@@ -1754,32 +1754,25 @@ public class ClickGuiScreen extends LowCoreScreen {
                 showPrompt, GuiUtil.hover(mx, my, gx + 22 + thirdW * 2, py, thirdW, 18));
 
         int ay = y + 128;
-        cardButton(ctx, gx + 10, ay, halfW, 16, "Preview Custom Main Menu",
-                GuiUtil.alpha(accent, 215), t.accentText, GuiUtil.hover(mx, my, gx + 10, ay, halfW, 16));
-        cardButton(ctx, gx + 16 + halfW, ay, halfW, 16, "Reset Menu Defaults",
-                glassPillBg(t), t.text, GuiUtil.hover(mx, my, gx + 16 + halfW, ay, halfW, 16));
+        cardButton(ctx, gx + 10, ay, gw - 20, 16, "Reset Menu Defaults",
+                glassPillBg(t), t.text, GuiUtil.hover(mx, my, gx + 10, ay, gw - 20, 16));
 
         int y2 = y + card1H + 8;
         int card2H = 102;
         drawFrostedBox(ctx, t, gx, y2, gw, card2H, 10, t.light ? 215 : 148, glassRim(t));
 
         GuiUtil.heading(ctx, "Interface, Cosmetics & Shortcuts", gx + 10, y2 + 9, t.text);
-        boolean isPro = LauncherGuard.isPremium();
-        boolean chromaOn = ConfigManager.isChroma();
         boolean fpOn = ConfigManager.isProCosmeticFirstPerson();
 
-        drawQuickPill(ctx, t, gx + 10, y2 + 27, thirdW, 19,
+        drawQuickPill(ctx, t, gx + 10, y2 + 27, halfW, 19,
                 "Font: " + (ConfigManager.useCustomFont() ? "Inter Sans" : "Minecraft"),
-                ConfigManager.useCustomFont(), GuiUtil.hover(mx, my, gx + 10, y2 + 27, thirdW, 19));
-        drawQuickPill(ctx, t, gx + 16 + thirdW, y2 + 27, thirdW, 19,
+                ConfigManager.useCustomFont(), GuiUtil.hover(mx, my, gx + 10, y2 + 27, halfW, 19));
+        drawQuickPill(ctx, t, gx + 16 + halfW, y2 + 27, halfW, 19,
                 "Scale: " + menuScaleLabel(),
-                false, GuiUtil.hover(mx, my, gx + 16 + thirdW, y2 + 27, thirdW, 19));
-        drawQuickPill(ctx, t, gx + 22 + thirdW * 2, y2 + 27, thirdW, 19,
-                isPro ? ("Chroma: " + (chromaOn ? "ON" : "OFF")) : "Chroma [PRO]",
-                chromaOn, GuiUtil.hover(mx, my, gx + 22 + thirdW * 2, y2 + 27, thirdW, 19));
+                false, GuiUtil.hover(mx, my, gx + 16 + halfW, y2 + 27, halfW, 19));
 
         drawQuickPill(ctx, t, gx + 10, y2 + 50, halfW, 19,
-                "1st Person 3D Cosmetics: " + (fpOn ? "ON" : "OFF"),
+                "Allow Cosmetic Particles in 1st Person: " + (fpOn ? "ON" : "OFF"),
                 fpOn, GuiUtil.hover(mx, my, gx + 10, y2 + 50, halfW, 19));
         drawQuickPill(ctx, t, gx + 16 + halfW, y2 + 50, halfW, 19,
                 "Edit HUD Layout",
@@ -2437,42 +2430,27 @@ public class ClickGuiScreen extends LowCoreScreen {
             return true;
         }
         int ay = y + 128;
-        if (GuiUtil.hover(mx, my, gx + 10, ay, halfW, 16)) {
-            if (ConfigManager.isMainMenuVanillaLook()) {
-                ConfigManager.setMainMenuVanillaLook(false);
-            }
-            VersionMenuBridge.setScreen(new LowCoreTitleScreen());
-            return true;
-        }
-        if (GuiUtil.hover(mx, my, gx + 16 + halfW, ay, halfW, 16)) {
+        if (GuiUtil.hover(mx, my, gx + 10, ay, gw - 20, 16)) {
             ConfigManager.resetMainMenuDefaults();
             showToast("Reset Main Menu defaults");
             return true;
         }
 
         int y2 = y + card1H + 8;
-        if (GuiUtil.hover(mx, my, gx + 10, y2 + 27, thirdW, 19)) {
+        if (GuiUtil.hover(mx, my, gx + 10, y2 + 27, halfW, 19)) {
             ConfigManager.setCustomFont(!ConfigManager.useCustomFont());
             return true;
         }
-        if (GuiUtil.hover(mx, my, gx + 16 + thirdW, y2 + 27, thirdW, 19)) {
+        if (GuiUtil.hover(mx, my, gx + 16 + halfW, y2 + 27, halfW, 19)) {
             float cur = ConfigManager.menuScale();
             float next = cur <= 0.05f ? 0.85f : (cur < 0.95f ? 1.0f : (cur < 1.08f ? 1.15f : 0.0f));
             ConfigManager.setMenuScale(next);
             return true;
         }
-        if (GuiUtil.hover(mx, my, gx + 22 + thirdW * 2, y2 + 27, thirdW, 19)) {
-            if (!LauncherGuard.isPremium()) {
-                showToast("Chroma RGB requires LowCore PRO");
-                return true;
-            }
-            ConfigManager.setChroma(!ConfigManager.isChroma());
-            return true;
-        }
         if (GuiUtil.hover(mx, my, gx + 10, y2 + 50, halfW, 19)) {
             boolean next = !ConfigManager.isProCosmeticFirstPerson();
             ConfigManager.setProCosmeticFirstPerson(next);
-            showToast("1st Person 3D Cosmetics: " + (next ? "ON" : "OFF"));
+            showToast("Cosmetic Particles in 1st Person: " + (next ? "ON" : "OFF"));
             return true;
         }
         if (GuiUtil.hover(mx, my, gx + 16 + halfW, y2 + 50, halfW, 19)) {
@@ -2574,7 +2552,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                 if (GuiUtil.hover(mx, my, pillX, innerY, fpW, 18)) {
                     boolean next = !ConfigManager.isProCosmeticFirstPerson();
                     ConfigManager.setProCosmeticFirstPerson(next);
-                    showToast("1st Person 3D Cosmetics: " + (next ? "ON" : "OFF"));
+                    showToast("Cosmetic Particles in 1st Person: " + (next ? "ON" : "OFF"));
                     return true;
                 }
                 pillX += fpW + 4;

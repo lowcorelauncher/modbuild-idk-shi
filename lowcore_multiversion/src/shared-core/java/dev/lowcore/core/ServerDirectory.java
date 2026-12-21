@@ -4,9 +4,14 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import dev.lowcore.cosmetic.LocalTexture;
+
+import javax.imageio.ImageIO;
 import javax.naming.directory.Attribute;
 import javax.naming.directory.Attributes;
 import javax.naming.directory.InitialDirContext;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -15,6 +20,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.Hashtable;
 import java.util.List;
@@ -33,6 +39,9 @@ public final class ServerDirectory {
     public static final String[] CATEGORIES = {
             "All", "PvP", "Minigames", "SMP", "SkyBlock", "Survival",
             "Prison", "Factions", "Anarchy", "Parkour", "Creative", "RPG", "Cracked"
+    };
+    public static final String[] QUICK_CATEGORIES = {
+            "All", "PvP", "Minigames", "SMP", "SkyBlock", "Survival", "Cracked"
     };
 
     public enum SortMode {
@@ -303,6 +312,7 @@ public final class ServerDirectory {
     private static final int READ_TIMEOUT_MS = 2400;
 
     private static final ConcurrentHashMap<String, PingInfo> PING_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, BufferedImage> ICON_CACHE = new ConcurrentHashMap<>();
     private static final Set<String> IN_FLIGHT = ConcurrentHashMap.newKeySet();
     private static final AtomicInteger SLP_TID = new AtomicInteger(1);
     private static final ExecutorService SLP_EXEC = Executors.newFixedThreadPool(5, r -> {
@@ -420,6 +430,11 @@ public final class ServerDirectory {
         return existing != null ? existing : PingInfo.PENDING_INFO;
     }
 
+    public static BufferedImage getIcon(String address) {
+        if (address == null || address.isBlank()) return null;
+        return ICON_CACHE.get(cacheKey(address));
+    }
+
     public static void refreshAll(List<Entry> entries) {
         if (entries == null) return;
         for (Entry e : entries) {
@@ -510,6 +525,9 @@ public final class ServerDirectory {
                     if (root.has("description")) {
                         motd = stripFormatting(extractText(root.get("description"))).trim();
                     }
+                    if (root.has("favicon") && root.get("favicon").isJsonPrimitive()) {
+                        decodeAndCacheFavicon(cacheKey(rawAddress), root.get("favicon").getAsString());
+                    }
                 } catch (Throwable ignored) {
                 }
 
@@ -517,6 +535,33 @@ public final class ServerDirectory {
             }
         } catch (Throwable ignored) {
             return new PingInfo(PingStatus.OFFLINE, -1, -1, -1, "", System.currentTimeMillis());
+        }
+    }
+
+    private static void decodeAndCacheFavicon(String key, String dataUri) {
+        if (key == null || key.isEmpty() || dataUri == null || dataUri.isEmpty()) return;
+        try {
+            String payload = dataUri.trim();
+            int comma = payload.indexOf(',');
+            if (payload.startsWith("data:") && comma >= 0) {
+                String header = payload.substring(0, comma).toLowerCase(Locale.ROOT);
+                if (!header.contains("image/png") || !header.contains("base64")) return;
+                payload = payload.substring(comma + 1);
+            }
+            payload = payload.replace("\n", "").replace("\r", "").replace(" ", "");
+            if (payload.isEmpty() || payload.length() > 180_000) return;
+            byte[] png = Base64.getDecoder().decode(payload);
+            if (png.length < 16 || png.length > 131_072) return;
+            BufferedImage img;
+            try (ByteArrayInputStream bis = new ByteArrayInputStream(png)) {
+                img = ImageIO.read(bis);
+            }
+            if (img == null || img.getWidth() < 8 || img.getHeight() < 8) return;
+            BufferedImage normalized = (img.getWidth() > 64 || img.getHeight() > 64)
+                    ? LocalTexture.resize(img, 64, 64)
+                    : LocalTexture.toArgb(img);
+            ICON_CACHE.put(key, normalized);
+        } catch (Throwable ignored) {
         }
     }
 

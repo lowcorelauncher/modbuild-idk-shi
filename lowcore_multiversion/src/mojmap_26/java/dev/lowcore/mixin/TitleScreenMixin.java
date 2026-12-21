@@ -13,7 +13,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Replaces Vanilla TitleScreen with LowCore's customizable OneClient-style menu or adds a quick return switch on MC 26.x. */
+/** Replaces Vanilla TitleScreen with LowCore's customizable frosted menu or adds a quick return switch on MC 26.x. */
 @Mixin(TitleScreen.class)
 public abstract class TitleScreenMixin extends Screen {
     protected TitleScreenMixin(Component title) {
