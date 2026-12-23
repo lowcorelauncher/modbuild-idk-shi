@@ -13,6 +13,8 @@ import java.util.WeakHashMap;
 public final class Player3DRenderer {
     public static final int DEFAULT_W = 280;
     public static final int DEFAULT_H = 320;
+    public static final int MENU_W = 210;
+    public static final int MENU_H = 240;
 
     private static BufferedImage fallbackSkinCache;
     private static int lastDefaultCapeAccent = Integer.MIN_VALUE;
@@ -24,6 +26,7 @@ public final class Player3DRenderer {
 
     private final int width;
     private final int height;
+    private final boolean supersample;
     private final int ssW;
     private final int ssH;
     private final int[] colorBuf;
@@ -39,16 +42,21 @@ public final class Player3DRenderer {
     private int rimGlowRgb;
 
     public Player3DRenderer() {
-        this(DEFAULT_W, DEFAULT_H);
+        this(DEFAULT_W, DEFAULT_H, true);
     }
 
     public Player3DRenderer(int width, int height) {
+        this(width, height, true);
+    }
+
+    public Player3DRenderer(int width, int height, boolean supersample) {
         this.width = width;
         this.height = height;
-        this.ssW = width * 2;
-        this.ssH = height * 2;
+        this.supersample = supersample;
+        this.ssW = supersample ? width * 2 : width;
+        this.ssH = supersample ? height * 2 : height;
         this.colorBuf = new int[width * height];
-        this.ssColorBuf = new int[ssW * ssH];
+        this.ssColorBuf = supersample ? new int[ssW * ssH] : this.colorBuf;
         this.ssDepthBuf = new float[ssW * ssH];
     }
 
@@ -249,8 +257,10 @@ public final class Player3DRenderer {
                     });
         }
 
-        // Downsample 2x supersampled buffer with premultiplied alpha averaging for smooth anti-aliased edges
-        downsample2x2();
+        // Downsample 2x supersampled buffer when enabled; main menu uses lightweight single-pass rendering.
+        if (supersample) {
+            downsample2x2();
+        }
 
         if (reusableOut == null || reusableOut.getWidth() != width || reusableOut.getHeight() != height) {
             reusableOut = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);

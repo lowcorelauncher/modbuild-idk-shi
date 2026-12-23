@@ -37,11 +37,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class ServerDirectory {
     public static final String[] CATEGORIES = {
-            "All", "PvP", "Minigames", "SMP", "SkyBlock", "Survival",
+            "All", "Favorites", "PvP", "Minigames", "SMP", "SkyBlock", "Survival",
             "Prison", "Factions", "Anarchy", "Parkour", "Creative", "RPG", "Cracked"
     };
     public static final String[] QUICK_CATEGORIES = {
-            "All", "PvP", "Minigames", "SMP", "SkyBlock", "Survival", "Cracked"
+            "All", "Favorites", "PvP", "Minigames", "SMP", "SkyBlock", "Survival", "Cracked"
     };
 
     public enum SortMode {
@@ -314,6 +314,7 @@ public final class ServerDirectory {
     private static final ConcurrentHashMap<String, PingInfo> PING_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, BufferedImage> ICON_CACHE = new ConcurrentHashMap<>();
     private static final Set<String> IN_FLIGHT = ConcurrentHashMap.newKeySet();
+    private static final AtomicInteger PING_CACHE_VERSION = new AtomicInteger(0);
     private static final AtomicInteger SLP_TID = new AtomicInteger(1);
     private static final ExecutorService SLP_EXEC = Executors.newFixedThreadPool(5, r -> {
         Thread t = new Thread(r, "LowCore-SLP-" + SLP_TID.getAndIncrement());
@@ -338,7 +339,9 @@ public final class ServerDirectory {
         String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
         List<Entry> out = new ArrayList<>(CATALOG.size());
         for (Entry e : CATALOG) {
-            if (!"All".equalsIgnoreCase(cat)) {
+            if ("Favorites".equalsIgnoreCase(cat)) {
+                if (!ConfigManager.isFavoriteServer(e.address)) continue;
+            } else if (!"All".equalsIgnoreCase(cat)) {
                 boolean matchCat = e.category.equalsIgnoreCase(cat)
                         || ("Cracked".equalsIgnoreCase(cat) && e.description.toLowerCase(Locale.ROOT).contains("cracked"));
                 if (!matchCat) continue;
@@ -355,18 +358,21 @@ public final class ServerDirectory {
             out.add(e);
         }
         SortMode mode = sortMode == null ? SortMode.FEATURED : sortMode;
+        Comparator<Entry> favFirst = Comparator.comparingInt(e -> ConfigManager.isFavoriteServer(e.address) ? 0 : 1);
         if (mode == SortMode.ONLINE) {
-            out.sort(Comparator.<Entry>comparingInt(e -> {
+            out.sort(favFirst.thenComparingInt(e -> {
                 PingInfo p = PING_CACHE.get(cacheKey(e.address));
                 return (p != null && p.status == PingStatus.ONLINE && p.online >= 0) ? -p.online : 1;
             }).thenComparing(Entry::name, String.CASE_INSENSITIVE_ORDER));
         } else if (mode == SortMode.LOW_PING) {
-            out.sort(Comparator.<Entry>comparingInt(e -> {
+            out.sort(favFirst.thenComparingInt(e -> {
                 PingInfo p = PING_CACHE.get(cacheKey(e.address));
                 return (p != null && p.status == PingStatus.ONLINE && p.latencyMs >= 0) ? p.latencyMs : Integer.MAX_VALUE;
             }).thenComparing(Entry::name, String.CASE_INSENSITIVE_ORDER));
         } else if (mode == SortMode.NAME) {
-            out.sort(Comparator.comparing(Entry::name, String.CASE_INSENSITIVE_ORDER));
+            out.sort(favFirst.thenComparing(Entry::name, String.CASE_INSENSITIVE_ORDER));
+        } else {
+            out.sort(favFirst);
         }
         return out;
     }
@@ -405,6 +411,27 @@ public final class ServerDirectory {
         return address == null ? "" : address.trim().toLowerCase(Locale.ROOT);
     }
 
+    public static int pingCacheVersion() {
+        return PING_CACHE_VERSION.get();
+    }
+
+    /** Passive non-queueing cache read for render loops so drawing never spams network pings. */
+    public static PingInfo getPingCached(String address) {
+        if (address == null || address.isBlank()) return PingInfo.PENDING_INFO;
+        PingInfo existing = PING_CACHE.get(cacheKey(address));
+        return existing != null ? existing : PingInfo.PENDING_INFO;
+    }
+
+    public static void queueMissingPings(List<Entry> entries) {
+        if (entries == null) return;
+        for (Entry e : entries) {
+            String key = cacheKey(e.address);
+            if (!PING_CACHE.containsKey(key)) {
+                getOrQueuePing(e.address);
+            }
+        }
+    }
+
     public static PingInfo getOrQueuePing(String address) {
         if (address == null || address.isBlank()) return PingInfo.PENDING_INFO;
         String key = cacheKey(address);
@@ -419,6 +446,7 @@ public final class ServerDirectory {
                     try {
                         PingInfo info = performPing(address.trim());
                         PING_CACHE.put(key, info);
+                        PING_CACHE_VERSION.incrementAndGet();
                     } finally {
                         IN_FLIGHT.remove(key);
                     }
@@ -460,6 +488,7 @@ public final class ServerDirectory {
             PING_CACHE.remove(key);
             getOrQueuePing(e.address);
         }
+        PING_CACHE_VERSION.incrementAndGet();
     }
 
     private static PingInfo performPing(String rawAddress) {

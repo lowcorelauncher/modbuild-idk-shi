@@ -225,6 +225,8 @@ public final class Modules {
                 Category.VISUALS, true);
         nametag.add(Setting.mode("iconStyle", "Icon Style", 0,
                 "Auto (Gold PRO)", "Classic White", "Crimson", "Chroma [PRO]", "Text Tag"));
+        nametag.add(Setting.bool("showNametag", "Show LowCore Nametag", true)
+                .describe("Completely hides or shows the LowCore badge above players' heads."));
         nametag.add(Setting.bool("showSelf", "Show Own Tag (F5)", true));
         nametag.add(Setting.bool("showOthers", "Show Other LowCore Players", true));
         nametag.add(Setting.bool("showTabIcon", "Show in Tab List", true));

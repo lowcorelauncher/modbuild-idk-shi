@@ -92,6 +92,9 @@ public final class ConfigManager {
     private static String capePath = "";
     private static boolean capeEnabled = false;
     private static int capeFit = 0;
+    private static boolean capeMirror = false;
+    private static final java.util.Set<String> favoriteServers = new java.util.LinkedHashSet<>();
+    private static final java.util.concurrent.atomic.AtomicInteger favoriteServersVersion = new java.util.concurrent.atomic.AtomicInteger(0);
     private static String skinPath = "";
     private static boolean skinEnabled = false;
     private static boolean skinSlim = false;
@@ -203,11 +206,55 @@ public final class ConfigManager {
         return capeFit;
     }
 
+    public static boolean isCapeMirrored() {
+        return capeMirror;
+    }
+
+    public static void setCapeMirrored(boolean mirrored) {
+        capeMirror = mirrored;
+        save();
+    }
+
     public static void setCapeConfig(String path, boolean enabled, int fit) {
         capePath = path == null ? "" : path;
         capeEnabled = enabled;
         capeFit = Math.max(0, Math.min(2, fit));
         save();
+    }
+
+    public static boolean isFavoriteServer(String address) {
+        if (address == null || address.isBlank()) return false;
+        synchronized (favoriteServers) {
+            return favoriteServers.contains(address.trim().toLowerCase(java.util.Locale.ROOT));
+        }
+    }
+
+    public static boolean toggleFavoriteServer(String address) {
+        if (address == null || address.isBlank()) return false;
+        String key = address.trim().toLowerCase(java.util.Locale.ROOT);
+        boolean added;
+        synchronized (favoriteServers) {
+            if (favoriteServers.contains(key)) {
+                favoriteServers.remove(key);
+                added = false;
+            } else {
+                favoriteServers.add(key);
+                added = true;
+            }
+        }
+        favoriteServersVersion.incrementAndGet();
+        save();
+        return added;
+    }
+
+    public static java.util.Set<String> favoriteServers() {
+        synchronized (favoriteServers) {
+            return new java.util.LinkedHashSet<>(favoriteServers);
+        }
+    }
+
+    public static int favoriteServersVersion() {
+        return favoriteServersVersion.get();
     }
 
     public static String skinPath() {
@@ -1134,6 +1181,19 @@ public final class ConfigManager {
                 if (c.has("path")) capePath = c.get("path").getAsString();
                 if (c.has("enabled")) capeEnabled = c.get("enabled").getAsBoolean();
                 if (c.has("fit")) capeFit = Math.max(0, Math.min(2, c.get("fit").getAsInt()));
+                if (c.has("mirror")) capeMirror = c.get("mirror").getAsBoolean();
+            }
+            if (root.has("favoriteServers") && root.get("favoriteServers").isJsonArray()) {
+                synchronized (favoriteServers) {
+                    favoriteServers.clear();
+                    for (JsonElement el : root.getAsJsonArray("favoriteServers")) {
+                        if (el.isJsonPrimitive()) {
+                            String addr = el.getAsString().trim().toLowerCase(java.util.Locale.ROOT);
+                            if (!addr.isEmpty()) favoriteServers.add(addr);
+                        }
+                    }
+                }
+                favoriteServersVersion.incrementAndGet();
             }
             if (root.has("skin") && root.get("skin").isJsonObject()) {
                 JsonObject sk = root.getAsJsonObject("skin");
@@ -1341,7 +1401,16 @@ public final class ConfigManager {
             cape.addProperty("path", capePath);
             cape.addProperty("enabled", capeEnabled);
             cape.addProperty("fit", capeFit);
+            cape.addProperty("mirror", capeMirror);
             root.add("cape", cape);
+
+            JsonArray favArr = new JsonArray();
+            synchronized (favoriteServers) {
+                for (String addr : favoriteServers) {
+                    favArr.add(addr);
+                }
+            }
+            root.add("favoriteServers", favArr);
 
             JsonObject skin = new JsonObject();
             skin.addProperty("path", skinPath);

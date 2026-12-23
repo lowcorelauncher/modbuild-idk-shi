@@ -19,7 +19,7 @@ public abstract class SelfNameTagMixin {
         if (mc == null || mc.player == null || entity != mc.player) return;
         if (mc.options.hudHidden || mc.options.getPerspective().isFirstPerson() || entity.isInvisible()) return;
         Module mod = ModuleManager.get("nametag_prefix");
-        if (mod != null && mod.enabled && mod.bool("showSelf")) {
+        if (mod != null && mod.enabled && (mod.setting("showNametag") == null || mod.bool("showNametag")) && mod.bool("showSelf")) {
             cir.setReturnValue(true);
         }
     }

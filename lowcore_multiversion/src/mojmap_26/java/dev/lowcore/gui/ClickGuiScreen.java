@@ -124,7 +124,7 @@ public class ClickGuiScreen extends LowCoreScreen {
     private BufferedImage lastPreviewRef;
     private Identifier previewTexId;
 
-    private final Player3DRenderer wardrobePlayer3d = new Player3DRenderer();
+    private final Player3DRenderer wardrobePlayer3d = new Player3DRenderer(Player3DRenderer.MENU_W, Player3DRenderer.MENU_H, false);
     private float wardrobeYaw = 152f;
     private int lastWardrobeSubTab = -1;
     private boolean draggingWardrobeChar;
@@ -136,6 +136,18 @@ public class ClickGuiScreen extends LowCoreScreen {
     private long wardrobeLastRenderMs;
     private boolean wardrobeDirty3d = true;
     private long wardrobeFxFlashUntilMs;
+    private boolean hasLastWardrobe3d;
+    private BufferedImage lastWardrobeSkin;
+    private BufferedImage lastWardrobeCape;
+    private boolean lastWardrobeShowCape;
+    private int lastWardrobeAcc = -1;
+    private int lastWardrobeAccCol;
+    private int lastWardrobeAccent;
+    private boolean lastWardrobeSlim;
+    private float lastWardrobeYaw;
+    private float lastWardrobeLookYaw;
+    private float lastWardrobeLookPitch;
+    private int lastWardrobeAnimBucket = -1;
 
     private long openedAtMs = System.currentTimeMillis();
     private long lastFrameMs = System.currentTimeMillis();
@@ -144,6 +156,32 @@ public class ClickGuiScreen extends LowCoreScreen {
     private List<String> pendingTooltip;
     private String toastMsg = "";
     private long toastUntil;
+
+    private String cachedStatsText = "";
+    private int cachedStatsFps = -1;
+    private int cachedStatsEnabled = -1;
+    private int cachedStatsTotal = -1;
+    private long lastStatsUpdateMs;
+
+    private static Identifier holidayBulbTexId;
+    private static boolean holidayBulbTexTried;
+    private static int holidayCacheX = Integer.MIN_VALUE;
+    private static int holidayCacheY = Integer.MIN_VALUE;
+    private static int holidayCacheW = -1;
+    private static int holidayCacheSpacing = -1;
+    private static int[] holidayBulbX = new int[0];
+    private static int[] holidayBulbY = new int[0];
+
+    private final Map<String, BufferedImage> serverIconSrc = new HashMap<>();
+    private final Map<String, Identifier> serverIconTex = new HashMap<>();
+    private final Map<String, Boolean> savedServerCache = new HashMap<>();
+    private List<ServerDirectory.Entry> cachedServerList;
+    private String cachedServerCat;
+    private String cachedServerQuery;
+    private ServerDirectory.SortMode cachedServerSort;
+    private int cachedServerFavVer = -1;
+    private int cachedServerPingVer = -1;
+    private boolean serversInitialPinged;
 
     private List<Module> cachedVisibleModules;
     private Tab cachedVisibleTab;
@@ -415,12 +453,23 @@ public class ClickGuiScreen extends LowCoreScreen {
         GuiUtil.heading(ctx, "LowCore", brandX, hy + 9, t.text);
         int cursorX = brandX + GuiUtil.headingWidth("LowCore") + 8;
 
-        int enabledTotal = 0;
-        for (Module mod : ModuleManager.modules()) {
-            if (mod.enabled) enabledTotal++;
+        long statsNow = System.currentTimeMillis();
+        int totalMods = ModuleManager.modules().size();
+        if (cachedStatsText.isEmpty() || totalMods != cachedStatsTotal || statsNow - lastStatsUpdateMs >= 350L) {
+            int enabledTotal = 0;
+            for (Module mod : ModuleManager.modules()) {
+                if (mod.enabled) enabledTotal++;
+            }
+            int fps = mc != null ? mc.getFps() : 0;
+            if (fps != cachedStatsFps || enabledTotal != cachedStatsEnabled || totalMods != cachedStatsTotal || cachedStatsText.isEmpty()) {
+                cachedStatsFps = fps;
+                cachedStatsEnabled = enabledTotal;
+                cachedStatsTotal = totalMods;
+                cachedStatsText = fps + " FPS  \u00B7  " + enabledTotal + "/" + totalMods + " ON";
+            }
+            lastStatsUpdateMs = statsNow;
         }
-        int fps = mc != null ? mc.getFps() : 0;
-        String stats = fps + " FPS  \u00B7  " + enabledTotal + "/" + ModuleManager.modules().size() + " ON";
+        String stats = cachedStatsText;
         int statsW = GuiUtil.smallWidth(stats) + 14;
         if (cursorX + statsW + 10 < l.maxFpsX) {
             GuiUtil.fillRounded(ctx, cursorX, hy + 5, statsW, 16, 8, t.light ? 0x16000000 : 0x22FFFFFF);
@@ -499,35 +548,89 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
     }
 
+    private static Identifier ensureHolidayBulbTexture() {
+        if (holidayBulbTexId != null || holidayBulbTexTried) {
+            return holidayBulbTexId;
+        }
+        holidayBulbTexTried = true;
+        try {
+            int size = 24;
+            BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+            double center = (size - 1) * 0.5;
+            for (int py = 0; py < size; py++) {
+                double dy = (py - center) / center;
+                for (int px = 0; px < size; px++) {
+                    double dx = (px - center) / center;
+                    double dist = Math.sqrt(dx * dx + dy * dy);
+                    if (dist >= 1.0) continue;
+                    double halo = Math.pow(Math.max(0.0, 1.0 - dist), 2.1) * 0.42;
+                    double mid = Math.pow(Math.max(0.0, 1.0 - dist / 0.58), 1.55) * 0.65;
+                    double core = Math.max(0.0, 1.0 - dist / 0.30);
+                    double a = Math.min(1.0, halo + mid + core);
+                    int ai = Math.max(0, Math.min(255, (int) Math.round(a * 255.0)));
+                    img.setRGB(px, py, (ai << 24) | 0x00FFFFFF);
+                }
+            }
+            holidayBulbTexId = VersionTextureBackend.uploadBuffered(img, "lowcore", "textures/gui/holiday_bulb_glow.png");
+        } catch (Throwable ignored) {
+            holidayBulbTexId = null;
+        }
+        return holidayBulbTexId;
+    }
+
+    private static void ensureHolidayBulbPositions(int x, int y, int w, int spacing) {
+        if (holidayCacheX == x && holidayCacheY == y && holidayCacheW == w && holidayCacheSpacing == spacing) {
+            return;
+        }
+        holidayCacheX = x;
+        holidayCacheY = y;
+        holidayCacheW = w;
+        holidayCacheSpacing = spacing;
+        int startX = x + 10;
+        int endX = x + w - 10;
+        int step = Math.max(8, spacing);
+        int count = endX >= startX ? ((endX - startX) / step) + 1 : 0;
+        holidayBulbX = new int[count];
+        holidayBulbY = new int[count];
+        for (int i = 0; i < count; i++) {
+            holidayBulbX[i] = startX + i * step;
+            holidayBulbY[i] = y + ((i & 1) == 0 ? 3 : 5);
+        }
+    }
+
     private static void renderHolidayLights(GuiGraphicsExtractor ctx, int x, int y, int w, long nowMs, int spacing) {
         if (w < 24) return;
+        ensureHolidayBulbPositions(x, y, w, spacing);
+        int count = holidayBulbX.length;
+        if (count == 0) return;
+
+        for (int i = 1; i < count; i++) {
+            int px = holidayBulbX[i - 1];
+            int py = holidayBulbY[i - 1] - 1;
+            int bx = holidayBulbX[i];
+            int by = holidayBulbY[i] - 1;
+            int midX = (px + bx) >> 1;
+            int sagY = Math.max(py, by) + 1;
+            ctx.fill(px, py, midX, py + 1, 0xAA173826);
+            ctx.fill(midX - 1, sagY, bx, sagY + 1, 0xAA173826);
+        }
+
+        Identifier bulbTex = ensureHolidayBulbTexture();
         double sec = nowMs / 1000.0;
-        int startX = x + 8;
-        int endX = x + w - 8;
-        int prevX = -1;
-        int prevY = 0;
-        int idx = 0;
-        for (int bx = startX; bx <= endX; bx += spacing) {
-            int by = y + ((idx & 1) == 0 ? 3 : 5);
-            if (prevX >= 0) {
-                int midX = (prevX + bx) / 2;
-                int midY = Math.max(prevY, by) + 1;
-                GuiUtil.drawSmoothLine(ctx, prevX, prevY - 1, midX, midY - 1, 0xAA173826);
-                GuiUtil.drawSmoothLine(ctx, midX, midY - 1, bx, by - 1, 0xAA173826);
-            }
-            int baseCol = HOLIDAY_BULB_COLORS[idx % HOLIDAY_BULB_COLORS.length];
-            double pulse = 0.55 + 0.45 * Math.sin(sec * 2.5 + idx * 1.15);
-            int haloA = Math.min(255, (int) Math.round(48 * pulse));
-            int glowA = Math.min(255, (int) Math.round(115 * pulse));
-            int coreA = Math.min(255, (int) Math.round(230 * (0.65 + 0.35 * pulse)));
+        for (int i = 0; i < count; i++) {
+            int bx = holidayBulbX[i];
+            int by = holidayBulbY[i];
+            int baseCol = HOLIDAY_BULB_COLORS[i % HOLIDAY_BULB_COLORS.length];
+            double pulse = 0.55 + 0.45 * Math.sin(sec * 2.5 + i * 1.15);
+            int glowA = Math.min(255, (int) Math.round(220 * pulse));
             ctx.fill(bx - 1, by - 2, bx + 2, by, 0xCC1E293B);
-            GuiUtil.fillCircle(ctx, bx, by + 2, 5, GuiUtil.alpha(baseCol, haloA));
-            GuiUtil.fillCircle(ctx, bx, by + 2, 3, GuiUtil.alpha(baseCol, glowA));
-            GuiUtil.fillCircle(ctx, bx, by + 2, 2, GuiUtil.alpha(baseCol, coreA));
-            ctx.fill(bx - 1, by + 1, bx, by + 2, GuiUtil.alpha(0xFFFFFFFF, Math.min(255, (int) Math.round(155 * pulse))));
-            prevX = bx;
-            prevY = by;
-            idx++;
+            if (bulbTex != null) {
+                GuiUtil.drawTextureRegionTinted(ctx, bulbTex, bx - 6, by - 4, 12, 12,
+                        0.0f, 0.0f, 24, 24, 24, 24, GuiUtil.alpha(baseCol, glowA));
+            } else {
+                GuiUtil.fillCircle(ctx, bx, by + 2, 3, GuiUtil.alpha(baseCol, glowA));
+            }
+            ctx.fill(bx - 1, by + 1, bx, by + 2, GuiUtil.alpha(0xFFFFFFFF, Math.min(255, (int) Math.round(165 * pulse))));
         }
     }
 
@@ -618,15 +721,22 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.fillCircle(ctx, cx + 17, cy + 16, 9, iconBg);
             GuiUtil.drawModuleIcon(ctx, m.id, cx + 11, cy + 10, 12, iconCol);
 
-            int titleMaxW = cardW - 70;
-            GuiUtil.heading(ctx, GuiUtil.trimHeading(m.name, titleMaxW), cx + 31, cy + 8, t.text);
-            GuiUtil.small(ctx, GuiUtil.trim(m.category.label, titleMaxW), cx + 31, cy + 18,
+            int titleMaxW = cardW - (m.premium && !lockedPro ? 96 : 70);
+            GuiUtil.heading(ctx, GuiUtil.trimHeading(m.name, Math.max(36, titleMaxW)), cx + 31, cy + 8, t.text);
+            GuiUtil.small(ctx, GuiUtil.trim(m.category.label, Math.max(36, titleMaxW)), cx + 31, cy + 18,
                     GuiUtil.alpha(t.muted, 195));
 
             if (lockedPro) {
                 GuiUtil.fillRounded(ctx, cx + cardW - 35, cy + 9, 26, 13, 6, GuiUtil.alpha(t.warning, 38));
+                GuiUtil.drawRoundedBorder(ctx, cx + cardW - 35, cy + 9, 26, 13, 6, GuiUtil.alpha(t.warning, 165));
                 GuiUtil.centeredSmall(ctx, "PRO", cx + cardW - 22, cy + 12, t.warning);
             } else {
+                if (m.premium) {
+                    int proX = cx + cardW - 60;
+                    GuiUtil.fillRounded(ctx, proX, cy + 10, 22, 11, 5, GuiUtil.alpha(t.warning, 42));
+                    GuiUtil.drawRoundedBorder(ctx, proX, cy + 10, 22, 11, 5, GuiUtil.alpha(t.warning, 165));
+                    GuiUtil.centeredSmall(ctx, "PRO", proX + 11, cy + 12, t.warning);
+                }
                 drawFrostedToggle(ctx, t, cx + cardW - 35, cy + 9, m.toggleAnim);
             }
 
@@ -717,8 +827,10 @@ public class ClickGuiScreen extends LowCoreScreen {
             return out;
         }
         if ("nametag_prefix".equals(m.id)) {
+            Setting showTag = m.setting("showNametag");
             Setting self = m.setting("showSelf");
             Setting tab = m.setting("showTabIcon");
+            if (showTag != null) out.add(new QuickPill("Show Tag", showTag.getBool(), false, showTag));
             if (self != null) out.add(new QuickPill("F5 Self", self.getBool(), false, self));
             if (tab != null) out.add(new QuickPill("Tab Icon", tab.getBool(), false, tab));
             return out;
@@ -999,13 +1111,27 @@ public class ClickGuiScreen extends LowCoreScreen {
                 wardrobe3dTex = null;
             }
         }
-        if ((wardrobeDirty3d || wardrobe3dFrame == null || (now - wardrobeLastRenderMs) >= 66L)
+        final float curYaw = wardrobeYaw;
+        final boolean facingFront = Math.abs(Mth.wrapDegrees(curYaw)) < 95f;
+        final float lookYaw = facingFront ? Mth.clamp((mx - (leftX + leftW / 2f)) * 0.12f, -16f, 16f) : 0f;
+        final float lookPitch = facingFront ? Mth.clamp(-((my - (drawY + drawH * 0.25f)) * 0.10f), -10f, 10f) : 0f;
+        final boolean fSlim = SkinManager.isSlim();
+        final boolean isAnimatedScene = (showCape && CapeManager.animated()) || renderAcc > 0;
+        final int animBucket = isAnimatedScene ? (int) (now / 120L) : 0;
+        final boolean sceneChanged = !hasLastWardrobe3d
+                || lastWardrobeSkin != skinImg
+                || lastWardrobeCape != capeImg
+                || lastWardrobeShowCape != showCape
+                || lastWardrobeAcc != renderAcc
+                || lastWardrobeAccCol != accCol
+                || lastWardrobeAccent != accent
+                || lastWardrobeSlim != fSlim
+                || Math.abs(lastWardrobeYaw - curYaw) > 0.25f
+                || Math.abs(lastWardrobeLookYaw - lookYaw) > 0.45f
+                || Math.abs(lastWardrobeLookPitch - lookPitch) > 0.45f
+                || (isAnimatedScene && lastWardrobeAnimBucket != animBucket);
+        if ((wardrobeDirty3d || wardrobe3dFrame == null || (sceneChanged && (now - wardrobeLastRenderMs) >= 66L))
                 && wardrobeRendering3d.compareAndSet(false, true)) {
-            final float curYaw = wardrobeYaw;
-            final boolean facingFront = Math.abs(Mth.wrapDegrees(curYaw)) < 95f;
-            final float lookYaw = facingFront ? Mth.clamp((mx - (leftX + leftW / 2f)) * 0.12f, -16f, 16f) : 0f;
-            final float lookPitch = facingFront ? Mth.clamp(-((my - (drawY + drawH * 0.25f)) * 0.10f), -10f, 10f) : 0f;
-            final boolean fSlim = SkinManager.isSlim();
             final boolean fShowCape = showCape;
             final int fRenderAcc = renderAcc;
             final int fAccCol = accCol;
@@ -1013,6 +1139,18 @@ public class ClickGuiScreen extends LowCoreScreen {
             final int fAccent = accent;
             wardrobeLastRenderMs = now;
             wardrobeDirty3d = false;
+            hasLastWardrobe3d = true;
+            lastWardrobeSkin = skinImg;
+            lastWardrobeCape = capeImg;
+            lastWardrobeShowCape = fShowCape;
+            lastWardrobeAcc = fRenderAcc;
+            lastWardrobeAccCol = fAccCol;
+            lastWardrobeAccent = fAccent;
+            lastWardrobeSlim = fSlim;
+            lastWardrobeYaw = curYaw;
+            lastWardrobeLookYaw = lookYaw;
+            lastWardrobeLookPitch = lookPitch;
+            lastWardrobeAnimBucket = animBucket;
             OptimizationEngine.submitBackground(() -> {
                 try {
                     pendingWardrobeFrame = wardrobePlayer3d.render(
@@ -1037,7 +1175,7 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         if (wardrobe3dTex != null) {
             GuiUtil.drawTextureScaled(ctx, wardrobe3dTex, drawX, drawY, drawW, drawH,
-                    Player3DRenderer.DEFAULT_W, Player3DRenderer.DEFAULT_H);
+                    Player3DRenderer.MENU_W, Player3DRenderer.MENU_H);
         }
 
         GuiUtil.centeredSmall(ctx, "Drag to rotate 360\u00B0", leftX + leftW / 2, innerY + innerH - 36, t.muted);
@@ -1120,6 +1258,13 @@ public class ClickGuiScreen extends LowCoreScreen {
                 boolean hov = GuiUtil.hover(mx, my, pillX, innerY, pw, 18);
                 drawQuickPill(ctx, t, pillX, innerY, pw, 18, fits[i], active, hov);
                 pillX += pw + 4;
+            }
+            String mirrorLbl = "Mirror";
+            int mirrorW = GuiUtil.smallWidth(mirrorLbl) + 12;
+            if (pillX + 2 + mirrorW <= rightX + rightW) {
+                boolean mirrored = CapeManager.isMirrored();
+                boolean mHov = GuiUtil.hover(mx, my, pillX + 2, innerY, mirrorW, 18);
+                drawQuickPill(ctx, t, pillX + 2, innerY, mirrorW, 18, mirrorLbl, mirrored, mHov);
             }
         }
 
@@ -1529,6 +1674,55 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
     }
 
+    private List<ServerDirectory.Entry> visibleServers() {
+        int favVer = ConfigManager.favoriteServersVersion();
+        int pingVer = ServerDirectory.pingCacheVersion();
+        if (cachedServerList != null
+                && selectedServerCategory.equals(cachedServerCat)
+                && searchQuery.equals(cachedServerQuery)
+                && serverSort == cachedServerSort
+                && favVer == cachedServerFavVer
+                && pingVer == cachedServerPingVer) {
+            return cachedServerList;
+        }
+        cachedServerCat = selectedServerCategory;
+        cachedServerQuery = searchQuery;
+        cachedServerSort = serverSort;
+        cachedServerFavVer = favVer;
+        cachedServerPingVer = pingVer;
+        cachedServerList = ServerDirectory.filter(selectedServerCategory, searchQuery, serverSort);
+        return cachedServerList;
+    }
+
+    private Identifier getServerIconTexture(String address) {
+        if (address == null || address.isBlank()) return null;
+        String key = address.trim().toLowerCase(Locale.ROOT);
+        BufferedImage img = ServerDirectory.getIcon(address);
+        if (img == null) return null;
+        BufferedImage prev = serverIconSrc.get(key);
+        Identifier existing = serverIconTex.get(key);
+        if (existing != null && prev == img) return existing;
+        try {
+            String safePath = "textures/gui/srv_" + Integer.toHexString(key.hashCode()) + ".png";
+            Identifier id = VersionTextureBackend.uploadDynamic(img, "lowcore", safePath);
+            serverIconSrc.put(key, img);
+            serverIconTex.put(key, id);
+            return id;
+        } catch (Throwable ignored) {
+            return existing;
+        }
+    }
+
+    private boolean isServerSavedCached(String address) {
+        if (address == null || address.isBlank()) return false;
+        String key = address.trim().toLowerCase(Locale.ROOT);
+        Boolean cached = savedServerCache.get(key);
+        if (cached != null) return cached;
+        boolean saved = VersionMenuBridge.isServerInList(address);
+        savedServerCache.put(key, saved);
+        return saved;
+    }
+
     private void renderServersView(GuiGraphicsExtractor ctx, Theme t, Layout l, int mx, int my) {
         int gx = l.contentX;
         int gy = l.titleY;
@@ -1540,7 +1734,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         int cx = gx;
         int cy = gy;
         for (String cat : ServerDirectory.CATEGORIES) {
-            int pw = GuiUtil.smallWidth(cat) + 12;
+            int pw = GuiUtil.smallWidth(cat) + 14;
             if (cx > gx && cx + pw > gx + gw) {
                 cx = gx;
                 cy += 18;
@@ -1552,7 +1746,11 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
 
         int actionY = cy + 20;
-        List<ServerDirectory.Entry> list = ServerDirectory.filter(selectedServerCategory, searchQuery, serverSort);
+        List<ServerDirectory.Entry> list = visibleServers();
+        if (!serversInitialPinged) {
+            serversInitialPinged = true;
+            ServerDirectory.queueMissingPings(list);
+        }
         boolean hasIp = ServerDirectory.looksLikeIp(searchQuery);
 
         int vanW = 66;
@@ -1582,7 +1780,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             GuiUtil.centeredSmall(ctx, countTxt, gx + cw / 2, actionY + 5, accent);
             int hintX = gx + cw + 6;
             if (sortX - hintX > 56) {
-                GuiUtil.small(ctx, GuiUtil.trim("Live ping · Click row to join", sortX - hintX - 4), hintX, actionY + 5, t.muted);
+                GuiUtil.small(ctx, GuiUtil.trim("Live ping \u00B7 Click row to join", sortX - hintX - 4), hintX, actionY + 5, t.muted);
             }
         }
 
@@ -1596,8 +1794,10 @@ public class ClickGuiScreen extends LowCoreScreen {
 
         GuiUtil.enableScissor(ctx, gx - 2, listY, gx + gw + 2, listY + listH);
         if (list.isEmpty()) {
-            GuiUtil.centeredSmall(ctx, "No servers match \"" + searchQuery + "\" — enter an IP above to Direct Join.",
-                    gx + gw / 2, listY + listH / 2 - 4, t.muted);
+            String emptyMsg = "Favorites".equalsIgnoreCase(selectedServerCategory)
+                    ? "No favorite servers yet \u2014 click \u2606 on any server to pin it here."
+                    : "No servers match \"" + searchQuery + "\" \u2014 enter an IP above to Direct Join.";
+            GuiUtil.centeredSmall(ctx, emptyMsg, gx + gw / 2, listY + listH / 2 - 4, t.muted);
         } else {
             int cardW = gw - 8;
             for (int i = 0; i < list.size(); i++) {
@@ -1605,7 +1805,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                 int ry = listY + i * (rowH + gap) - serversScroll;
                 if (ry + rowH < listY || ry > listY + listH) continue;
 
-                ServerDirectory.PingInfo ps = ServerDirectory.getOrQueuePing(e.address());
+                ServerDirectory.PingInfo ps = ServerDirectory.getPingCached(e.address());
                 boolean isOnline = ps.status() == ServerDirectory.PingStatus.ONLINE;
                 boolean isPending = ps.status() == ServerDirectory.PingStatus.PENDING;
                 boolean rowHov = GuiUtil.hover(mx, my, gx, ry, cardW, rowH);
@@ -1613,26 +1813,36 @@ public class ClickGuiScreen extends LowCoreScreen {
                 drawFrostedBox(ctx, t, gx, ry, cardW, rowH, 8,
                         rowHov ? (t.light ? 232 : 162) : (t.light ? 208 : 126), rim);
 
-                // Rounded monogram emblem tile
+                // Real cached 64x64 server favicon with monogram fallback
                 int icoS = 28;
                 int icoX = gx + 7;
                 int icoY = ry + (rowH - icoS) / 2;
                 int badge = e.badgeColor();
-                int tileBg = GuiUtil.alpha(badge, t.light ? 42 : 52);
                 int tileFg = t.light
                         ? GuiUtil.lerpColor(badge, 0xFF0F172A, 0.36f)
                         : GuiUtil.lerpColor(badge, 0xFFFFFFFF, 0.45f);
-                GuiUtil.fillRounded(ctx, icoX, icoY, icoS, icoS, 7, tileBg);
-                GuiUtil.drawRoundedBorder(ctx, icoX, icoY, icoS, icoS, 7, GuiUtil.alpha(badge, t.light ? 130 : 155));
-                GuiUtil.centeredHeading(ctx, ServerDirectory.initials(e.name()), icoX + icoS / 2, icoY + 10, tileFg);
+                Identifier iconTex = getServerIconTexture(e.address());
+                BufferedImage iconSrc = ServerDirectory.getIcon(e.address());
+                if (iconTex != null && iconSrc != null) {
+                    GuiUtil.fillRounded(ctx, icoX, icoY, icoS, icoS, 6, t.light ? 0x16000000 : 0x44000000);
+                    GuiUtil.drawTextureScaled(ctx, iconTex, icoX, icoY, icoS, icoS, iconSrc.getWidth(), iconSrc.getHeight());
+                    GuiUtil.drawRoundedBorder(ctx, icoX, icoY, icoS, icoS, 6, t.light ? 0x240F172A : 0x30FFFFFF);
+                } else {
+                    int tileBg = GuiUtil.alpha(badge, t.light ? 42 : 52);
+                    GuiUtil.fillRounded(ctx, icoX, icoY, icoS, icoS, 7, tileBg);
+                    GuiUtil.drawRoundedBorder(ctx, icoX, icoY, icoS, icoS, 7, GuiUtil.alpha(badge, t.light ? 130 : 155));
+                    GuiUtil.centeredHeading(ctx, ServerDirectory.initials(e.name()), icoX + icoS / 2, icoY + 10, tileFg);
+                }
 
                 int joinW = 40;
                 int addW = 44;
+                int favW = 20;
                 int joinX = gx + cardW - 7 - joinW;
                 int addX = joinX - 4 - addW;
+                int favX = addX - 4 - favW;
 
                 // Signal bars + ping + player count column
-                String pingLabel = isOnline ? (ps.latencyMs() + "ms") : (isPending ? "..." : "—");
+                String pingLabel = isOnline ? (ps.latencyMs() + "ms") : (isPending ? "..." : "\u2014");
                 String playersStr = isOnline
                         ? ((ps.online() >= 0 && ps.max() > 0)
                             ? (ps.online() + " / " + ps.max())
@@ -1641,7 +1851,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                 int liveCol = isOnline ? t.success : (isPending ? t.warning : t.muted);
                 int barsW = 14;
                 int statusW = Math.max(barsW + 4 + GuiUtil.smallWidth(pingLabel), GuiUtil.smallWidth(playersStr)) + 8;
-                int statusX = addX - statusW - 4;
+                int statusX = favX - statusW - 4;
                 drawSignalBars(ctx, statusX + 2, ry + 9, ps, t, now);
                 GuiUtil.small(ctx, pingLabel, statusX + 2 + barsW + 3, ry + 10, liveCol);
                 GuiUtil.small(ctx, playersStr, statusX + 2, ry + 24, isOnline ? t.text : t.muted);
@@ -1668,11 +1878,20 @@ public class ClickGuiScreen extends LowCoreScreen {
 
                 // Live MOTD or address + tags
                 String subLine = (isOnline && ps.motd() != null && !ps.motd().isBlank())
-                        ? (e.address() + " · " + ps.motd())
-                        : (e.address() + " · " + e.tags());
+                        ? (e.address() + " \u00B7 " + ps.motd())
+                        : (e.address() + " \u00B7 " + e.tags());
                 GuiUtil.small(ctx, GuiUtil.trim(subLine, Math.max(40, statusX - nameX - 6)), nameX, ry + 24, t.muted);
 
-                boolean saved = VersionMenuBridge.isServerInList(e.address());
+                boolean isFav = ConfigManager.isFavoriteServer(e.address());
+                boolean favHov = GuiUtil.hover(mx, my, favX, ry + 11, favW, 20);
+                GuiUtil.fillRounded(ctx, favX, ry + 11, favW, 20, 6,
+                        isFav ? GuiUtil.alpha(t.warning, favHov ? 66 : 42) : (favHov ? (t.light ? 0x24000000 : 0x30FFFFFF) : glassPillBg(t)));
+                GuiUtil.drawRoundedBorder(ctx, favX, ry + 11, favW, 20, 6,
+                        isFav ? GuiUtil.alpha(t.warning, 175) : (favHov ? glassRim(t) : (t.light ? 0x1E000000 : 0x24FFFFFF)));
+                GuiUtil.centeredSmall(ctx, isFav ? "\u2605" : "\u2606", favX + favW / 2, ry + 17,
+                        isFav ? t.warning : (favHov ? t.text : t.muted));
+
+                boolean saved = isServerSavedCached(e.address());
                 cardButton(ctx, addX, ry + 11, addW, 20, saved ? "Saved" : "+ Add",
                         saved ? GuiUtil.alpha(t.success, 42) : glassPillBg(t),
                         saved ? t.success : t.text,
@@ -1829,7 +2048,14 @@ public class ClickGuiScreen extends LowCoreScreen {
         GuiUtil.heading(ctx, GuiUtil.trimHeading(m.name, cw - 54), ix + pad, y, t.text);
         drawFrostedToggle(ctx, t, ix + iw - pad - 48, y - 1, m.enabled ? 1f : 0f);
         y += 14;
-        GuiUtil.small(ctx, m.category.label + (m.hud ? " · HUD" : ""), ix + pad, y, accent);
+        String subMeta = m.category.label + (m.hud ? " \u00B7 HUD" : "");
+        GuiUtil.small(ctx, subMeta, ix + pad, y, accent);
+        if (m.premium) {
+            int proX = ix + pad + GuiUtil.smallWidth(subMeta) + 6;
+            GuiUtil.fillRounded(ctx, proX, y - 2, 22, 11, 5, GuiUtil.alpha(t.warning, 42));
+            GuiUtil.drawRoundedBorder(ctx, proX, y - 2, 22, 11, 5, GuiUtil.alpha(t.warning, 165));
+            GuiUtil.centeredSmall(ctx, "PRO", proX + 11, y, t.warning);
+        }
         y += 12;
 
         for (String line : wrap(m.description, cw, 4)) {
@@ -2215,6 +2441,11 @@ public class ClickGuiScreen extends LowCoreScreen {
                             || activeTab == Tab.SETTINGS || activeTab == Tab.SERVERS) {
                         inspectorOpen = false;
                     }
+                    if (activeTab == Tab.SERVERS) {
+                        savedServerCache.clear();
+                        cachedServerList = null;
+                        serversInitialPinged = false;
+                    }
                 }
                 return true;
             }
@@ -2310,7 +2541,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         int cx = gx;
         int cy = gy;
         for (String cat : ServerDirectory.CATEGORIES) {
-            int pw = GuiUtil.smallWidth(cat) + 12;
+            int pw = GuiUtil.smallWidth(cat) + 14;
             if (cx > gx && cx + pw > gx + gw) {
                 cx = gx;
                 cy += 18;
@@ -2318,6 +2549,7 @@ public class ClickGuiScreen extends LowCoreScreen {
             if (GuiUtil.hover(mx, my, cx, cy, pw, 16)) {
                 selectedServerCategory = cat;
                 serversScroll = 0;
+                cachedServerList = null;
                 return true;
             }
             cx += pw + 4;
@@ -2334,10 +2566,13 @@ public class ClickGuiScreen extends LowCoreScreen {
         if (GuiUtil.hover(mx, my, sortX, actionY, sortW, 18)) {
             serverSort = serverSort.next();
             serversScroll = 0;
+            cachedServerList = null;
             return true;
         }
         if (GuiUtil.hover(mx, my, refX, actionY, refW, 18)) {
-            ServerDirectory.refreshAll(ServerDirectory.filter(selectedServerCategory, searchQuery, serverSort));
+            ServerDirectory.refreshAll(visibleServers());
+            cachedServerList = null;
+            serversInitialPinged = true;
             showToast("Refreshing server ping status...");
             return true;
         }
@@ -2359,7 +2594,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         int listH = Math.max(40, (gy + gh) - listY);
         if (!GuiUtil.hover(mx, my, gx, listY, gw, listH)) return false;
 
-        List<ServerDirectory.Entry> list = ServerDirectory.filter(selectedServerCategory, searchQuery, serverSort);
+        List<ServerDirectory.Entry> list = visibleServers();
         int rowH = 42;
         int gap = 6;
         int cardW = gw - 8;
@@ -2371,11 +2606,20 @@ public class ClickGuiScreen extends LowCoreScreen {
 
             int joinW = 40;
             int addW = 44;
+            int favW = 20;
             int joinX = gx + cardW - 7 - joinW;
             int addX = joinX - 4 - addW;
+            int favX = addX - 4 - favW;
 
+            if (GuiUtil.hover(mx, my, favX, ry + 11, favW, 20)) {
+                boolean nowFav = ConfigManager.toggleFavoriteServer(e.address());
+                cachedServerList = null;
+                showToast(nowFav ? ("Starred " + e.name()) : ("Unstarred " + e.name()));
+                return true;
+            }
             if (GuiUtil.hover(mx, my, addX, ry + 11, addW, 20)) {
                 boolean added = VersionMenuBridge.addServerToList(e.name(), e.address());
+                savedServerCache.put(e.address().trim().toLowerCase(Locale.ROOT), true);
                 showToast(added ? ("Added " + e.name() + " to server list") : (e.name() + " already saved"));
                 return true;
             }
@@ -2608,6 +2852,15 @@ public class ClickGuiScreen extends LowCoreScreen {
                     return true;
                 }
                 pillX += pw + 4;
+            }
+            String mirrorLbl = "Mirror";
+            int mirrorW = GuiUtil.smallWidth(mirrorLbl) + 12;
+            if (pillX + 2 + mirrorW <= rightX + rightW && GuiUtil.hover(mx, my, pillX + 2, innerY, mirrorW, 18)) {
+                boolean next = !CapeManager.isMirrored();
+                CapeManager.setMirrored(next);
+                wardrobeDirty3d = true;
+                showToast("Mirror Cape: " + (next ? "ON" : "OFF"));
+                return true;
             }
         }
 

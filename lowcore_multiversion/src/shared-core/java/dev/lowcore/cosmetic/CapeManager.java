@@ -99,6 +99,17 @@ public final class CapeManager {
         };
     }
 
+    public static boolean isMirrored() {
+        return ConfigManager.isCapeMirrored();
+    }
+
+    public static void setMirrored(boolean mirrored) {
+        ConfigManager.setCapeMirrored(mirrored);
+        if (!ConfigManager.capePath().isBlank()) {
+            TEXTURE.reload(ConfigManager.capePath());
+        }
+    }
+
     public static void setFitMode(int mode) {
         ConfigManager.setCapeConfig(ConfigManager.capePath(), ConfigManager.isCapeEnabled(), mode);
         if (!ConfigManager.capePath().isBlank()) {
@@ -202,16 +213,47 @@ public final class CapeManager {
         TEXTURE.openFolder();
     }
 
+    private static BufferedImage flipPanelHorizontal(BufferedImage src) {
+        int w = src.getWidth();
+        int h = src.getHeight();
+        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = out.createGraphics();
+        g.drawImage(src, 0, 0, w, h, w, 0, 0, h, null);
+        g.dispose();
+        return out;
+    }
+
+    private static void flipSheetRegionHorizontal(Graphics2D g, BufferedImage src, int x, int y, int w, int h) {
+        g.drawImage(src, x, y, x + w, y + h, x + w, y, x, y + h, null);
+    }
+
     private static BufferedImage toCapeTexture(BufferedImage src) {
         int scaleUnit = animated() ? (frameCount() > 12 ? 12 : 16) : 16;
         int maxSheetW = CAPE_W * scaleUnit;
+        boolean mirror = isMirrored();
 
         // Preserve native resolution on standard 2:1 cape sheets (64x32, 512x256, 1024x512, 2048x1024, etc.)
         if (src.getWidth() == src.getHeight() * 2 && src.getWidth() >= 64) {
-            if (src.getWidth() <= maxSheetW) {
-                return LocalTexture.toArgb(src);
-            }
-            return LocalTexture.resize(src, maxSheetW, maxSheetW / 2);
+            BufferedImage base = (src.getWidth() <= maxSheetW)
+                    ? LocalTexture.toArgb(src)
+                    : LocalTexture.resize(src, maxSheetW, maxSheetW / 2);
+            if (!mirror) return base;
+            int u = Math.max(1, base.getWidth() / CAPE_W);
+            int uh = Math.max(1, base.getHeight() / CAPE_H);
+            BufferedImage out = new BufferedImage(base.getWidth(), base.getHeight(), BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = out.createGraphics();
+            g.drawImage(base, 0, 0, null);
+            // Flip outer front panel (1,1,10,16) and inner back panel (12,1,10,16) cleanly without altering winding/normals
+            flipSheetRegionHorizontal(g, base, u, uh, 10 * u, 16 * uh);
+            flipSheetRegionHorizontal(g, base, 12 * u, uh, 10 * u, 16 * uh);
+            // Swap left (0,1,1,16) and right (11,1,1,16) edge strips with horizontal flip
+            g.drawImage(base, 0, uh, u, 17 * uh, 12 * u, uh, 11 * u, 17 * uh, null);
+            g.drawImage(base, 11 * u, uh, 12 * u, 17 * uh, u, uh, 0, 17 * uh, null);
+            // Flip top (1,0,10,1) and bottom (11,0,10,1) edge strips
+            flipSheetRegionHorizontal(g, base, u, 0, 10 * u, uh);
+            flipSheetRegionHorizontal(g, base, 11 * u, 0, 10 * u, uh);
+            g.dispose();
+            return out;
         }
 
         // Fit arbitrary images at crisp HD resolution onto the 10:16 cape UVs (e.g. 320x512 inside 2048x1024)
@@ -230,6 +272,9 @@ public final class CapeManager {
             case 2 -> LocalTexture.resize(src, panelW, panelH);
             default -> LocalTexture.contain(src, panelW, panelH);
         };
+        if (mirror) {
+            fitted = flipPanelHorizontal(fitted);
+        }
 
         // Front panel (s, s) and inner back panel (12s, s)
         g.drawImage(fitted, scaleUnit, scaleUnit, null);

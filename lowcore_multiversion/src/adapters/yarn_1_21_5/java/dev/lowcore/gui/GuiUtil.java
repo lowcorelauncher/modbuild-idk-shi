@@ -150,6 +150,19 @@ public final class GuiUtil {
         ctx.drawTexture(net.minecraft.client.render.RenderLayer::getGuiTextured, texture, x, y, 0.0f, 0.0f, w, h, w, h, w, h, color);
     }
 
+
+    public static void drawTextureRegionTinted(DrawContext ctx, Identifier texture, int x, int y, int w, int h,
+                                                 float u, float v, int rw, int rh, int texW, int texH, int color) {
+        ctx.drawTexture(net.minecraft.client.render.RenderLayer::getGuiTextured, texture, x, y, u, v, w, h, rw, rh, texW, texH, color);
+    }
+
+    private static void drawRoundedCorners(DrawContext ctx, Identifier texture, int x, int y, int w, int h, int r, int color) {
+        ctx.drawTexture(net.minecraft.client.render.RenderLayer::getGuiTextured, texture, x, y, 0.0f, 0.0f, r, r, 32, 32, 64, 64, color);
+        ctx.drawTexture(net.minecraft.client.render.RenderLayer::getGuiTextured, texture, x + w - r, y, 32.0f, 0.0f, r, r, 32, 32, 64, 64, color);
+        ctx.drawTexture(net.minecraft.client.render.RenderLayer::getGuiTextured, texture, x, y + h - r, 0.0f, 32.0f, r, r, 32, 32, 64, 64, color);
+        ctx.drawTexture(net.minecraft.client.render.RenderLayer::getGuiTextured, texture, x + w - r, y + h - r, 32.0f, 32.0f, r, r, 32, 32, 64, 64, color);
+    }
+
     public static void drawLogo(DrawContext ctx, int x, int y, int size, float physicalScale, int fallbackAccent) {
         Identifier tex = Theme.shouldUseChristmasLogo(ConfigManager.themeId()) ? STATIC_LOGO_CHRISTMAS : STATIC_LOGO;
         drawTexture(ctx, tex, x, y, size, size);
@@ -197,6 +210,16 @@ public final class GuiUtil {
             Module mod = ModuleManager.get("nametag_prefix");
             if (mod == null || !mod.enabled) return original;
             if (forTabList && !mod.bool("showTabIcon")) return original;
+            if (!forTabList && mod.setting("showNametag") != null && !mod.bool("showNametag")) return original;
+            String rawOrig = original.getString();
+            if (rawOrig == null || rawOrig.isEmpty()) return original;
+            if (rawOrig.indexOf(BADGE_WHITE) >= 0 || rawOrig.indexOf(BADGE_PRO) >= 0 || rawOrig.indexOf(BADGE_CRIMSON) >= 0) {
+                return original;
+            }
+            if (!forTabList && playerName != null && !playerName.isEmpty()
+                    && !rawOrig.toLowerCase(java.util.Locale.ROOT).contains(playerName.toLowerCase(java.util.Locale.ROOT))) {
+                return original;
+            }
 
             MinecraftClient mc = MinecraftClient.getInstance();
             String selfName = (mc != null && mc.player != null && mc.player.getName() != null)
@@ -242,7 +265,9 @@ public final class GuiUtil {
                 badgeColor = Theme.chromaRgb(0L);
             }
 
-            MutableText out = Text.empty();
+            boolean hasServerPrefix = !forTabList && playerName != null && !playerName.isEmpty()
+                    && (rawOrig.indexOf('\n') >= 0 || !rawOrig.trim().equalsIgnoreCase(playerName.trim()));
+            MutableText badgePart = Text.empty();
             if (style != LowCorePresence.STYLE_TEXT_ONLY) {
                 char glyph;
                 int glyphTint = 0xFFFFFF;
@@ -256,23 +281,32 @@ public final class GuiUtil {
                 } else {
                     glyph = isPro ? BADGE_PRO : BADGE_WHITE;
                 }
-                out.append(badgeGlyph(glyph, glyphTint));
-                out.append(Text.literal(" "));
+                badgePart.append(badgeGlyph(glyph, glyphTint));
             }
-
             boolean wantTextTag = (style == LowCorePresence.STYLE_TEXT_ONLY) || (!forTabList && mod.bool("showTextTag"));
             if (wantTextTag) {
                 String label = (isPro && mod.bool("crown")) ? ("\u2605 " + customTag) : customTag;
                 final int tagRgb = (isPro && !chromaActive && style == LowCorePresence.STYLE_AUTO)
                         ? 0xFFD447 : (badgeColor & 0xFFFFFF);
-                out.append(Text.literal("[" + label + "] ")
+                if (style != LowCorePresence.STYLE_TEXT_ONLY) badgePart.append(Text.literal(" "));
+                badgePart.append(Text.literal("[" + label + "]")
                         .styled(s -> s.withColor(tagRgb).withBold(true)));
             }
 
-            if (isPro && !forTabList && mod.bool("goldName")) {
-                out.append(original.copy().styled(s -> s.withColor(0xFFE89E)));
-            } else {
+            MutableText out = Text.empty();
+            if (hasServerPrefix) {
+                // Keep server rank/prefix colors intact and place LowCore badge cleanly inline at end
                 out.append(original);
+                out.append(Text.literal(" "));
+                out.append(badgePart);
+            } else {
+                out.append(badgePart);
+                out.append(Text.literal(" "));
+                if (isPro && !forTabList && mod.bool("goldName")) {
+                    out.append(original.copy().styled(s -> s.withColor(0xFFE89E)));
+                } else {
+                    out.append(original);
+                }
             }
             return out;
         } catch (Throwable ignored) {
@@ -335,39 +369,13 @@ public final class GuiUtil {
             ctx.fill(x, y, x + w, y + h, color);
             return;
         }
-        int[] solid = RoundedCornerLut.SOLID_START[r];
-        int i = 0;
-        while (i < r) {
-            int s = solid[i];
-            if (s <= 0) break;
-            int j = i + 1;
-            while (j < r && solid[j] == s) j++;
-            if (x + s < x + w - s) {
-                ctx.fill(x + s, y + i, x + w - s, y + j, color);
-                ctx.fill(x + s, y + h - j, x + w - s, y + h - i, color);
-            }
-            i = j;
+        drawRoundedCorners(ctx, UI_ROUNDED_FILL, x, y, w, h, r, color);
+        if (x + r < x + w - r) {
+            ctx.fill(x + r, y, x + w - r, y + r, color);
+            ctx.fill(x + r, y + h - r, x + w - r, y + h, color);
         }
-        if (h > i * 2) {
-            ctx.fill(x, y + i, x + w, y + h - i, color);
-        }
-        int[] aaPx = RoundedCornerLut.AA_PX[r];
-        int[] aaCov = RoundedCornerLut.AA_COV[r];
-        for (int row = 0; row < r; row++) {
-            int px = aaPx[row];
-            if (px < 0) continue;
-            int cov = aaCov[row];
-            if (cov <= 0) continue;
-            int aaCol = scaleAlpha(color, cov);
-            if (aaCol == 0) continue;
-            int rx = x + w - 1 - px;
-            int by = y + h - 1 - row;
-            if (x + px < rx && y + row < by) {
-                ctx.fill(x + px, y + row, x + px + 1, y + row + 1, aaCol);
-                ctx.fill(rx, y + row, rx + 1, y + row + 1, aaCol);
-                ctx.fill(x + px, by, x + px + 1, by + 1, aaCol);
-                ctx.fill(rx, by, rx + 1, by + 1, aaCol);
-            }
+        if (y + r < y + h - r) {
+            ctx.fill(x, y + r, x + w, y + h - r, color);
         }
     }
 
@@ -379,66 +387,20 @@ public final class GuiUtil {
         }
         int r = Math.min(RoundedCornerLut.MAX_RADIUS, Math.min(radius, Math.min(w, h) / 2));
         if (r <= 1) {
-            int bands = Math.min(h, 4);
-            for (int b = 0; b < bands; b++) {
-                int sy0 = y + (b * h) / bands;
-                int sy1 = y + ((b + 1) * h) / bands;
-                if (sy1 > sy0) {
-                    ctx.fill(x, sy0, x + w, sy1, lerpColor(topColor, bottomColor, (b + 0.5f) / bands));
-                }
-            }
+            ctx.fillGradient(x, y, x + w, y + h, topColor, bottomColor);
             return;
         }
-        int[] solid = RoundedCornerLut.SOLID_START[r];
-        int i = 0;
-        while (i < r) {
-            int s = solid[i];
-            if (s <= 0) break;
-            int j = i + 1;
-            while (j < r && solid[j] == s) j++;
-            if (x + s < x + w - s) {
-                int colTop = lerpColor(topColor, bottomColor, ((i + j) * 0.5f) / h);
-                int colBot = lerpColor(topColor, bottomColor, (h - (i + j) * 0.5f) / h);
-                ctx.fill(x + s, y + i, x + w - s, y + j, colTop);
-                ctx.fill(x + s, y + h - j, x + w - s, y + h - i, colBot);
-            }
-            i = j;
+        // GPU-textured rounded corners tinted with top/bottom gradient colors (zero per-pixel AA loops)
+        drawTextureRegionTinted(ctx, UI_ROUNDED_FILL, x, y, r, r, 0.0f, 0.0f, 32, 32, 64, 64, topColor);
+        drawTextureRegionTinted(ctx, UI_ROUNDED_FILL, x + w - r, y, r, r, 32.0f, 0.0f, 32, 32, 64, 64, topColor);
+        drawTextureRegionTinted(ctx, UI_ROUNDED_FILL, x, y + h - r, r, r, 0.0f, 32.0f, 32, 32, 64, 64, bottomColor);
+        drawTextureRegionTinted(ctx, UI_ROUNDED_FILL, x + w - r, y + h - r, r, r, 32.0f, 32.0f, 32, 32, 64, 64, bottomColor);
+        if (x + r < x + w - r) {
+            ctx.fill(x + r, y, x + w - r, y + r, topColor);
+            ctx.fill(x + r, y + h - r, x + w - r, y + h, bottomColor);
         }
-        int midY0 = y + i;
-        int midY1 = y + h - i;
-        int midH = midY1 - midY0;
-        if (midH > 0) {
-            int bands = Math.min(midH, 3);
-            for (int b = 0; b < bands; b++) {
-                int sy0 = midY0 + (b * midH) / bands;
-                int sy1 = midY0 + ((b + 1) * midH) / bands;
-                if (sy1 > sy0) {
-                    float midRel = ((sy0 + sy1) * 0.5f - y) / h;
-                    ctx.fill(x, sy0, x + w, sy1, lerpColor(topColor, bottomColor, midRel));
-                }
-            }
-        }
-        int[] aaPx = RoundedCornerLut.AA_PX[r];
-        int[] aaCov = RoundedCornerLut.AA_COV[r];
-        for (int row = 0; row < r; row++) {
-            int px = aaPx[row];
-            if (px < 0) continue;
-            int cov = aaCov[row];
-            if (cov <= 0) continue;
-            int rx = x + w - 1 - px;
-            int by = y + h - 1 - row;
-            if (x + px < rx && y + row < by) {
-                int topAa = scaleAlpha(lerpColor(topColor, bottomColor, (row + 0.5f) / h), cov);
-                int botAa = scaleAlpha(lerpColor(topColor, bottomColor, (h - row - 0.5f) / h), cov);
-                if (topAa != 0) {
-                    ctx.fill(x + px, y + row, x + px + 1, y + row + 1, topAa);
-                    ctx.fill(rx, y + row, rx + 1, y + row + 1, topAa);
-                }
-                if (botAa != 0) {
-                    ctx.fill(x + px, by, x + px + 1, by + 1, botAa);
-                    ctx.fill(rx, by, rx + 1, by + 1, botAa);
-                }
-            }
+        if (y + r < y + h - r) {
+            ctx.fillGradient(x, y + r, x + w, y + h - r, topColor, bottomColor);
         }
     }
 
@@ -450,7 +412,7 @@ public final class GuiUtil {
             border(ctx, x, y, w, h, color);
             return;
         }
-        // Straight horizontal & vertical spans between the 4 corner arcs
+        drawRoundedCorners(ctx, UI_ROUNDED_BORDER, x, y, w, h, r, color);
         if (x + r < x + w - r) {
             ctx.fill(x + r, y, x + w - r, y + 1, color);
             ctx.fill(x + r, y + h - 1, x + w - r, y + h, color);
@@ -459,41 +421,12 @@ public final class GuiUtil {
             ctx.fill(x, y + r, x + 1, y + h - r, color);
             ctx.fill(x + w - 1, y + r, x + w, y + h - r, color);
         }
-        // Anti-aliased SDF corner arcs from RoundedCornerLut
-        int[] bPx = RoundedCornerLut.BORDER_PX[r];
-        int[] bCov = RoundedCornerLut.BORDER_COV[r];
-        int[] aaPx = RoundedCornerLut.BORDER_AA_PX[r];
-        int[] aaCov = RoundedCornerLut.BORDER_AA_COV[r];
-        for (int row = 0; row < r; row++) {
-            int by = y + h - 1 - row;
-            int px = bPx[row];
-            if (px >= 0 && px < r && bCov[row] > 0) {
-                int c = scaleAlpha(color, bCov[row]);
-                int rx = x + w - 1 - px;
-                if (c != 0 && x + px < rx && y + row < by) {
-                    ctx.fill(x + px, y + row, x + px + 1, y + row + 1, c);
-                    ctx.fill(rx, y + row, rx + 1, y + row + 1, c);
-                    ctx.fill(x + px, by, x + px + 1, by + 1, c);
-                    ctx.fill(rx, by, rx + 1, by + 1, c);
-                }
-            }
-            int apx = aaPx[row];
-            if (apx >= 0 && apx < r && aaCov[row] > 0) {
-                int ac = scaleAlpha(color, aaCov[row]);
-                int arx = x + w - 1 - apx;
-                if (ac != 0 && x + apx < arx && y + row < by) {
-                    ctx.fill(x + apx, y + row, x + apx + 1, y + row + 1, ac);
-                    ctx.fill(arx, y + row, arx + 1, y + row + 1, ac);
-                    ctx.fill(x + apx, by, x + apx + 1, by + 1, ac);
-                    ctx.fill(arx, by, arx + 1, by + 1, ac);
-                }
-            }
-        }
     }
 
     public static void fillCircle(DrawContext ctx, int cx, int cy, int radius, int color) {
         if (radius <= 0 || ((color >>> 24) & 0xFF) == 0) return;
-        fillRounded(ctx, cx - radius, cy - radius, radius * 2, radius * 2, radius, color);
+        int d = radius * 2;
+        drawTextureRegionTinted(ctx, UI_ROUNDED_FILL, cx - radius, cy - radius, d, d, 0.0f, 0.0f, 64, 64, 64, 64, color);
     }
 
     public static void drawSmoothLine(DrawContext ctx, float x0, float y0, float x1, float y1, int color) {

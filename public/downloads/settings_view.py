@@ -525,7 +525,7 @@ class BuiltInSettingsView(QWidget):
         self.rpc_custom_in.textChanged.connect(lambda _s="": self._on_rpc_option_changed())
         self.chk_spotify_bar.toggled.connect(self._on_spotify_bar_toggled)
         self.chk_auto_console.toggled.connect(lambda _c=False: self._mark_dirty())
-        self.chk_boost_pass.toggled.connect(lambda _c=False: self._mark_dirty())
+        self.chk_boost_pass.toggled.connect(self._on_boost_pass_toggled)
 
         self.chk_proxy.toggled.connect(lambda _c=False: self._mark_dirty())
         self.proxy_type.currentIndexChanged.connect(lambda _i=0: self._mark_dirty())
@@ -1186,6 +1186,12 @@ class BuiltInSettingsView(QWidget):
                 "Displaying your live Spotify track vinyl card on the Home screen requires LowCore Pro.",
             )
             return
+        self._mark_dirty()
+
+    def _on_boost_pass_toggled(self, checked: bool = False) -> None:
+        if self._syncing:
+            return
+        self.cfg.set("show_launch_boost_pass", bool(checked))
         self._mark_dirty()
 
     def _on_rpc_master_toggled(self, checked: bool) -> None:

@@ -38,7 +38,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
     private static boolean promptDismissedSession = false;
 
     private final long openedAtMs = System.currentTimeMillis();
-    private final Player3DRenderer player3d = new Player3DRenderer();
+    private final Player3DRenderer player3d = new Player3DRenderer(Player3DRenderer.MENU_W, Player3DRenderer.MENU_H, false);
 
     private Page page = Page.HOME;
     private boolean customizerOpen = false;
@@ -53,12 +53,58 @@ public class LowCoreTitleScreen extends LowCoreScreen {
     private long last3dRenderMs = 0L;
     private int lastLookMx = Integer.MIN_VALUE;
     private int lastLookMy = Integer.MIN_VALUE;
+    private boolean hasLast3dRender = false;
+    private float last3dYaw = Float.NaN;
+    private float last3dLookYaw = Float.NaN;
+    private float last3dLookPitch = Float.NaN;
+    private BufferedImage last3dSkin;
+    private BufferedImage last3dCape;
+    private boolean last3dShowCape;
+    private int last3dCos3d;
+    private int last3dCosCol;
+    private int last3dAccent;
+    private boolean last3dSlim;
+    private int last3dAnimBucket = Integer.MIN_VALUE;
     private final AtomicBoolean rendering3d = new AtomicBoolean(false);
     private volatile BufferedImage pending3dFrame;
     private Identifier player3dTexId;
 
     private BufferedImage lastHeadSkinRef;
     private Identifier headAvatarTexId;
+
+    // Cached holiday bulb glow sprite & geometry (avoids ~1,900 fill calls/frame on Christmas theme)
+    private static Identifier holidayBulbTexId;
+    private static boolean holidayBulbTexTried = false;
+    private static int[] holidayBulbX = new int[0];
+    private static int[] holidayBulbY = new int[0];
+    private static int holidayCacheX = Integer.MIN_VALUE;
+    private static int holidayCacheY = Integer.MIN_VALUE;
+    private static int holidayCacheW = Integer.MIN_VALUE;
+    private static int holidayCacheSpacing = Integer.MIN_VALUE;
+
+    // Cached formatted strings & metrics
+    private static final String FOOTER_RIGHT = "Copyright Mojang AB. Not affiliated with Mojang.";
+    private String cachedMcVer;
+    private String cachedModVer;
+    private String cachedVerLine = "";
+    private String cachedFooterLeft = "";
+    private int cachedFooterLeftW = -1;
+    private int cachedFooterRightW = -1;
+    private int cachedFpsVal = Integer.MIN_VALUE;
+    private String cachedFpsText = "";
+    private int cachedModsVal = Integer.MIN_VALUE;
+    private String cachedModsText = "";
+    private int cachedModsTextW = 0;
+
+    // Cached layouts
+    private MenuLayout cachedLayout;
+    private int cachedLayoutVw = -1;
+    private int cachedLayoutVh = -1;
+    private boolean cachedLayoutPrompt;
+    private boolean cachedLayoutWidget;
+    private boolean cachedLayoutPlayer;
+    private TopNavMetrics cachedTopNav;
+    private int cachedTopNavVw = -1;
 
     // Live menu frame rate measurement
     private long fpsWindowStartNs = 0L;
@@ -77,6 +123,8 @@ public class LowCoreTitleScreen extends LowCoreScreen {
     private final Map<String, BufferedImage> serverIconSrc = new HashMap<>();
     private final Map<String, Identifier> serverIconTex = new HashMap<>();
     private final Map<String, Boolean> savedServerCache = new HashMap<>();
+    private boolean browserInitialPinged = false;
+    private boolean recentInitialPinged = false;
 
     public LowCoreTitleScreen() {
         super(Component.literal("LowCore"));
@@ -94,13 +142,17 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                 ? Math.max(1.0, mc.getWindow().getGuiScale()) : 1.0;
         float pref = ConfigManager.menuScale();
         if (pref > 0.05f && Math.abs(pref - 1.0f) > 0.04f) {
-            return Mth.clamp(pref, 0.48f, 1.25f);
+            return Mth.clamp(pref, 0.50f, 1.45f);
         }
         double fbH = Math.max(240.0, height * mcScale);
-        double targetPhysical = fbH >= 1900.0 ? 2.25 : (fbH >= 640.0 ? 1.6 : 1.0);
-        float rel = (float) Math.min(1.0, targetPhysical / mcScale);
+        double targetPhysical = fbH >= 1900.0 ? 2.75 : (fbH >= 640.0 ? 1.95 : 1.2);
+        float rel = (float) Math.min(1.22, targetPhysical / mcScale);
+        float maxByW = (float) (width / 440.0);
+        float maxByH = (float) (height / 230.0);
+        float maxFit = Math.max(0.50f, Math.min(maxByW, maxByH));
+        if (rel > maxFit) rel = maxFit;
         if (Math.abs(rel - 1.0f) < 0.04f) rel = 1.0f;
-        return Mth.clamp(rel, 0.48f, 1.0f);
+        return Mth.clamp(rel, 0.50f, 1.22f);
     }
 
     private int virtualW(float uiScale) {
@@ -196,23 +248,35 @@ public class LowCoreTitleScreen extends LowCoreScreen {
     }
 
     private MenuLayout computeLayout(int vw, int vh) {
+        boolean showPrompt = ConfigManager.isMainMenuShowPrompt() && !promptDismissedSession;
+        boolean showWidget = ConfigManager.isMainMenuShowWidget();
+        boolean wantPlayer = ConfigManager.isMainMenuShowPlayer();
+        if (cachedLayout != null
+                && cachedLayoutVw == vw
+                && cachedLayoutVh == vh
+                && cachedLayoutPrompt == showPrompt
+                && cachedLayoutWidget == showWidget
+                && cachedLayoutPlayer == wantPlayer) {
+            return cachedLayout;
+        }
+
         int topBarH = 20;
         int footerH = 12;
-        int marginX = vw >= 500 ? 10 : 7;
+        int maxGroupW = 680;
+        int baseMargin = vw >= 560 ? Math.min(58, Math.max(24, (vw * 7) / 100))
+                : (vw >= 460 ? Math.max(16, (vw * 4) / 100) : 10);
+        int marginX = (vw - baseMargin * 2 > maxGroupW) ? (vw - maxGroupW) / 2 : baseMargin;
 
-        int leftW = Math.min(176, Math.max(138, (vw * 19) / 100));
-        int rightW = Math.min(194, Math.max(152, (vw * 21) / 100));
-        if (leftW + rightW + marginX * 2 + 12 > vw) {
-            int maxPair = Math.max(216, vw - marginX * 2 - 12);
-            leftW = (maxPair * 46) / 100;
+        int leftW = Math.min(192, Math.max(156, (vw * 21) / 100));
+        int rightW = Math.min(208, Math.max(166, (vw * 22) / 100));
+        if (leftW + rightW + marginX * 2 + 16 > vw) {
+            int maxPair = Math.max(220, vw - marginX * 2 - 16);
+            leftW = (maxPair * 47) / 100;
             rightW = maxPair - leftW;
         }
 
-        boolean showPrompt = ConfigManager.isMainMenuShowPrompt() && !promptDismissedSession;
-        boolean showWidget = ConfigManager.isMainMenuShowWidget();
-
-        int usableH = Math.max(102, vh - topBarH - footerH - 8);
-        boolean compactLeft = showPrompt && showWidget && usableH < 164;
+        int usableH = Math.max(102, vh - topBarH - footerH - 12);
+        boolean compactLeft = showPrompt && showWidget && usableH < 168;
 
         int promptH = compactLeft ? 50 : 58;
         int profileH = compactLeft ? 28 : 32;
@@ -221,9 +285,10 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         int cardGap = 4;
         int totalWidgetH = profileH + perfH + actionsH + cardGap * 2;
 
-        int bottomSafe = vh - footerH - 6;
+        int bottomPad = vh >= 280 ? Math.min(26, Math.max(12, vh / 18)) : 8;
+        int bottomSafe = vh - footerH - bottomPad;
         int promptX = marginX;
-        int promptY = topBarH + 6;
+        int promptY = topBarH + 8;
 
         int widgetY;
         if (showPrompt && showWidget) {
@@ -235,33 +300,33 @@ public class LowCoreTitleScreen extends LowCoreScreen {
             }
             widgetY = Math.max(minWidgetY, naturalWidgetY);
         } else {
-            widgetY = Math.max(topBarH + 6, bottomSafe - totalWidgetH);
+            widgetY = Math.max(topBarH + 8, bottomSafe - totalWidgetH);
         }
 
         int launchH = vh < 235 ? 82 : 90;
         int launchX = vw - rightW - marginX;
-        int launchY = Math.max(topBarH + 6, bottomSafe - launchH);
+        int launchY = Math.max(topBarH + 8, bottomSafe - launchH);
 
-        int centerLeft = marginX + leftW + 8;
-        int centerRight = launchX - 8;
+        int centerLeft = marginX + leftW + 10;
+        int centerRight = launchX - 10;
         int availCenterW = Math.max(0, centerRight - centerLeft);
-        boolean showPlayer = ConfigManager.isMainMenuShowPlayer() && availCenterW >= 82;
+        boolean showPlayer = wantPlayer && availCenterW >= 86;
 
         int charW = 0, charH = 0, charX = 0, charY = 0;
         int tagY = 0, custBtnW = 0, custBtnX = 0, custBtnY = 0;
         int centerMidX = centerLeft + availCenterW / 2;
 
         if (showPlayer) {
-            int topSafe = topBarH + 6;
+            int topSafe = topBarH + 8;
             int availCenterH = Math.max(82, bottomSafe - topSafe);
             int overhead = 38;
             int maxCharH = Math.max(64, availCenterH - overhead);
-            charH = Math.min(168, maxCharH);
-            charW = Math.round(charH * (Player3DRenderer.DEFAULT_W / (float) Player3DRenderer.DEFAULT_H));
-            int maxCharW = Math.min(188, availCenterW);
+            charH = Math.min(182, maxCharH);
+            charW = Math.round(charH * (Player3DRenderer.MENU_W / (float) Player3DRenderer.MENU_H));
+            int maxCharW = Math.min(198, availCenterW);
             if (charW > maxCharW) {
                 charW = maxCharW;
-                charH = Math.round(charW * (Player3DRenderer.DEFAULT_H / (float) Player3DRenderer.DEFAULT_W));
+                charH = Math.round(charW * (Player3DRenderer.MENU_H / (float) Player3DRenderer.MENU_W));
             }
             int blockH = 16 + charH + 20;
             int blockTop = topSafe + Math.max(0, (availCenterH - blockH) / 2);
@@ -269,12 +334,12 @@ public class LowCoreTitleScreen extends LowCoreScreen {
             charX = centerMidX - charW / 2;
             charY = blockTop + 15;
             int neededCustW = GuiUtil.smallWidth("Customize Look") + 16;
-            custBtnW = Math.min(Math.max(84, availCenterW - 6), Math.max(84, neededCustW));
+            custBtnW = Math.min(Math.max(86, availCenterW - 6), Math.max(92, neededCustW));
             custBtnX = centerMidX - custBtnW / 2;
             custBtnY = charY + charH + 3;
         }
 
-        return new MenuLayout(
+        MenuLayout layout = new MenuLayout(
                 topBarH, footerH, marginX,
                 showPrompt, promptX, promptY, leftW, promptH,
                 showWidget, marginX, widgetY, leftW, profileH, perfH, actionsH, cardGap, totalWidgetH,
@@ -282,6 +347,13 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                 showPlayer, availCenterW, centerMidX, tagY, charX, charY, charW, charH, custBtnX, custBtnY, custBtnW,
                 compactLeft
         );
+        cachedLayout = layout;
+        cachedLayoutVw = vw;
+        cachedLayoutVh = vh;
+        cachedLayoutPrompt = showPrompt;
+        cachedLayoutWidget = showWidget;
+        cachedLayoutPlayer = wantPlayer;
+        return layout;
     }
 
     private void renderBackdropOverlay(GuiGraphicsExtractor ctx, int vw, int vh, boolean dark, int style, int accent) {
@@ -397,6 +469,9 @@ public class LowCoreTitleScreen extends LowCoreScreen {
     private static final String[] NAV_LABELS = {"Play", "Singleplayer", "Multiplayer", "Wardrobe", "Replays", "Mods"};
 
     private TopNavMetrics computeTopNav(int vw) {
+        if (cachedTopNav != null && cachedTopNavVw == vw) {
+            return cachedTopNav;
+        }
         int barH = 20;
         int gearSize = 15;
         int gearX = vw - 8 - gearSize;
@@ -414,7 +489,10 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         int brandRight = 8 + 15 + GuiUtil.headingWidth("LOWCORE") + 10;
         int nx = Math.max(brandRight, (vw - totalNavW) / 2);
         if (nx + totalNavW > rightEdge) nx = brandRight;
-        return new TopNavMetrics(barH, gearX, gearSize, brushX, brushW, brushLabel, nx, rightEdge, navW);
+        TopNavMetrics metrics = new TopNavMetrics(barH, gearX, gearSize, brushX, brushW, brushLabel, nx, rightEdge, navW);
+        cachedTopNav = metrics;
+        cachedTopNavVw = vw;
+        return metrics;
     }
 
     private void renderTopNav(GuiGraphicsExtractor ctx, int vw, int mx, int my, boolean dark, int style, int accent) {
@@ -487,35 +565,90 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         }
     }
 
-    private static void renderHolidayLights(GuiGraphicsExtractor ctx, int x, int y, int w, long nowMs, int spacing) {
-        if (w < 24) return;
-        double sec = nowMs / 1000.0;
+    private static Identifier ensureHolidayBulbTexture() {
+        if (holidayBulbTexId != null || holidayBulbTexTried) {
+            return holidayBulbTexId;
+        }
+        holidayBulbTexTried = true;
+        try {
+            int size = 24;
+            BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+            double center = (size - 1) * 0.5;
+            for (int py = 0; py < size; py++) {
+                double dy = (py - center) / center;
+                for (int px = 0; px < size; px++) {
+                    double dx = (px - center) / center;
+                    double dist = Math.sqrt(dx * dx + dy * dy);
+                    if (dist >= 1.0) continue;
+                    double halo = Math.pow(Math.max(0.0, 1.0 - dist), 2.1) * 0.42;
+                    double mid = Math.pow(Math.max(0.0, 1.0 - dist / 0.58), 1.55) * 0.65;
+                    double core = Math.max(0.0, 1.0 - dist / 0.30);
+                    double a = Math.min(1.0, halo + mid + core);
+                    int ai = Math.max(0, Math.min(255, (int) Math.round(a * 255.0)));
+                    img.setRGB(px, py, (ai << 24) | 0x00FFFFFF);
+                }
+            }
+            holidayBulbTexId = VersionTextureBackend.uploadBuffered(img, "lowcore", "textures/gui/holiday_bulb_glow.png");
+        } catch (Throwable ignored) {
+            holidayBulbTexId = null;
+        }
+        return holidayBulbTexId;
+    }
+
+    private static void ensureHolidayBulbPositions(int x, int y, int w, int spacing) {
+        if (holidayCacheX == x && holidayCacheY == y && holidayCacheW == w && holidayCacheSpacing == spacing) {
+            return;
+        }
+        holidayCacheX = x;
+        holidayCacheY = y;
+        holidayCacheW = w;
+        holidayCacheSpacing = spacing;
         int startX = x + 10;
         int endX = x + w - 10;
-        int prevX = -1;
-        int prevY = 0;
-        int idx = 0;
-        for (int bx = startX; bx <= endX; bx += spacing) {
-            int by = y + ((idx & 1) == 0 ? 3 : 5);
-            if (prevX >= 0) {
-                int midX = (prevX + bx) / 2;
-                int midY = Math.max(prevY, by) + 1;
-                GuiUtil.drawSmoothLine(ctx, prevX, prevY - 1, midX, midY - 1, 0xAA173826);
-                GuiUtil.drawSmoothLine(ctx, midX, midY - 1, bx, by - 1, 0xAA173826);
-            }
-            int baseCol = HOLIDAY_BULB_COLORS[idx % HOLIDAY_BULB_COLORS.length];
-            double pulse = 0.55 + 0.45 * Math.sin(sec * 2.5 + idx * 1.15);
-            int haloA = Math.min(255, (int) Math.round(52 * pulse));
-            int glowA = Math.min(255, (int) Math.round(120 * pulse));
-            int coreA = Math.min(255, (int) Math.round(235 * (0.65 + 0.35 * pulse)));
+        int step = Math.max(8, spacing);
+        int count = endX >= startX ? ((endX - startX) / step) + 1 : 0;
+        holidayBulbX = new int[count];
+        holidayBulbY = new int[count];
+        for (int i = 0; i < count; i++) {
+            holidayBulbX[i] = startX + i * step;
+            holidayBulbY[i] = y + ((i & 1) == 0 ? 3 : 5);
+        }
+    }
+
+    private static void renderHolidayLights(GuiGraphicsExtractor ctx, int x, int y, int w, long nowMs, int spacing) {
+        if (w < 24) return;
+        ensureHolidayBulbPositions(x, y, w, spacing);
+        int count = holidayBulbX.length;
+        if (count == 0) return;
+
+        // Lightweight horizontal cord segments instead of per-pixel smooth lines
+        for (int i = 1; i < count; i++) {
+            int px = holidayBulbX[i - 1];
+            int py = holidayBulbY[i - 1] - 1;
+            int bx = holidayBulbX[i];
+            int by = holidayBulbY[i] - 1;
+            int midX = (px + bx) >> 1;
+            int sagY = Math.max(py, by) + 1;
+            ctx.fill(px, py, midX, py + 1, 0xAA173826);
+            ctx.fill(midX - 1, sagY, bx, sagY + 1, 0xAA173826);
+        }
+
+        Identifier bulbTex = ensureHolidayBulbTexture();
+        double sec = nowMs / 1000.0;
+        for (int i = 0; i < count; i++) {
+            int bx = holidayBulbX[i];
+            int by = holidayBulbY[i];
+            int baseCol = HOLIDAY_BULB_COLORS[i % HOLIDAY_BULB_COLORS.length];
+            double pulse = 0.55 + 0.45 * Math.sin(sec * 2.5 + i * 1.15);
+            int glowA = Math.min(255, (int) Math.round(220 * pulse));
             ctx.fill(bx - 1, by - 2, bx + 2, by, 0xCC1E293B);
-            GuiUtil.fillCircle(ctx, bx, by + 2, 5, GuiUtil.alpha(baseCol, haloA));
-            GuiUtil.fillCircle(ctx, bx, by + 2, 3, GuiUtil.alpha(baseCol, glowA));
-            GuiUtil.fillCircle(ctx, bx, by + 2, 2, GuiUtil.alpha(baseCol, coreA));
-            ctx.fill(bx - 1, by + 1, bx, by + 2, GuiUtil.alpha(0xFFFFFFFF, Math.min(255, (int) Math.round(160 * pulse))));
-            prevX = bx;
-            prevY = by;
-            idx++;
+            if (bulbTex != null) {
+                GuiUtil.drawTextureRegionTinted(ctx, bulbTex, bx - 6, by - 4, 12, 12,
+                        0.0f, 0.0f, 24, 24, 24, 24, GuiUtil.alpha(baseCol, glowA));
+            } else {
+                GuiUtil.fillCircle(ctx, bx, by + 2, 3, GuiUtil.alpha(baseCol, glowA));
+            }
+            ctx.fill(bx - 1, by + 1, bx, by + 2, GuiUtil.alpha(0xFFFFFFFF, Math.min(255, (int) Math.round(165 * pulse))));
         }
     }
 
@@ -577,18 +710,26 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         int nameY = wy + (l.compactLeft ? 5 : 6);
         GuiUtil.heading(ctx, trimmedName, textX, nameY, textPrimary(dark));
 
-        String verStr = "v" + VersionMenuBridge.modVersion() + " · " + VersionMenuBridge.mcVersion();
-        GuiUtil.small(ctx, GuiUtil.trim(verStr, Math.max(32, nameMaxW)), textX, nameY + 11, textMuted(dark));
+        ensureVersionStrings();
+        GuiUtil.small(ctx, GuiUtil.trim(cachedVerLine, Math.max(32, nameMaxW)), textX, nameY + 11, textMuted(dark));
 
         int y2 = wy + l.profileH + l.cardGap;
         drawPanel(ctx, wx, y2, ww, l.perfH, rad, dark, style, accent, false);
         int fps = measuredFps > 0 ? measuredFps : VersionMenuBridge.fps();
+        if (fps != cachedFpsVal) {
+            cachedFpsVal = fps;
+            cachedFpsText = fps + " FPS";
+        }
         int modCount = VersionMenuBridge.installedModCount();
+        if (modCount != cachedModsVal) {
+            cachedModsVal = modCount;
+            cachedModsText = modCount + " Mods";
+            cachedModsTextW = GuiUtil.smallWidth(cachedModsText);
+        }
         int midY2 = y2 + (l.perfH - 7) / 2;
         GuiUtil.fillCircle(ctx, wx + 11, y2 + l.perfH / 2, 2, 0xFF34D399);
-        GuiUtil.small(ctx, fps + " FPS", wx + 17, midY2, textPrimary(dark));
-        String modText = modCount + " Mods";
-        GuiUtil.small(ctx, modText, wx + ww - 8 - GuiUtil.smallWidth(modText), midY2, textMuted(dark));
+        GuiUtil.small(ctx, cachedFpsText, wx + 17, midY2, textPrimary(dark));
+        GuiUtil.small(ctx, cachedModsText, wx + ww - 8 - cachedModsTextW, midY2, textMuted(dark));
 
         int y3 = y2 + l.perfH + l.cardGap;
         drawPanel(ctx, wx, y3, ww, l.actionsH, rad, dark, style, accent, false);
@@ -640,21 +781,52 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         boolean mouseMoved = Math.abs(mx - lastLookMx) > 1 || Math.abs(my - lastLookMy) > 1;
         float waveCycle = ((anim % 7.0f) + 7.0f) % 7.0f;
         boolean isWaving = waveCycle < 2.9f;
-        long intervalMs = draggingChar ? 30L : (mouseMoved ? 34L : (isWaving ? 48L : 120L));
-        if ((dirty3d || player3dTexId == null || (now - last3dRenderMs) >= intervalMs) && rendering3d.compareAndSet(false, true)) {
+        final float rYaw = characterYaw;
+        final float normYaw = Mth.wrapDegrees(rYaw);
+        final boolean facingFront = Math.abs(normYaw) < 95f;
+        final float playerHeadY = l.charY + l.charH * 0.22f;
+        final float targetScreenYaw = Mth.clamp(((mx - l.centerMidX) / Math.max(80f, vw * 0.30f)) * 36f, -38f, 38f);
+        final float lookYaw = facingFront ? Mth.clamp(targetScreenYaw - normYaw, -38f, 38f) : 0f;
+        final float lookPitch = facingFront ? Mth.clamp(-((my - playerHeadY) / Math.max(60f, vh * 0.34f)) * 26f, -26f, 26f) : 0f;
+        final boolean slim = SkinManager.isSlim();
+        final int animBucket = isWaving ? Math.round(anim * 15.0f) : Math.round(anim * 4.0f);
+
+        boolean sameAssets = hasLast3dRender
+                && skin == last3dSkin
+                && cape == last3dCape
+                && showCape == last3dShowCape
+                && cos3d == last3dCos3d
+                && cosCol == last3dCosCol
+                && accent == last3dAccent
+                && slim == last3dSlim;
+        boolean samePose = hasLast3dRender
+                && !draggingChar
+                && !mouseMoved
+                && animBucket == last3dAnimBucket
+                && Math.abs(rYaw - last3dYaw) < 0.05f
+                && Math.abs(lookYaw - last3dLookYaw) < 0.1f
+                && Math.abs(lookPitch - last3dLookPitch) < 0.1f;
+
+        long intervalMs = draggingChar ? 33L : (mouseMoved ? 45L : (isWaving ? 66L : 250L));
+        boolean needsRender = dirty3d || player3dTexId == null || !sameAssets || (!samePose && (now - last3dRenderMs) >= intervalMs);
+        if (needsRender && rendering3d.compareAndSet(false, true)) {
             last3dRenderMs = now;
             dirty3d = false;
             lastLookMx = mx;
             lastLookMy = my;
-            final float rYaw = characterYaw;
-            final float normYaw = Mth.wrapDegrees(rYaw);
-            final boolean facingFront = Math.abs(normYaw) < 95f;
-            final float playerHeadY = l.charY + l.charH * 0.22f;
-            final float targetScreenYaw = Mth.clamp(((mx - l.centerMidX) / Math.max(80f, vw * 0.30f)) * 36f, -38f, 38f);
-            final float lookYaw = facingFront ? Mth.clamp(targetScreenYaw - normYaw, -38f, 38f) : 0f;
-            final float lookPitch = facingFront ? Mth.clamp(-((my - playerHeadY) / Math.max(60f, vh * 0.34f)) * 26f, -26f, 26f) : 0f;
+            hasLast3dRender = true;
+            last3dYaw = rYaw;
+            last3dLookYaw = lookYaw;
+            last3dLookPitch = lookPitch;
+            last3dSkin = skin;
+            last3dCape = cape;
+            last3dShowCape = showCape;
+            last3dCos3d = cos3d;
+            last3dCosCol = cosCol;
+            last3dAccent = accent;
+            last3dSlim = slim;
+            last3dAnimBucket = animBucket;
             final float rAnim = anim;
-            final boolean slim = SkinManager.isSlim();
             OptimizationEngine.submitBackground(() -> {
                 try {
                     pending3dFrame = player3d.render(
@@ -680,7 +852,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
 
         if (player3dTexId != null) {
             GuiUtil.drawTextureScaled(ctx, player3dTexId, l.charX, l.charY, l.charW, l.charH,
-                    Player3DRenderer.DEFAULT_W, Player3DRenderer.DEFAULT_H);
+                    Player3DRenderer.MENU_W, Player3DRenderer.MENU_H);
         }
 
         boolean hov = GuiUtil.hover(mx, my, l.custBtnX, l.custBtnY, l.custBtnW, 16);
@@ -731,7 +903,12 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                 recHov, false);
 
         if (recent != null) {
-            ServerDirectory.getOrQueuePing(recent.address());
+            if (!recentInitialPinged) {
+                recentInitialPinged = true;
+                ServerDirectory.getOrQueuePing(recent.address());
+            } else {
+                ServerDirectory.getPingCached(recent.address());
+            }
             int pillW = Math.max(30, GuiUtil.smallWidth("Join") + 12);
             int pillX = lx + lw - 11 - pillW;
             int pillY = recY + (recH - 15) / 2;
@@ -910,6 +1087,10 @@ public class LowCoreTitleScreen extends LowCoreScreen {
         drawPanel(ctx, b.bx, b.by, b.bw, b.bh, rad, dark, style, accent, false);
 
         List<ServerDirectory.Entry> entries = ServerDirectory.filter(selectedCategory, serverSearch, serverSort);
+        if (!browserInitialPinged) {
+            browserInitialPinged = true;
+            ServerDirectory.queueMissingPings(entries);
+        }
 
         boolean backHov = GuiUtil.hover(mx, my, b.bx + b.pad, b.headerY, h.backW, 16);
         shadedButton(ctx, b.bx + b.pad, b.headerY, h.backW, 16, radius(style, 5), dark,
@@ -1011,7 +1192,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                 int ry = b.listY + i * (rowH + gap) - serverScroll;
                 if (ry + rowH < b.listY || ry > b.listY + b.listH) continue;
 
-                ServerDirectory.PingInfo ping = ServerDirectory.getOrQueuePing(e.address());
+                ServerDirectory.PingInfo ping = ServerDirectory.getPingCached(e.address());
                 boolean rowHov = GuiUtil.hover(mx, my, b.bx + b.pad, ry, rowW, rowH);
                 int rowFill = dark ? (rowHov ? 0xD8172236 : 0xBA0E1523) : (rowHov ? 0xF5FFFFFF : 0xE2F8FAFC);
                 int rowRim = rowHov ? GuiUtil.alpha(accent, 185) : (dark ? 0x24FFFFFF : 0x200F172A);
@@ -1219,14 +1400,26 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                 GuiUtil.contrastTextOnAccent(accent));
     }
 
+    private void ensureVersionStrings() {
+        String mcVer = VersionMenuBridge.mcVersion();
+        String modVer = VersionMenuBridge.modVersion();
+        if (cachedFooterLeftW < 0 || !mcVer.equals(cachedMcVer) || !modVer.equals(cachedModVer)) {
+            cachedMcVer = mcVer;
+            cachedModVer = modVer;
+            cachedVerLine = "v" + modVer + " · " + mcVer;
+            cachedFooterLeft = "LOWCORE · Minecraft " + mcVer + " · v" + modVer;
+            cachedFooterLeftW = GuiUtil.smallWidth(cachedFooterLeft);
+        }
+        if (cachedFooterRightW < 0) {
+            cachedFooterRightW = GuiUtil.smallWidth(FOOTER_RIGHT);
+        }
+    }
+
     private void renderFooterBar(GuiGraphicsExtractor ctx, int vw, int vh, boolean dark) {
-        String left = "LOWCORE · Minecraft " + VersionMenuBridge.mcVersion() + " · v" + VersionMenuBridge.modVersion();
-        String right = "Copyright Mojang AB. Not affiliated with Mojang.";
-        int leftW = GuiUtil.smallWidth(left);
-        int rightW = GuiUtil.smallWidth(right);
-        GuiUtil.small(ctx, left, 12, vh - 10, textMuted(dark));
-        if (leftW + rightW + 32 <= vw) {
-            GuiUtil.small(ctx, right, vw - 12 - rightW, vh - 10, GuiUtil.alpha(textMuted(dark), 185));
+        ensureVersionStrings();
+        GuiUtil.small(ctx, cachedFooterLeft, 12, vh - 10, textMuted(dark));
+        if (cachedFooterLeftW + cachedFooterRightW + 32 <= vw) {
+            GuiUtil.small(ctx, FOOTER_RIGHT, vw - 12 - cachedFooterRightW, vh - 10, GuiUtil.alpha(textMuted(dark), 185));
         }
     }
 
@@ -1305,7 +1498,10 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                         case 2 -> {
                             page = (page == Page.MULTIPLAYER) ? Page.HOME : Page.MULTIPLAYER;
                             serverScroll = 0;
-                            if (page == Page.MULTIPLAYER) savedServerCache.clear();
+                            if (page == Page.MULTIPLAYER) {
+                                savedServerCache.clear();
+                                browserInitialPinged = false;
+                            }
                         }
                         case 3 -> VersionMenuBridge.setScreen(ClickGuiScreen.openCosmetics(this));
                         case 4 -> VersionMenuBridge.setScreen(ClickGuiScreen.openReplays(this));
@@ -1352,6 +1548,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                 page = Page.MULTIPLAYER;
                 serverScroll = 0;
                 savedServerCache.clear();
+                browserInitialPinged = false;
                 return true;
             }
             int recY = ctaY + ctaH + 4;
@@ -1364,6 +1561,7 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                     page = Page.MULTIPLAYER;
                     serverScroll = 0;
                     savedServerCache.clear();
+                    browserInitialPinged = false;
                 }
                 return true;
             }

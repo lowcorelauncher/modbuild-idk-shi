@@ -1644,6 +1644,7 @@ class _LaunchBoostPassWorker(QThread):
     """Fast (~0.8-1.4s) off-thread 4-step pre-flight Boost Pass before launching Minecraft."""
 
     step_update = pyqtSignal(int, str, str)  # (step_idx, state: 'active'|'done', detail)
+    progress_update = pyqtSignal(int)  # 0..100 UI progress percentage
     finished_pass = pyqtSignal(int, dict)  # (seq, summary)
 
     def __init__(
@@ -1725,7 +1726,7 @@ class _LaunchBoostPassWorker(QThread):
         inst_name = str(self._inst.get("name") or "Instance").strip()
         mc_ver = str(self._inst.get("version") or "1.21.4").strip()
         loader = str(self._inst.get("loader") or "Fabric").strip()
-        hard_deadline = time.monotonic() + 1.45
+        hard_deadline = time.monotonic() + 1.38
 
         summary: Dict[str, Any] = {
             "inst_ok": False,
@@ -1743,6 +1744,7 @@ class _LaunchBoostPassWorker(QThread):
         try:
             # Step 0: Verifying isolated instance & Java runtime
             t0 = time.monotonic()
+            self.progress_update.emit(10)
             self.step_update.emit(0, "active", "Checking instance & runtime...")
             inst_ok = bool(inst_path and os.path.isdir(inst_path))
             summary["inst_ok"] = inst_ok
@@ -1751,7 +1753,7 @@ class _LaunchBoostPassWorker(QThread):
             else:
                 j_res, j_to = self._run_with_timeout(
                     lambda: self._detect_local_java_status(mc_ver),
-                    min(0.45, hard_deadline - time.monotonic()),
+                    min(0.42, hard_deadline - time.monotonic()),
                     (21, False),
                 )
                 j_major, j_found = j_res
@@ -1763,18 +1765,20 @@ class _LaunchBoostPassWorker(QThread):
                 else:
                     j_txt = f"Java {j_major} ready" if j_found else f"Java {j_major} queued"
                     step0_detail = f"Isolated dir ok • {j_txt}" if inst_ok else j_txt
-            self._pace_to(t0, min(0.20, max(0.0, hard_deadline - time.monotonic())))
+            self._pace_to(t0, min(0.22, max(0.0, hard_deadline - time.monotonic())))
             self.step_update.emit(0, "done", step0_detail)
+            self.progress_update.emit(28)
             if self.isInterruptionRequested():
                 return
 
             # Step 1: Sweeping leftover .temp / .tmp / .part / 0-byte cache files (never .disabled or disabled/)
             t1 = time.monotonic()
+            self.progress_update.emit(38)
             self.step_update.emit(1, "active", "Scanning temp & cache files...")
             from core.mod_health import sweep_temp_cache_files
             sweep_res, s_to = self._run_with_timeout(
                 lambda: sweep_temp_cache_files(inst_path, self._base_dir),
-                min(0.50, hard_deadline - time.monotonic()),
+                min(0.46, hard_deadline - time.monotonic()),
                 {"cleared_count": 0, "cleared_bytes": 0},
             )
             cleared = int((sweep_res or {}).get("cleared_count") or 0)
@@ -1790,13 +1794,15 @@ class _LaunchBoostPassWorker(QThread):
                     if cleared > 0
                     else "0 temp files found"
                 )
-            self._pace_to(t1, min(0.20, max(0.0, hard_deadline - time.monotonic())))
+            self._pace_to(t1, min(0.22, max(0.0, hard_deadline - time.monotonic())))
             self.step_update.emit(1, "done", step1_detail)
+            self.progress_update.emit(58)
             if self.isInterruptionRequested():
                 return
 
             # Step 2: Checking active mod quarantine & conflict status
             t2 = time.monotonic()
+            self.progress_update.emit(68)
             self.step_update.emit(2, "active", "Checking active mods & quarantine...")
             if self._is_horizon:
                 step2_detail = "Native profile • 0 Java mods"
@@ -1811,7 +1817,7 @@ class _LaunchBoostPassWorker(QThread):
 
                 mod_res, m_to = self._run_with_timeout(
                     _check_mods,
-                    min(0.50, hard_deadline - time.monotonic()),
+                    min(0.46, hard_deadline - time.monotonic()),
                     (0, 0, 0),
                 )
                 active_n, quar_n, flagged_n = mod_res
@@ -1827,27 +1833,31 @@ class _LaunchBoostPassWorker(QThread):
                         step2_detail += f" • {flagged_n} flagged"
             self._pace_to(t2, min(0.22, max(0.0, hard_deadline - time.monotonic())))
             self.step_update.emit(2, "done", step2_detail)
+            self.progress_update.emit(86)
             if self.isInterruptionRequested():
                 return
 
             # Step 3: Handing off to Minecraft
             t3 = time.monotonic()
+            self.progress_update.emit(94)
             self.step_update.emit(3, "active", f"Handing off to {inst_name}...")
             self._pace_to(t3, min(0.16, max(0.0, hard_deadline - time.monotonic())))
             self.step_update.emit(3, "done", f"Launching {inst_name}")
+            self.progress_update.emit(100)
         except Exception as exc:
             print(f"[BoostPass] Unexpected warning (continuing launch): {exc}")
             summary["timed_out"] = True
         finally:
             if not self.isInterruptionRequested():
                 try:
+                    self.progress_update.emit(100)
                     self.finished_pass.emit(self._seq, summary)
                 except Exception:
                     pass
 
 
-class LaunchBoostPassCard(QFrame):
-    """Compact inline 4-step 'Every Drop of FPS' Launch Boost Pass card (hidden when inactive)."""
+class LaunchBoostPassCard(QWidget):
+    """Full-window 'Every Drop of FPS' Launch Boost Pass overlay rendered above every tab."""
 
     skip_clicked = pyqtSignal()
     toggle_changed = pyqtSignal(bool)
@@ -1861,46 +1871,61 @@ class LaunchBoostPassCard(QFrame):
 
     def __init__(self, theme: Dict[str, Any], parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.setObjectName("launchBoostPassCard")
-        self.setFixedWidth(480)
+        self.setObjectName("launchBoostPassOverlay")
         self._theme = dict(theme or {})
+        self._radius = 16.0
         self._states: List[str] = ["pending"] * 4
         self._details: List[str] = [""] * 4
+        self._progress_val = 0
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 11, 14, 10)
-        lay.setSpacing(6)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setEnabled(False)
+
+        self._card = QFrame(self)
+        self._card.setObjectName("launchBoostPassCard")
+
+        lay = QVBoxLayout(self._card)
+        lay.setContentsMargins(20, 16, 20, 14)
+        lay.setSpacing(9)
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
         self._bolt_lbl = QLabel("⚡")
-        self._bolt_lbl.setFont(_make_font(10, 800))
+        self._bolt_lbl.setFont(_make_font(12, 800))
         hdr.addWidget(self._bolt_lbl)
         self._title_lbl = QLabel("Every Drop of FPS  •  Boost Pass")
-        self._title_lbl.setFont(_make_font(9, 800))
+        self._title_lbl.setFont(_make_font(11, 800))
         hdr.addWidget(self._title_lbl, 1)
         self._skip_btn = QPushButton("Skip")
         self._skip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._skip_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._skip_btn.setFixedHeight(22)
+        self._skip_btn.setFixedHeight(26)
         self._skip_btn.setFont(_make_font(8, 700))
         self._skip_btn.clicked.connect(self.skip_clicked.emit)
         hdr.addWidget(self._skip_btn)
         lay.addLayout(hdr)
 
+        self._progress_bar = QProgressBar(self._card)
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setValue(0)
+        self._progress_bar.setTextVisible(False)
+        self._progress_bar.setFixedHeight(6)
+        lay.addWidget(self._progress_bar)
+
         self._step_rows: List[Tuple[QLabel, QLabel, QLabel]] = []
         for title in self.STEP_TITLES:
             r = QHBoxLayout()
-            r.setContentsMargins(0, 0, 0, 0)
-            r.setSpacing(7)
+            r.setContentsMargins(0, 1, 0, 1)
+            r.setSpacing(8)
             ico = QLabel("○")
-            ico.setFixedWidth(14)
+            ico.setFixedWidth(16)
             ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            ico.setFont(_make_font(8, 800))
+            ico.setFont(_make_font(9, 800))
             tl = QLabel(title)
-            tl.setFont(_make_font(8, 600))
+            tl.setFont(_make_font(9, 600))
             dl = QLabel("")
-            dl.setFont(_make_font(7, 600))
+            dl.setFont(_make_font(8, 600))
             dl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             r.addWidget(ico)
             r.addWidget(tl, 1)
@@ -1909,13 +1934,13 @@ class LaunchBoostPassCard(QFrame):
             self._step_rows.append((ico, tl, dl))
 
         ftr = QHBoxLayout()
-        ftr.setContentsMargins(0, 3, 0, 0)
+        ftr.setContentsMargins(0, 4, 0, 0)
         ftr.setSpacing(8)
         self._summary_lbl = QLabel("Running pre-flight checks...")
-        self._summary_lbl.setFont(_make_font(7, 600))
+        self._summary_lbl.setFont(_make_font(8, 600))
         ftr.addWidget(self._summary_lbl, 1)
         self._show_toggle = AnimatedToggleSwitch("Show on launch")
-        self._show_toggle.setFont(_make_font(7, 600))
+        self._show_toggle.setFont(_make_font(8, 600))
         self._show_toggle.setChecked(True)
         self._show_toggle.toggled.connect(self.toggle_changed.emit)
         ftr.addWidget(self._show_toggle)
@@ -1924,25 +1949,76 @@ class LaunchBoostPassCard(QFrame):
         self.set_theme(self._theme)
         self.hide()
 
+    def set_radius(self, radius: float) -> None:
+        self._radius = max(0.0, float(radius))
+        if self.isVisible():
+            self.update()
+
+    def sync_bounds(self) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        self.setGeometry(parent.rect())
+        card_w = min(520, max(320, self.width() - 48))
+        self._card.setFixedWidth(card_w)
+        self._card.adjustSize()
+        card_h = min(max(180, self.height() - 48), max(195, self._card.sizeHint().height()))
+        self._card.setFixedHeight(card_h)
+        cx = (self.width() - card_w) // 2
+        cy = (self.height() - card_h) // 2
+        self._card.move(max(12, cx), max(16, cy))
+
+    def show_overlay(self) -> None:
+        self.sync_bounds()
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setEnabled(True)
+        self.show()
+        self.raise_()
+        self.update()
+
+    def hide_overlay(self) -> None:
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setEnabled(False)
+        self.hide()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(self.rect())
+        path = QPainterPath()
+        rad = 0.0 if (self.window() and self.window().isMaximized()) else self._radius
+        if rad > 0:
+            path.addRoundedRect(r, rad, rad)
+        else:
+            path.addRect(r)
+        p.fillPath(path, QColor(4, 6, 10, 152))
+        p.end()
+
     def set_theme(self, theme: Dict[str, Any]) -> None:
         self._theme = dict(theme or {})
         is_light = bool(self._theme.get("is_light", False))
         ac = self._theme.get("accent", "#E85A52")
-        bg = "rgba(255, 255, 255, 0.90)" if is_light else "rgba(15, 19, 28, 0.88)"
-        bd = "rgba(15, 23, 42, 0.16)" if is_light else "rgba(255, 255, 255, 0.14)"
+        comp = self._theme.get("companion") or _resolve_companion_accent(self._theme)
+        bg = "rgba(255, 255, 255, 0.96)" if is_light else "rgba(15, 19, 28, 0.96)"
+        bd = "rgba(15, 23, 42, 0.16)" if is_light else "rgba(255, 255, 255, 0.16)"
+        track_bg = "rgba(15, 23, 42, 0.12)" if is_light else "rgba(255, 255, 255, 0.10)"
         text = self._theme.get("text", "#F8FAFC")
         text_sub = self._theme.get("text_sub", "#94A3B8")
-        self.setStyleSheet(
-            f"QFrame#launchBoostPassCard {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 14px; }}"
+        self._card.setStyleSheet(
+            f"QFrame#launchBoostPassCard {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 16px; }}"
         )
         self._bolt_lbl.setStyleSheet(f"color: {ac}; background: transparent; border: none;")
         self._title_lbl.setStyleSheet(f"color: {text}; background: transparent; border: none;")
         self._summary_lbl.setStyleSheet(f"color: {text_sub}; background: transparent; border: none;")
+        self._progress_bar.setStyleSheet(
+            f"QProgressBar {{ background-color: {track_bg}; border: none; border-radius: 3px; }}"
+            f"QProgressBar::chunk {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {ac}, stop:1 {comp}); border-radius: 3px; }}"
+        )
         btn_bg = "rgba(15, 23, 42, 0.08)" if is_light else "rgba(255, 255, 255, 0.10)"
         btn_hov = "rgba(15, 23, 42, 0.14)" if is_light else "rgba(255, 255, 255, 0.18)"
         self._skip_btn.setStyleSheet(
             f"QPushButton {{ background: {btn_bg}; color: {text}; border: 1px solid {bd}; "
-            f"border-radius: 8px; padding: 0 11px; }}"
+            f"border-radius: 8px; padding: 0 12px; }}"
             f"QPushButton:hover {{ background: {btn_hov}; }}"
         )
         self._show_toggle.setStyleSheet(f"color: {text_sub}; background: transparent;")
@@ -1973,9 +2049,14 @@ class LaunchBoostPassCard(QFrame):
                 dl.setStyleSheet(f"color: {text_sub}; background: transparent; border: none;")
             dl.setText(self._details[idx])
 
+    def set_progress(self, value: int) -> None:
+        self._progress_val = max(0, min(100, int(value)))
+        self._progress_bar.setValue(self._progress_val)
+
     def reset_pass(self, show_on_launch: bool = True) -> None:
         self._states = ["pending"] * 4
         self._details = [""] * 4
+        self.set_progress(4)
         self._summary_lbl.setText("Running pre-flight checks...")
         self._show_toggle.blockSignals(True)
         self._show_toggle.setChecked(bool(show_on_launch))
@@ -7179,6 +7260,9 @@ class LowCoreShellWindow(QMainWindow):
 
         # Built-in Rounded Overlays (NO separate OS popups! Onboarding lazy-loaded only when needed)
         self.christmas_lights = ChristmasLightsOverlay(self.shell_frame)
+        self.boost_pass_card = LaunchBoostPassCard(self._theme, self.shell_frame)
+        self.boost_pass_card.skip_clicked.connect(self._skip_launch_boost_pass)
+        self.boost_pass_card.toggle_changed.connect(self._on_boost_pass_toggle_changed)
         self.modal = InAppModalOverlay(self.shell_frame, make_vector_pixmap)
         self.notif_drawer = NotificationsDrawer(self.shell_frame, make_vector_pixmap)
         self.notif_drawer.scan_risky_clicked.connect(self._scan_and_clean_risky_mods)
@@ -7762,16 +7846,7 @@ class LowCoreShellWindow(QMainWindow):
         self.launch_progress_wrap.hide()
         lay.addWidget(self.launch_progress_wrap)
 
-        # Compact inline "Every Drop of FPS" Launch Boost Pass micro-stage (hidden when inactive)
-        boost_row = QHBoxLayout()
-        boost_row.setContentsMargins(0, 6, 0, 0)
-        boost_row.addStretch(1)
-        self.boost_pass_card = LaunchBoostPassCard(self._theme, center_stage)
-        self.boost_pass_card.skip_clicked.connect(self._skip_launch_boost_pass)
-        self.boost_pass_card.toggle_changed.connect(self._on_boost_pass_toggle_changed)
-        boost_row.addWidget(self.boost_pass_card)
-        boost_row.addStretch(1)
-        lay.addLayout(boost_row)
+        # Boost Pass overlay is mounted directly on self.shell_frame so it renders centered above every tab.
 
         # Smart Mod Cleaner & Fixer banner directly underneath the main Launch buttons (hidden when clean!)
         mod_banner_row = QHBoxLayout()
@@ -8924,6 +8999,7 @@ class LowCoreShellWindow(QMainWindow):
         if hasattr(self, "mod_health_banner"):
             self.mod_health_banner.set_theme(t)
         if hasattr(self, "boost_pass_card"):
+            self.boost_pass_card.set_radius(rad)
             self.boost_pass_card.set_theme(t)
         if hasattr(self, "home_biome_cb"):
             self.home_biome_cb.set_theme(t)
@@ -11583,11 +11659,19 @@ class LowCoreShellWindow(QMainWindow):
                 return
 
         is_pro = self._is_premium_user()
-        show_boost = bool(self.cfg.data.get("show_launch_boost_pass", True))
+        show_boost = bool(self.cfg.get("show_launch_boost_pass", True))
         if show_boost and hasattr(self, "boost_pass_card"):
             self._start_launch_boost_pass(inst, account, is_pro, is_horizon)
         else:
             self._spawn_minecraft_launch_worker(inst, account, is_pro)
+
+    def _set_launch_buttons_busy(self, busy: bool, label: str = "") -> None:
+        if hasattr(self, "hero_launch_btn") and self.hero_launch_btn is not None:
+            self.hero_launch_btn.set_busy(busy, label) if busy else self.hero_launch_btn.set_busy(False)
+        if self.instances_page is not None and hasattr(self, "insp_launch_btn") and self.insp_launch_btn is not None:
+            self.insp_launch_btn.set_busy(busy, label) if busy else self.insp_launch_btn.set_busy(False)
+        if self.detail_page is not None and hasattr(self, "det_launch_btn") and self.det_launch_btn is not None:
+            self.det_launch_btn.set_busy(busy, label) if busy else self.det_launch_btn.set_busy(False)
 
     def _cleanup_overlays_and_grabs_for_launch(self) -> None:
         try:
@@ -11600,14 +11684,16 @@ class LowCoreShellWindow(QMainWindow):
             release_stuck_mouse_state()
         except Exception:
             pass
-        if hasattr(self, "boost_pass_card") and self.boost_pass_card.isVisible():
-            self.boost_pass_card.hide()
+        if hasattr(self, "boost_pass_card"):
+            if hasattr(self.boost_pass_card, "hide_overlay"):
+                self.boost_pass_card.hide_overlay()
+            elif self.boost_pass_card.isVisible():
+                self.boost_pass_card.hide()
         if hasattr(self, "contact_callout") and self.contact_callout.isVisible():
             self.contact_callout.dismiss_silent()
 
     def _on_boost_pass_toggle_changed(self, checked: bool) -> None:
-        self.cfg.data["show_launch_boost_pass"] = bool(checked)
-        _cfg_save(self.cfg)
+        self.cfg.set("show_launch_boost_pass", bool(checked))
         if getattr(self, "settings_page", None) is not None and hasattr(self.settings_page, "chk_boost_pass"):
             try:
                 prev_sync = getattr(self.settings_page, "_syncing", False)
@@ -11616,6 +11702,30 @@ class LowCoreShellWindow(QMainWindow):
                 self.settings_page._syncing = prev_sync
             except Exception:
                 pass
+
+    def _complete_boost_pass_handoff(
+        self,
+        expected_seq: Optional[int] = None,
+        fallback_ctx: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        if expected_seq is not None and expected_seq != self._launch_boost_seq:
+            return
+        ctx = self._pending_launch_ctx
+        if ctx is None and fallback_ctx is None:
+            self._cleanup_overlays_and_grabs_for_launch()
+            return
+        self._launch_boost_seq += 1
+        self._pending_launch_ctx = None
+        target = ctx if ctx is not None else fallback_ctx
+        bw = getattr(self, "_launch_boost_worker", None)
+        if bw is not None:
+            try:
+                bw.requestInterruption()
+            except Exception:
+                pass
+        self._cleanup_overlays_and_grabs_for_launch()
+        if target is not None:
+            self._spawn_minecraft_launch_worker(target["inst"], target["account"], target["is_pro"])
 
     def _start_launch_boost_pass(
         self,
@@ -11626,27 +11736,25 @@ class LowCoreShellWindow(QMainWindow):
     ) -> None:
         self._launch_boost_seq += 1
         seq = self._launch_boost_seq
-        self._pending_launch_ctx = {"inst": dict(inst), "account": dict(account), "is_pro": bool(is_pro)}
+        fallback_ctx = {"inst": dict(inst), "account": dict(account), "is_pro": bool(is_pro)}
+        self._pending_launch_ctx = dict(fallback_ctx)
 
         try:
-            if self.tabs.currentIndex() != 0:
-                self._switch_tab(0, animate=True)
-
             starting_txt = self._tr("ui_launching", "Launching...")
-            self.hero_launch_btn.set_busy(True, starting_txt)
-            if self.instances_page is not None:
-                self.insp_launch_btn.set_busy(True, starting_txt)
-            if self.detail_page is not None:
-                self.det_launch_btn.set_busy(True, starting_txt)
+            self._set_launch_buttons_busy(True, starting_txt)
 
             self.launch_progress_wrap.hide()
-            self.boost_pass_card.reset_pass(show_on_launch=bool(self.cfg.data.get("show_launch_boost_pass", True)))
+            show_on_launch = bool(self.cfg.get("show_launch_boost_pass", True))
+            rad = 0 if (self.isMaximized() or not getattr(self, "_supports_translucent", True)) else 16
+            self.boost_pass_card.set_radius(rad)
             self.boost_pass_card.set_theme(self._theme)
-            self.boost_pass_card.show()
+            self.boost_pass_card.reset_pass(show_on_launch=show_on_launch)
+            self.boost_pass_card.show_overlay()
 
             worker = _LaunchBoostPassWorker(seq, self.base_dir, inst, is_horizon=is_horizon, parent=self)
             self._launch_boost_worker = worker
             worker.step_update.connect(self._on_launch_boost_step)
+            worker.progress_update.connect(self._on_launch_boost_progress)
             worker.finished_pass.connect(self._on_launch_boost_finished)
 
             def _cleanup_bw(w=worker) -> None:
@@ -11657,58 +11765,40 @@ class LowCoreShellWindow(QMainWindow):
             worker.finished.connect(_cleanup_bw)
             worker.start()
 
-            # Hard 1.55s UI-thread watchdog guarantees Boost Pass can NEVER block Minecraft launch
-            QTimer.singleShot(1550, lambda expected_seq=seq: self._boost_pass_watchdog(expected_seq))
+            # Hard 1.5s UI-thread watchdog guarantees Boost Pass can NEVER block Minecraft launch
+            QTimer.singleShot(1500, lambda expected_seq=seq: self._boost_pass_watchdog(expected_seq))
         except Exception as exc:
             print(f"[BoostPass] Failed to start boost pass ({exc}); launching Minecraft directly.")
-            ctx = self._pending_launch_ctx
-            self._pending_launch_ctx = None
-            if ctx is not None:
-                self._spawn_minecraft_launch_worker(ctx["inst"], ctx["account"], ctx["is_pro"])
-            else:
-                self._spawn_minecraft_launch_worker(inst, account, is_pro)
+            self._complete_boost_pass_handoff(seq, fallback_ctx=fallback_ctx)
 
     def _boost_pass_watchdog(self, expected_seq: int) -> None:
         if expected_seq != self._launch_boost_seq or self._pending_launch_ctx is None:
             return
         print("[BoostPass] Watchdog timeout reached (1.5s); forcing immediate Minecraft launch.")
-        self._skip_launch_boost_pass()
+        self._complete_boost_pass_handoff(expected_seq)
 
     def _on_launch_boost_step(self, idx: int, state: str, detail: str) -> None:
         if hasattr(self, "boost_pass_card") and self._pending_launch_ctx is not None:
             self.boost_pass_card.set_step(idx, state, detail)
 
+    def _on_launch_boost_progress(self, value: int) -> None:
+        if hasattr(self, "boost_pass_card") and self._pending_launch_ctx is not None:
+            self.boost_pass_card.set_progress(value)
+
     def _on_launch_boost_finished(self, seq: int, summary: dict) -> None:
         if seq != self._launch_boost_seq or self._pending_launch_ctx is None:
             return
         if hasattr(self, "boost_pass_card"):
+            self.boost_pass_card.set_progress(100)
             self.boost_pass_card.set_summary(
                 int(summary.get("temp_cleared") or 0),
                 int(summary.get("active_mods") or 0),
                 int(summary.get("quarantined_mods") or 0),
             )
-        def _handoff(expected_seq=seq) -> None:
-            if expected_seq != self._launch_boost_seq or self._pending_launch_ctx is None:
-                return
-            c = self._pending_launch_ctx
-            self._pending_launch_ctx = None
-            self._spawn_minecraft_launch_worker(c["inst"], c["account"], c["is_pro"])
-
-        QTimer.singleShot(140, _handoff)
+        QTimer.singleShot(100, lambda expected_seq=seq: self._complete_boost_pass_handoff(expected_seq))
 
     def _skip_launch_boost_pass(self) -> None:
-        ctx = self._pending_launch_ctx
-        self._launch_boost_seq += 1
-        self._pending_launch_ctx = None
-        bw = getattr(self, "_launch_boost_worker", None)
-        if bw is not None:
-            try:
-                bw.requestInterruption()
-            except Exception:
-                pass
-        self._cleanup_overlays_and_grabs_for_launch()
-        if ctx is not None:
-            self._spawn_minecraft_launch_worker(ctx["inst"], ctx["account"], ctx["is_pro"])
+        self._complete_boost_pass_handoff()
 
     def _spawn_minecraft_launch_worker(
         self,
@@ -11719,40 +11809,42 @@ class LowCoreShellWindow(QMainWindow):
         if self._is_worker_running(self._launch_worker):
             return
         self._cleanup_overlays_and_grabs_for_launch()
-        self._play_lag_slayer_fx(
-            "launch",
-            f"LAG DESTROYED  •  LAUNCHING {inst.get('version', 'MC')}",
-        )
-        starting_txt = self._tr("ui_launching", "Launching...")
-        self.hero_launch_btn.set_busy(True, starting_txt)
-        if self.instances_page is not None:
-            self.insp_launch_btn.set_busy(True, starting_txt)
-        if self.detail_page is not None:
-            self.det_launch_btn.set_busy(True, starting_txt)
-        self.launch_progress_wrap.show()
-        self.launch_bar.reset_for_run(f"Preparing {inst.get('name', 'Instance')}...")
-        self.launch_bar.setValue(6)
-        self.launch_status_lbl.setText(f"Preparing {inst.get('name', 'Instance')}...")
+        try:
+            self._play_lag_slayer_fx(
+                "launch",
+                f"LAG DESTROYED  •  LAUNCHING {inst.get('version', 'MC')}",
+            )
+            starting_txt = self._tr("ui_launching", "Launching...")
+            self._set_launch_buttons_busy(True, starting_txt)
+            self.launch_progress_wrap.show()
+            self.launch_bar.reset_for_run(f"Preparing {inst.get('name', 'Instance')}...")
+            self.launch_bar.setValue(6)
+            self.launch_status_lbl.setText(f"Preparing {inst.get('name', 'Instance')}...")
 
-        self._active_launch_mc_ver = str(inst.get("version") or "")
-        self._session_servers_joined.clear()
-        w = LaunchWorker(self.base_dir, inst, account, self.cfg.data, is_premium=is_pro, parent=self)
-        self._launch_worker = w
-        w.progress.connect(self._on_launch_progress)
-        w.log_line.connect(self._on_log_line)
-        w.refreshed_account.connect(self._on_ms_account_updated)
-        w.launched.connect(self._on_game_started)
-        w.exited_with_code.connect(self._on_game_exited_with_code)
-        w.finished_session.connect(self._on_game_exited)
-        w.error.connect(self._on_launch_error)
+            self._active_launch_mc_ver = str(inst.get("version") or "")
+            self._session_servers_joined.clear()
+            w = LaunchWorker(self.base_dir, inst, account, self.cfg.data, is_premium=is_pro, parent=self)
+            self._launch_worker = w
+            w.progress.connect(self._on_launch_progress)
+            w.log_line.connect(self._on_log_line)
+            w.refreshed_account.connect(self._on_ms_account_updated)
+            w.launched.connect(self._on_game_started)
+            w.exited_with_code.connect(self._on_game_exited_with_code)
+            w.finished_session.connect(self._on_game_exited)
+            w.error.connect(self._on_launch_error)
 
-        def _cleanup_launch_w(worker=w) -> None:
-            if self._launch_worker is worker:
-                self._launch_worker = None
-            worker.deleteLater()
+            def _cleanup_launch_w(worker=w) -> None:
+                if self._launch_worker is worker:
+                    self._launch_worker = None
+                worker.deleteLater()
 
-        w.finished.connect(_cleanup_launch_w)
-        w.start()
+            w.finished.connect(_cleanup_launch_w)
+            w.start()
+        except Exception as exc:
+            self._launch_worker = None
+            self._set_launch_buttons_busy(False)
+            self.launch_progress_wrap.hide()
+            self._on_launch_error(f"Failed to start Minecraft launch worker: {exc}")
 
     def _kill_running_game(self) -> None:
         if self._launch_worker is None:
@@ -13054,6 +13146,8 @@ class LowCoreShellWindow(QMainWindow):
         self._begin_resize_guard()
         if hasattr(self, "christmas_lights") and self.christmas_lights.isVisible():
             self.christmas_lights.sync_bounds()
+        if hasattr(self, "boost_pass_card") and self.boost_pass_card.isVisible():
+            self.boost_pass_card.sync_bounds()
         if hasattr(self, "lag_slayer") and self.lag_slayer.isVisible():
             self.lag_slayer.sync_bounds()
         if hasattr(self, "modal") and self.modal.isVisible():
@@ -13075,6 +13169,10 @@ class LowCoreShellWindow(QMainWindow):
                 self.christmas_lights.set_radius(rad)
                 if self.christmas_lights.isVisible():
                     self.christmas_lights.sync_bounds()
+            if hasattr(self, "boost_pass_card"):
+                self.boost_pass_card.set_radius(rad)
+                if self.boost_pass_card.isVisible():
+                    self.boost_pass_card.sync_bounds()
             if hasattr(self, "lag_slayer"):
                 self.lag_slayer.set_radius(rad)
                 if self.lag_slayer.isVisible():
