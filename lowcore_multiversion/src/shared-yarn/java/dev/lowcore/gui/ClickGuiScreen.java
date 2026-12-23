@@ -14,6 +14,7 @@ import dev.lowcore.core.ServerDirectory;
 import dev.lowcore.core.Setting;
 import dev.lowcore.core.Theme;
 import dev.lowcore.cosmetic.CapeManager;
+import dev.lowcore.cosmetic.CosmeticPresetManager;
 import dev.lowcore.cosmetic.Player3DRenderer;
 import dev.lowcore.cosmetic.SkinManager;
 import dev.lowcore.replay.ReplayEngine;
@@ -136,6 +137,10 @@ public class ClickGuiScreen extends LowCoreScreen {
     private long wardrobeLastRenderMs;
     private boolean wardrobeDirty3d = true;
     private long wardrobeFxFlashUntilMs;
+    private boolean presetNameModalOpen;
+    private String presetNameInput = "";
+    private boolean presetSaveIncludeSkin = true;
+    private boolean presetSaveIncludeCape = true;
     private boolean hasLastWardrobe3d;
     private BufferedImage lastWardrobeSkin;
     private BufferedImage lastWardrobeCape;
@@ -1057,8 +1062,18 @@ public class ClickGuiScreen extends LowCoreScreen {
                     ? (SkinManager.enabled() ? "Skin Active" : "Default Skin")
                     : (CapeManager.enabled() ? "Cape Active" : "No Cape");
         }
-        GuiUtil.small(ctx, badge, fx + fw - 16 - GuiUtil.smallWidth(badge), fy + 20,
+        int badgeRightX = fx + fw - 16 - GuiUtil.smallWidth(badge);
+        GuiUtil.small(ctx, badge, badgeRightX, fy + 20,
                 anyActive ? t.success : (isFx && !isPro ? (santaFree ? accent : t.warning) : t.muted));
+
+        if (!isFx) {
+            String saveLbl = "Save Preset";
+            int saveW = GuiUtil.smallWidth(saveLbl) + 14;
+            int saveX = badgeRightX - 8 - saveW;
+            int saveY = fy + 15;
+            boolean saveHov = GuiUtil.hover(mx, my, saveX, saveY, saveW, 18);
+            drawQuickPill(ctx, t, saveX, saveY, saveW, 18, saveLbl, true, saveHov);
+        }
 
         int innerY = fy + 48;
         int innerH = fh - 62;
@@ -1377,7 +1392,8 @@ public class ClickGuiScreen extends LowCoreScreen {
                         {"Browse Skin PNG", "64x64 or 64x32 · Free", "browse"},
                         {"Sync Launcher", "Reload from app", "launcher"},
                         {"Skins Folder", "Open local directory", "folder"},
-                        {"Clear Skin", "Revert to default", "clear"}
+                        {"Clear Skin", "Revert to default", "clear"},
+                        {"Save Preset", "Name & save to Wardrobe", "preset"}
                 }
                 : new String[][]{
                         {"Custom Cape", CapeManager.enabled() ? "Equipped" : "Disabled", "toggle"},
@@ -1395,14 +1411,15 @@ public class ClickGuiScreen extends LowCoreScreen {
 
             boolean hov = GuiUtil.hover(mx, my, tx, ty, tileW, tileH);
             boolean isDanger = "clear".equals(tiles[i][2]);
+            boolean isPreset = "preset".equals(tiles[i][2]);
             boolean isProLocked = !isSkins && "url".equals(tiles[i][2]) && !isPro;
 
-            int rim = hov ? (isDanger ? t.danger : (isProLocked ? t.warning : (t.light ? GuiUtil.alpha(t.border, 220) : 0x7AFFFFFF)))
-                    : (t.light ? GuiUtil.alpha(t.border, 165) : 0x3CFFFFFF);
+            int rim = hov ? (isDanger ? t.danger : (isProLocked ? t.warning : (isPreset ? accent : (t.light ? GuiUtil.alpha(t.border, 220) : 0x7AFFFFFF))))
+                    : (isPreset ? GuiUtil.alpha(accent, 145) : (t.light ? GuiUtil.alpha(t.border, 165) : 0x3CFFFFFF));
             drawFrostedBox(ctx, t, tx, ty, tileW, tileH, 9, hov ? (t.light ? 228 : 158) : (t.light ? 204 : 124), rim);
 
             int bandH = Math.max(16, tileH - 30);
-            int bandFill = isDanger ? GuiUtil.alpha(t.danger, 36) : (t.light ? 0x16000000 : 0x26FFFFFF);
+            int bandFill = isDanger ? GuiUtil.alpha(t.danger, 36) : (isPreset ? GuiUtil.alpha(accent, 42) : (t.light ? 0x16000000 : 0x26FFFFFF));
             GuiUtil.fillRounded(ctx, tx + 6, ty + 6, tileW - 12, bandH, 6, bandFill);
             String badgeTxt = switch (tiles[i][2]) {
                 case "toggle" -> (isSkins ? SkinManager.enabled() : CapeManager.enabled()) ? "ACTIVE" : "OFF";
@@ -1410,10 +1427,11 @@ public class ClickGuiScreen extends LowCoreScreen {
                 case "launcher" -> "LAUNCHER";
                 case "url" -> isPro ? "HTTP URL" : "PRO";
                 case "folder" -> "OPEN DIR";
+                case "preset" -> "PRESET";
                 default -> "CLEAR";
             };
             boolean toggleOn = isSkins ? SkinManager.enabled() : CapeManager.enabled();
-            int bCol = isDanger ? t.danger : (isProLocked ? t.warning : (toggleOn && i == 0 ? t.success : t.text));
+            int bCol = isDanger ? t.danger : (isProLocked ? t.warning : (isPreset ? accent : (toggleOn && i == 0 ? t.success : t.text)));
             GuiUtil.centeredSmall(ctx, badgeTxt, tx + tileW / 2, ty + 6 + (bandH - 7) / 2, bCol);
 
             int textBudget = "toggle".equals(tiles[i][2]) ? (tileW - 44) : (tileW - 16);
@@ -1424,6 +1442,33 @@ public class ClickGuiScreen extends LowCoreScreen {
             if ("toggle".equals(tiles[i][2])) {
                 drawFrostedToggle(ctx, t, tx + tileW - 34, ty + tileH - 19, toggleOn ? 1f : 0f);
             }
+        }
+
+        if (presetNameModalOpen) {
+            int mw = Math.min(280, fw - 36);
+            int mh = 104;
+            int mox = fx + (fw - mw) / 2;
+            int moy = fy + (fh - mh) / 2;
+            GuiUtil.fillRounded(ctx, fx, fy, fw, fh, 12, 0x7A06080E);
+            drawFrostedBox(ctx, t, mox, moy, mw, mh, 12, t.light ? 245 : 230, GuiUtil.alpha(accent, 195));
+            GuiUtil.heading(ctx, "Save Wardrobe Preset", mox + 14, moy + 12, t.text);
+            GuiUtil.small(ctx, "Name this look (saved to Launcher Wardrobe):", mox + 14, moy + 26, t.muted);
+            int ix = mox + 14;
+            int iy = moy + 42;
+            int iw = mw - 28;
+            GuiUtil.fillRounded(ctx, ix, iy, iw, 22, 6, t.light ? 0x18000000 : 0xCC0D111A);
+            GuiUtil.drawRoundedBorder(ctx, ix, iy, iw, 22, 6, GuiUtil.alpha(accent, 210));
+            String shownName = presetNameInput + "_";
+            GuiUtil.small(ctx, GuiUtil.trim(shownName, iw - 12), ix + 8, iy + 7, t.text);
+
+            int bw = 82;
+            int saveBx = mox + mw - 14 - bw;
+            int cancelBx = saveBx - 8 - 68;
+            int by = moy + 72;
+            cardButton(ctx, cancelBx, by, 68, 22, "Cancel", glassPillBg(t), t.text,
+                    GuiUtil.hover(mx, my, cancelBx, by, 68, 22));
+            cardButton(ctx, saveBx, by, bw, 22, "Save Preset", accent,
+                    GuiUtil.contrastTextOnAccent(accent), GuiUtil.hover(mx, my, saveBx, by, bw, 22));
         }
     }
 
@@ -2736,9 +2781,48 @@ public class ClickGuiScreen extends LowCoreScreen {
         int fx = (l.vw - fw) / 2;
         int fy = Math.max(10, (l.dockY - fh) / 2);
 
+        if (presetNameModalOpen) {
+            int mw = Math.min(280, fw - 36);
+            int mh = 104;
+            int mox = fx + (fw - mw) / 2;
+            int moy = fy + (fh - mh) / 2;
+            int bw = 82;
+            int saveBx = mox + mw - 14 - bw;
+            int cancelBx = saveBx - 8 - 68;
+            int by = moy + 72;
+            if (GuiUtil.hover(mx, my, cancelBx, by, 68, 22)) {
+                presetNameModalOpen = false;
+                return true;
+            }
+            if (GuiUtil.hover(mx, my, saveBx, by, bw, 22)) {
+                confirmSavePreset();
+                return true;
+            }
+            if (!GuiUtil.hover(mx, my, mox, moy, mw, mh)) {
+                presetNameModalOpen = false;
+            }
+            return true;
+        }
+
         if (GuiUtil.hover(mx, my, fx + 14, fy + 14, 22, 22)) {
             activeTab = Tab.ALL;
             return true;
+        }
+
+        if (cosmeticSubTab != 2) {
+            boolean hdrSkins = cosmeticSubTab == 1;
+            String badge = hdrSkins
+                    ? (SkinManager.enabled() ? "Skin Active" : "Default Skin")
+                    : (CapeManager.enabled() ? "Cape Active" : "No Cape");
+            int badgeRightX = fx + fw - 16 - GuiUtil.smallWidth(badge);
+            String saveLbl = "Save Preset";
+            int saveW = GuiUtil.smallWidth(saveLbl) + 14;
+            int saveX = badgeRightX - 8 - saveW;
+            int saveY = fy + 15;
+            if (GuiUtil.hover(mx, my, saveX, saveY, saveW, 18)) {
+                openSavePresetModal(SkinManager.hasSkin(), CapeManager.hasCape());
+                return true;
+            }
         }
 
         int innerY = fy + 48;
@@ -2996,7 +3080,7 @@ public class ClickGuiScreen extends LowCoreScreen {
         int gap = 9;
         int tileW = cols == 2 ? (rightW - gap) / 2 : rightW;
         int tileH = Math.min(68, Math.max(46, (gridH - gap * 2) / 3));
-        int tileCount = isSkins ? 5 : 6;
+        int tileCount = 6;
 
         for (int i = 0; i < tileCount; i++) {
             int tx = rightX + (i % cols) * (tileW + gap);
@@ -3013,6 +3097,7 @@ public class ClickGuiScreen extends LowCoreScreen {
                     }
                     case 3 -> SkinManager.openFolder();
                     case 4 -> SkinManager.clear();
+                    case 5 -> openSavePresetModal(true, CapeManager.hasCape());
                 }
             } else {
                 switch (i) {
@@ -3038,6 +3123,32 @@ public class ClickGuiScreen extends LowCoreScreen {
             return true;
         }
         return false;
+    }
+
+    private void openSavePresetModal(boolean includeSkin, boolean includeCape) {
+        boolean hasS = includeSkin && SkinManager.hasSkin();
+        boolean hasC = includeCape && CapeManager.hasCape();
+        if (!hasS && !hasC) {
+            hasS = SkinManager.hasSkin();
+            hasC = CapeManager.hasCape();
+        }
+        if (!hasS && !hasC) {
+            showToast("Equip a custom skin or cape first!");
+            return;
+        }
+        this.presetSaveIncludeSkin = hasS;
+        this.presetSaveIncludeCape = hasC;
+        this.presetNameInput = (hasS && hasC) ? "My Look" : (hasS ? "My Skin" : "My Cape");
+        this.presetNameModalOpen = true;
+        this.searchFocused = false;
+        this.editingTextSetting = null;
+        this.editingMacroIdx = -1;
+    }
+
+    private void confirmSavePreset() {
+        String msg = CosmeticPresetManager.savePreset(presetNameInput, presetSaveIncludeSkin, presetSaveIncludeCape);
+        presetNameModalOpen = false;
+        showToast(msg);
     }
 
     private boolean clickReplaysFrame(Layout l, double mx, double my) {
@@ -3537,6 +3648,30 @@ public class ClickGuiScreen extends LowCoreScreen {
             return true;
         }
 
+        if (presetNameModalOpen) {
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                presetNameModalOpen = false;
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_ENTER) {
+                confirmSavePreset();
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_BACKSPACE && !presetNameInput.isEmpty()) {
+                presetNameInput = presetNameInput.substring(0, presetNameInput.length() - 1);
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_V && GuiUtil.controlDown()) {
+                var kb = MinecraftClient.getInstance().keyboard;
+                String clip = kb != null ? kb.getClipboard() : null;
+                if (clip != null && !clip.isEmpty()) {
+                    presetNameInput = CosmeticPresetManager.sanitizeName(presetNameInput + clip, presetNameInput);
+                }
+                return true;
+            }
+            return true;
+        }
+
         if (searchFocused) {
             if (keyCode == GLFW.GLFW_KEY_ENTER && activeTab == Tab.SERVERS && ServerDirectory.looksLikeIp(searchQuery)) {
                 String ip = searchQuery.trim();
@@ -3594,6 +3729,12 @@ public class ClickGuiScreen extends LowCoreScreen {
         if (editingMacroIdx >= 0 && editingMacroIdx < ConfigManager.macros.size()) {
             ConfigManager.macros.get(editingMacroIdx).text += chr;
             ConfigManager.save();
+            return true;
+        }
+        if (presetNameModalOpen) {
+            if (presetNameInput.length() < 40) {
+                presetNameInput += chr;
+            }
             return true;
         }
         if (searchFocused) {

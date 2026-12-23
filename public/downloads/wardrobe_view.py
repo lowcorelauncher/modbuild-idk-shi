@@ -27,6 +27,7 @@ import re
 import shutil
 import struct
 import time
+import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
@@ -112,7 +113,126 @@ def _wardrobe_dir() -> str:
     d = os.path.join(os.path.expanduser("~"), ".lowcorelauncher", "wardrobe")
     os.makedirs(os.path.join(d, "skins"), exist_ok=True)
     os.makedirs(os.path.join(d, "capes"), exist_ok=True)
+    os.makedirs(os.path.join(d, "presets"), exist_ok=True)
     return d
+
+
+def _wardrobe_presets_dir() -> str:
+    d = os.path.join(os.path.expanduser("~"), ".lowcorelauncher", "wardrobe", "presets")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _wardrobe_presets_manifest() -> str:
+    return os.path.join(_wardrobe_presets_dir(), "presets.json")
+
+
+def _sanitize_preset_name(raw: str, fallback: str = "My Look") -> str:
+    cleaned = re.sub(r"\s+", " ", str(raw or "").strip())
+    if len(cleaned) > 40:
+        cleaned = cleaned[:40].strip()
+    return cleaned or fallback
+
+
+def _load_wardrobe_presets() -> List[Dict[str, Any]]:
+    fp = _wardrobe_presets_manifest()
+    if not os.path.isfile(fp):
+        return []
+    try:
+        with open(fp, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return [x for x in data if isinstance(x, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def _save_wardrobe_presets(presets: List[Dict[str, Any]]) -> None:
+    d = _wardrobe_presets_dir()
+    fp = os.path.join(d, "presets.json")
+    tmp = os.path.join(d, "presets.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(presets, f, indent=2)
+    os.replace(tmp, fp)
+
+
+class _PresetNameDialog(QDialog):
+    """Compact themed modal dialog for naming or renaming a Wardrobe preset."""
+
+    def __init__(
+        self,
+        title: str,
+        prompt: str,
+        default_name: str,
+        theme: Dict[str, Any],
+        confirm_label: str = "Save Preset",
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.setMinimumWidth(360)
+        t = dict(theme or {})
+        ac = str(t.get("accent", "#10B981"))
+        ink = str(t.get("accent_text") or _contrast_ink(ac))
+        bg = str(t.get("card_bg", "#111827"))
+        border = str(t.get("border", "#243041"))
+        text_col = str(t.get("text", "#F8FAFC"))
+        sub_col = str(t.get("text_sub", "#94A3B8"))
+        inp_bg = str(t.get("input_bg", "#0B111B"))
+        pill_bg = str(t.get("pill_bg", "#1E293B"))
+
+        self.setStyleSheet(
+            f"QDialog {{ background: {bg}; border: 1px solid {border}; border-radius: 12px; }}"
+            f"QLabel {{ color: {text_col}; background: transparent; }}"
+            f"QLineEdit {{ background: {inp_bg}; color: {text_col}; border: 1.5px solid {_rgba_str(ac, 0.7)}; "
+            f"border-radius: 8px; padding: 8px 11px; }}"
+            f"QPushButton#dlgSave {{ background: {ac}; color: {ink}; border: none; border-radius: 8px; "
+            f"padding: 7px 16px; font-weight: 800; }}"
+            f"QPushButton#dlgCancel {{ background: {pill_bg}; color: {text_col}; border: 1px solid {border}; "
+            f"border-radius: 8px; padding: 7px 14px; font-weight: 700; }}"
+        )
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        hdr = QLabel(title)
+        hdr.setFont(_wfont(11, 800))
+        lay.addWidget(hdr)
+
+        sub = QLabel(prompt)
+        sub.setWordWrap(True)
+        sub.setFont(_wfont(8, 500))
+        sub.setStyleSheet(f"color: {sub_col}; background: transparent;")
+        lay.addWidget(sub)
+
+        self.name_edit = QLineEdit(default_name)
+        self.name_edit.setMaxLength(40)
+        self.name_edit.setPlaceholderText("Enter a preset name...")
+        self.name_edit.selectAll()
+        self.name_edit.returnPressed.connect(self.accept)
+        lay.addWidget(self.name_edit)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addStretch()
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.setObjectName("dlgCancel")
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.clicked.connect(self.reject)
+        save_btn = QPushButton(confirm_label)
+        save_btn.setObjectName("dlgSave")
+        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_btn.setDefault(True)
+        save_btn.clicked.connect(self.accept)
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(save_btn)
+        lay.addLayout(btn_row)
+
+    def preset_name(self, fallback: str = "My Look") -> str:
+        return _sanitize_preset_name(self.name_edit.text(), fallback)
 
 
 def _account_cache_dir(account: Optional[Dict[str, Any]]) -> str:
@@ -3406,6 +3526,7 @@ class WardrobeView(QWidget):
         self.set_theme(self._theme)
         self._reload_saved_skins_gallery(force=True)
         self._reload_cape_presets()
+        self._reload_presets_gallery()
         self._reload_pro_cosmetics_ui()
         # Immediately hydrate from disk cache if already cached!
         self._hydrate_from_disk_cache()
@@ -3425,6 +3546,8 @@ class WardrobeView(QWidget):
 
     def set_window_active(self, active: bool) -> None:
         self.stage.set_window_active(active)
+        if active:
+            self._reload_presets_gallery()
 
     def set_tab_active(self, active: bool) -> None:
         self.stage.set_window_active(active)
@@ -3458,8 +3581,12 @@ class WardrobeView(QWidget):
         self.status_lbl.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
         if hasattr(self, "_custom_capes_sub"):
             self._custom_capes_sub.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
+        if hasattr(self, "_presets_sub"):
+            self._presets_sub.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
         if hasattr(self, "_pro_cos_sub"):
             self._pro_cos_sub.setStyleSheet(f"color: {t['text_sub']}; background: transparent;")
+        if hasattr(self, "presets_grid"):
+            self._reload_presets_gallery()
         if hasattr(self, "pro_cos3d_cb"):
             self.pro_cos3d_cb.set_theme(t)
         if hasattr(self, "pro_pop_fx_cb"):
@@ -3602,8 +3729,14 @@ class WardrobeView(QWidget):
         self.btn_apply_skin.setObjectName("accentBtn")
         self.btn_apply_skin.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply_skin.clicked.connect(self._apply_staged_skin)
+        self._btn_save_skin_preset = QPushButton("Save Preset...")
+        self._btn_save_skin_preset.setObjectName("secondaryBtn")
+        self._btn_save_skin_preset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_save_skin_preset.clicked.connect(lambda: self._save_current_preset(include_skin=True, include_cape=True))
+
         u_row.addWidget(self._btn_pick_skin)
         u_row.addWidget(self.btn_apply_skin)
+        u_row.addWidget(self._btn_save_skin_preset)
         u_row.addStretch()
         ul.addLayout(u_row)
 
@@ -3678,6 +3811,13 @@ class WardrobeView(QWidget):
         self._btn_remove_cape.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_remove_cape.clicked.connect(self._remove_custom_cape)
         c_btn_row.addWidget(self._btn_remove_cape)
+
+        self._btn_save_cape_preset = QPushButton("Save Preset...")
+        self._btn_save_cape_preset.setObjectName("secondaryBtn")
+        self._btn_save_cape_preset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_save_cape_preset.clicked.connect(lambda: self._save_current_preset(include_skin=True, include_cape=True))
+        c_btn_row.addWidget(self._btn_save_cape_preset)
+
         c_btn_row.addStretch()
         cl.addLayout(c_btn_row)
 
@@ -3690,6 +3830,51 @@ class WardrobeView(QWidget):
         self.preset_capes_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         cl.addWidget(self.preset_capes_host)
         lay.addWidget(cape_card)
+
+        # 2a. Saved Wardrobe Presets (Nameable & Synced with In-Game)
+        presets_card = QFrame()
+        presets_card.setObjectName("glassCard")
+        prl = QVBoxLayout(presets_card)
+        prl.setContentsMargins(16, 14, 16, 14)
+        prl.setSpacing(10)
+
+        prh_row = QHBoxLayout()
+        prh_row.setSpacing(8)
+        self._presets_hdr = QLabel("Saved Wardrobe Presets")
+        self._presets_hdr.setFont(_wfont(11, 700))
+        prh_row.addWidget(self._presets_hdr, 1)
+
+        self._presets_sync_badge = QLabel("Synced with In-Game")
+        self._presets_sync_badge.setFont(_wfont(8, 700))
+        self._presets_sync_badge.setStyleSheet(
+            "color: #10B981; background: rgba(16, 185, 129, 0.14); "
+            "border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 7px; padding: 3px 9px;"
+        )
+        prh_row.addWidget(self._presets_sync_badge)
+
+        self._btn_save_look_preset = QPushButton("+ Save Current Look...")
+        self._btn_save_look_preset.setObjectName("accentBtn")
+        self._btn_save_look_preset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_save_look_preset.clicked.connect(lambda: self._save_current_preset(include_skin=True, include_cape=True))
+        prh_row.addWidget(self._btn_save_look_preset)
+        prl.addLayout(prh_row)
+
+        self._presets_sub = QLabel(
+            "Save, name, rename, and equip your custom skin + cape combinations. Presets saved inside Minecraft appear here automatically."
+        )
+        self._presets_sub.setWordWrap(True)
+        self._presets_sub.setFont(_wfont(8, 500))
+        self._presets_sub.setStyleSheet("color: #94A3B8; background: transparent;")
+        prl.addWidget(self._presets_sub)
+
+        self.presets_host = QWidget()
+        self.presets_host.setObjectName("presetsHostInner")
+        self.presets_host.setStyleSheet("QWidget#presetsHostInner { background: transparent; }")
+        self.presets_grid = QVBoxLayout(self.presets_host)
+        self.presets_grid.setContentsMargins(0, 0, 0, 0)
+        self.presets_grid.setSpacing(8)
+        prl.addWidget(self.presets_host)
+        lay.addWidget(presets_card)
 
         # 2b. In-Game Cosmetics Studio (PRO ONLY)
         pro_card = QFrame()
@@ -3897,8 +4082,15 @@ class WardrobeView(QWidget):
         self._saved_skins_hdr.setText(_wt("ui_saved_skins_hdr", "SAVED SKINS LIBRARY"))
         self._off_capes_hdr.setText(_wt("ui_official_capes_hdr", "Official Minecraft Capes (Mojang Account)"))
         self._btn_hide_off.setText(_bt(_wt("ui_hide_official_cape", "Hide Official Cape")))
+        if hasattr(self, "_btn_save_skin_preset"):
+            self._btn_save_skin_preset.setText(_bt(_wt("ui_save_preset", "Save Preset...")))
+        if hasattr(self, "_btn_save_cape_preset"):
+            self._btn_save_cape_preset.setText(_bt(_wt("ui_save_preset", "Save Preset...")))
+        if hasattr(self, "_presets_hdr"):
+            self._presets_hdr.setText(_wt("ui_saved_presets_hdr", "Saved Wardrobe Presets"))
         self._reload_saved_skins_gallery(force=True)
         self._reload_cape_presets()
+        self._reload_presets_gallery()
         self._reload_pro_cosmetics_ui()
         self._render_official_capes(self._official_capes)
         self.stage.update()
@@ -4382,6 +4574,7 @@ class WardrobeView(QWidget):
     def refresh_profile(self, force: bool = False) -> None:
         self._sync_account_mode_labels()
         self._reload_pro_cosmetics_ui()
+        self._reload_presets_gallery()
         acc = self._get_account()
         if not acc:
             self._profile_seq += 1
@@ -4871,6 +5064,320 @@ class WardrobeView(QWidget):
         if cp and os.path.isfile(cp):
             if self.stage.set_cape_file(cp):
                 self._emit_character_visuals()
+
+    # ------------------------------------------------------------------ Saved Wardrobe Presets (Shared with In-Game)
+
+    def _active_custom_cape_file(self) -> str:
+        if self._cfg.data.get("custom_cape_enabled", False):
+            cp = str(self._cfg.data.get("custom_cape_path") or "")
+            if cp and os.path.isfile(cp):
+                return cp
+        wdir = _wardrobe_dir()
+        for nm in ("custom_cape.gif", "custom_cape.png"):
+            cand = os.path.join(wdir, nm)
+            if os.path.isfile(cand):
+                return cand
+        return ""
+
+    def _save_current_preset(self, include_skin: bool = True, include_cape: bool = True) -> None:
+        skin_bytes = self._staged_skin_bytes if include_skin else b""
+        if include_skin and not skin_bytes:
+            cached = _load_disk_wardrobe_cache(self._get_account())
+            if cached and cached.get("skin_bytes"):
+                skin_bytes = bytes(cached["skin_bytes"])
+        cape_src = self._active_custom_cape_file() if include_cape else ""
+
+        if not skin_bytes and not cape_src:
+            self.status_lbl.setText("Load a skin or custom cape first before saving a preset.")
+            self.toast_requested.emit("Equip a skin or custom cape first!")
+            return
+
+        default_name = (
+            "My Look" if (skin_bytes and cape_src) else ("My Skin" if skin_bytes else "My Cape")
+        )
+        dlg = _PresetNameDialog(
+            title="Save Wardrobe Preset",
+            prompt="Give this preset a name. It is stored in your Launcher Wardrobe and synced with Minecraft.",
+            default_name=default_name,
+            theme=self._theme,
+            confirm_label="Save Preset",
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        name = dlg.preset_name(default_name)
+        now_sec = int(time.time())
+        pid = f"preset_{now_sec}_{uuid.uuid4().hex[:6]}"
+        pdir = _wardrobe_presets_dir()
+
+        saved_skin_file = ""
+        if skin_bytes:
+            saved_skin_file = f"{pid}_skin.png"
+            try:
+                with open(os.path.join(pdir, saved_skin_file), "wb") as f:
+                    f.write(skin_bytes)
+            except OSError as exc:
+                self.status_lbl.setText(f"Could not save preset skin: {exc}")
+                return
+
+        saved_cape_file = ""
+        if cape_src and os.path.isfile(cape_src):
+            ext = ".gif" if cape_src.lower().endswith(".gif") else ".png"
+            saved_cape_file = f"{pid}_cape{ext}"
+            try:
+                shutil.copy2(cape_src, os.path.join(pdir, saved_cape_file))
+            except OSError as exc:
+                self.status_lbl.setText(f"Could not save preset cape: {exc}")
+                return
+
+        presets = _load_wardrobe_presets()
+        presets.append({
+            "id": pid,
+            "name": name,
+            "skin_file": saved_skin_file,
+            "variant": "slim" if self._variant == "slim" else "classic",
+            "cape_file": saved_cape_file,
+            "cape_enabled": bool(saved_cape_file),
+            "cape_fit": int(self._cfg.data.get("custom_cape_fit", 0) or 0),
+            "cape_mirrored": bool(self._cfg.data.get("custom_cape_mirrored", False)),
+            "elytra_sync": bool(self._cfg.data.get("pro_elytra_sync", True)),
+            "created_at": now_sec,
+            "source": "launcher",
+        })
+        try:
+            _save_wardrobe_presets(presets)
+        except OSError as exc:
+            self.status_lbl.setText(f"Could not write presets.json: {exc}")
+            return
+
+        self._reload_presets_gallery()
+        self.status_lbl.setText(f"Saved preset '{name}' to Wardrobe!")
+        self.toast_requested.emit(f"Saved preset '{name}'!")
+
+    def _reload_presets_gallery(self) -> None:
+        if not hasattr(self, "presets_grid") or self.presets_grid is None:
+            return
+        self.presets_host.setUpdatesEnabled(False)
+        try:
+            while self.presets_grid.count():
+                it = self.presets_grid.takeAt(0)
+                if it.widget():
+                    it.widget().deleteLater()
+
+            t = self._theme
+            pdir = _wardrobe_presets_dir()
+            presets = list(reversed(_load_wardrobe_presets()))
+
+            if not presets:
+                empty = QLabel("No saved presets yet. Click 'Save Preset...' on a skin or cape (or in-game) to build your collection.")
+                empty.setWordWrap(True)
+                empty.setStyleSheet(f"color: {t['text_sub']}; padding: 14px 4px; background: transparent;")
+                self.presets_grid.addWidget(empty)
+                return
+
+            for entry in presets:
+                pid = str(entry.get("id") or "")
+                pname = _sanitize_preset_name(str(entry.get("name") or "Preset"), "Preset")
+                skin_fn = str(entry.get("skin_file") or "")
+                cape_fn = str(entry.get("cape_file") or "")
+                variant = "slim" if str(entry.get("variant") or "classic").lower() == "slim" else "classic"
+                ely_sync = bool(entry.get("elytra_sync", True))
+                skin_fp = os.path.join(pdir, skin_fn) if skin_fn else ""
+                cape_fp = os.path.join(pdir, cape_fn) if cape_fn else ""
+                has_skin = bool(skin_fp and os.path.isfile(skin_fp))
+                has_cape = bool(cape_fp and os.path.isfile(cape_fp))
+
+                row = QFrame()
+                row.setObjectName("subCard")
+                rl = QHBoxLayout(row)
+                rl.setContentsMargins(10, 8, 10, 8)
+                rl.setSpacing(10)
+
+                if has_skin:
+                    head = QLabel()
+                    head.setFixedSize(36, 36)
+                    simg = QImage(skin_fp)
+                    if not simg.isNull():
+                        head.setPixmap(render_skin_head_icon(simg, 36))
+                    rl.addWidget(head)
+
+                if has_cape:
+                    cthumb = QLabel()
+                    cthumb.setFixedSize(24, 38)
+                    ctex = _extract_cape_rect(QImage(cape_fp))
+                    if not ctex.isNull():
+                        cthumb.setPixmap(
+                            QPixmap.fromImage(
+                                ctex.scaled(24, 38, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
+                            )
+                        )
+                    rl.addWidget(cthumb)
+
+                parts: List[str] = []
+                if has_skin:
+                    parts.append("Slim Skin" if variant == "slim" else "Classic Skin")
+                if has_cape:
+                    parts.append("GIF Cape" if cape_fn.lower().endswith(".gif") else "Cape")
+                    if ely_sync:
+                        parts.append("Elytra Sync")
+                if entry.get("source") == "in_game":
+                    parts.append("Saved In-Game")
+                if not parts:
+                    parts.append("Missing files")
+
+                col = QVBoxLayout()
+                col.setSpacing(2)
+                nl = QLabel(pname)
+                nl.setFont(_wfont(9, 800))
+                nl.setStyleSheet(f"color: {t['text']}; border: none; background: transparent;")
+                sl = QLabel(" · ".join(parts))
+                sl.setFont(_wfont(8, 500))
+                sl.setStyleSheet(f"color: {t['text_sub']}; border: none; background: transparent;")
+                col.addWidget(nl)
+                col.addWidget(sl)
+                rl.addLayout(col, 1)
+
+                btn_rename = QPushButton("Rename")
+                btn_rename.setObjectName("secondaryBtn")
+                btn_rename.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_rename.clicked.connect(lambda _c=False, _id=pid, _n=pname: self._rename_wardrobe_preset(_id, _n))
+                rl.addWidget(btn_rename)
+
+                btn_equip = QPushButton("Equip")
+                btn_equip.setObjectName("accentBtn")
+                btn_equip.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_equip.setEnabled(has_skin or has_cape)
+                btn_equip.clicked.connect(lambda _c=False, _e=dict(entry): self._equip_wardrobe_preset(_e))
+                rl.addWidget(btn_equip)
+
+                btn_del = QPushButton("Delete")
+                btn_del.setObjectName("secondaryBtn")
+                btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_del.clicked.connect(lambda _c=False, _id=pid, _n=pname: self._delete_wardrobe_preset(_id, _n))
+                rl.addWidget(btn_del)
+
+                self.presets_grid.addWidget(row)
+        finally:
+            self.presets_host.setUpdatesEnabled(True)
+
+    def _rename_wardrobe_preset(self, preset_id: str, current_name: str) -> None:
+        dlg = _PresetNameDialog(
+            title="Rename Preset",
+            prompt="Choose a new name for this Wardrobe preset.",
+            default_name=current_name,
+            theme=self._theme,
+            confirm_label="Rename",
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        new_name = dlg.preset_name(current_name)
+        presets = _load_wardrobe_presets()
+        updated = False
+        for item in presets:
+            if str(item.get("id") or "") == preset_id:
+                item["name"] = new_name
+                updated = True
+                break
+        if not updated:
+            return
+        try:
+            _save_wardrobe_presets(presets)
+            self._reload_presets_gallery()
+            self.status_lbl.setText(f"Renamed preset to '{new_name}'.")
+            self.toast_requested.emit(f"Renamed preset to '{new_name}'")
+        except OSError as exc:
+            self.status_lbl.setText(f"Could not rename preset: {exc}")
+
+    def _equip_wardrobe_preset(self, entry: Dict[str, Any]) -> None:
+        pdir = _wardrobe_presets_dir()
+        pname = _sanitize_preset_name(str(entry.get("name") or "Preset"), "Preset")
+        variant = "slim" if str(entry.get("variant") or "classic").lower() == "slim" else "classic"
+        skin_fn = str(entry.get("skin_file") or "")
+        cape_fn = str(entry.get("cape_file") or "")
+        skin_fp = os.path.join(pdir, skin_fn) if skin_fn else ""
+        cape_fp = os.path.join(pdir, cape_fn) if cape_fn else ""
+
+        equipped_parts: List[str] = []
+
+        if "elytra_sync" in entry and isinstance(getattr(self._cfg, "data", None), dict):
+            ely_val = bool(entry.get("elytra_sync", True))
+            self._cfg.data["pro_elytra_sync"] = ely_val
+            if hasattr(self, "chk_pro_elytra"):
+                self.chk_pro_elytra.blockSignals(True)
+                self.chk_pro_elytra.setChecked(ely_val)
+                self.chk_pro_elytra.blockSignals(False)
+            self._save_cfg()
+
+        if cape_fp and os.path.isfile(cape_fp):
+            ext = ".gif" if cape_fn.lower().endswith(".gif") else ".png"
+            capes_dir = os.path.join(_wardrobe_dir(), "capes")
+            os.makedirs(capes_dir, exist_ok=True)
+            for old_nm in ("equipped_preset.png", "equipped_preset.gif"):
+                old_fp = os.path.join(capes_dir, old_nm)
+                if os.path.isfile(old_fp):
+                    try:
+                        os.remove(old_fp)
+                    except OSError:
+                        pass
+            dst_cape = os.path.join(capes_dir, f"equipped_preset{ext}")
+            try:
+                shutil.copy2(cape_fp, dst_cape)
+                self._equip_custom_cape(dst_cape, pname)
+                equipped_parts.append("cape")
+            except OSError as exc:
+                self.status_lbl.setText(f"Could not equip preset cape: {exc}")
+
+        if skin_fp and os.path.isfile(skin_fp):
+            try:
+                with open(skin_fp, "rb") as f:
+                    raw = f.read()
+                img = QImage.fromData(raw)
+                if _is_valid_mc_skin_image(img):
+                    self._set_variant(variant)
+                    self._staged_skin_bytes = raw
+                    self.stage.set_skin_image(img, variant)
+                    self._emit_character_visuals()
+                    self._apply_staged_skin()
+                    equipped_parts.append("skin")
+            except Exception as exc:
+                self.status_lbl.setText(f"Could not equip preset skin: {exc}")
+
+        if equipped_parts:
+            self.status_lbl.setText(f"Equipped preset '{pname}' ({' + '.join(equipped_parts)})!")
+            self.toast_requested.emit(f"Equipped preset '{pname}'!")
+        else:
+            self.status_lbl.setText(f"Preset '{pname}' has no valid skin or cape files on disk.")
+
+    def _delete_wardrobe_preset(self, preset_id: str, name: str) -> None:
+        pdir = _wardrobe_presets_dir()
+        presets = _load_wardrobe_presets()
+        keep: List[Dict[str, Any]] = []
+        removed: Optional[Dict[str, Any]] = None
+        for item in presets:
+            if str(item.get("id") or "") == preset_id and removed is None:
+                removed = item
+            else:
+                keep.append(item)
+        if removed is None:
+            return
+        try:
+            _save_wardrobe_presets(keep)
+            for key in ("skin_file", "cape_file"):
+                fn = str(removed.get(key) or "")
+                if fn:
+                    fp = os.path.join(pdir, fn)
+                    if os.path.isfile(fp):
+                        try:
+                            os.remove(fp)
+                        except OSError:
+                            pass
+            self._reload_presets_gallery()
+            self.status_lbl.setText(f"Deleted preset '{name}'.")
+            self.toast_requested.emit(f"Deleted preset '{name}'")
+        except OSError as exc:
+            self.status_lbl.setText(f"Could not delete preset: {exc}")
 
     def _preview_official_cape_bytes(self, cid: str, alias: str) -> None:
         raw = self._official_cape_textures.get(cid)

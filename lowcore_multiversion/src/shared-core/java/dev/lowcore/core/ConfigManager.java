@@ -696,10 +696,7 @@ public final class ConfigManager {
                     String safeCapeName = Path.of(capeRel).getFileName().toString();
                     boolean isGif = safeCapeName.toLowerCase(java.util.Locale.ROOT).endsWith(".gif");
                     Path srcCape = rootConfigDir.resolve(safeCapeName);
-                    if (isGif && !LauncherGuard.isPremium()) {
-                        capePath = "";
-                        capeEnabled = false;
-                    } else if (Files.isRegularFile(srcCape)) {
+                    if (Files.isRegularFile(srcCape)) {
                         Path capeDir = CONFIG_DIR.resolve("capes");
                         Files.createDirectories(capeDir);
                         String dstName = isGif ? "launcher_cape.gif" : "launcher_cape.png";

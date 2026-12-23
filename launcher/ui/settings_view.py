@@ -1149,12 +1149,6 @@ class BuiltInSettingsView(QWidget):
         lay.addStretch(1)
         return w
 
-    def _is_premium_user(self) -> bool:
-        try:
-            return bool(LicenseManager(self.cfg).is_unlocked()) if LicenseManager else False
-        except Exception:
-            return False
-
     def eventFilter(self, watched: Any, event: Any) -> bool:
         try:
             if (

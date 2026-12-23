@@ -424,7 +424,15 @@ public final class LocalTexture {
             try {
                 reader.setInput(stream);
                 int count = Math.min(MAX_FRAMES, reader.getNumImages(true));
+                int canvasW = 0;
+                int canvasH = 0;
+                try {
+                    canvasW = reader.getWidth(0);
+                    canvasH = reader.getHeight(0);
+                } catch (Throwable ignored) {
+                }
                 BufferedImage canvas = null;
+                BufferedImage prevCanvas = null;
                 for (int i = 0; i < count; i++) {
                     BufferedImage frame = reader.read(i);
                     int delay = 100;
@@ -449,7 +457,15 @@ public final class LocalTexture {
                     } catch (Throwable ignored) {
                     }
                     if (canvas == null) {
-                        canvas = new BufferedImage(frame.getWidth(), frame.getHeight(), BufferedImage.TYPE_INT_ARGB);
+                        int cw = Math.max(canvasW, x + frame.getWidth());
+                        int ch = Math.max(canvasH, y + frame.getHeight());
+                        canvas = new BufferedImage(Math.max(1, cw), Math.max(1, ch), BufferedImage.TYPE_INT_ARGB);
+                    }
+                    if ("restoreToPrevious".equals(disposal)) {
+                        prevCanvas = new BufferedImage(canvas.getWidth(), canvas.getHeight(), BufferedImage.TYPE_INT_ARGB);
+                        Graphics2D pg = prevCanvas.createGraphics();
+                        pg.drawImage(canvas, 0, 0, null);
+                        pg.dispose();
                     }
                     BufferedImage snapshot = new BufferedImage(canvas.getWidth(), canvas.getHeight(), BufferedImage.TYPE_INT_ARGB);
                     Graphics2D g = snapshot.createGraphics();
@@ -460,10 +476,15 @@ public final class LocalTexture {
 
                     if ("restoreToBackgroundColor".equals(disposal)) {
                         Graphics2D cg = canvas.createGraphics();
-                        cg.setBackground(new Color(0, 0, 0, 0));
-                        cg.clearRect(x, y, frame.getWidth(), frame.getHeight());
+                        cg.setComposite(java.awt.AlphaComposite.Clear);
+                        cg.fillRect(x, y, frame.getWidth(), frame.getHeight());
                         cg.dispose();
-                    } else if (!"restoreToPrevious".equals(disposal)) {
+                    } else if ("restoreToPrevious".equals(disposal)) {
+                        if (prevCanvas != null) {
+                            canvas = prevCanvas;
+                            prevCanvas = null;
+                        }
+                    } else {
                         canvas = snapshot;
                     }
                 }

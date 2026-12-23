@@ -100,6 +100,13 @@ public final class SkinManager {
         return TEXTURE.loadedName();
     }
 
+    public static File activeFile() {
+        String name = loadedName();
+        if (name == null || name.isBlank()) return null;
+        File f = new File(TEXTURE.folder(), name);
+        return f.isFile() ? f : null;
+    }
+
     public static BufferedImage previewFrame() {
         return TEXTURE.transformedPreviewFrame();
     }
