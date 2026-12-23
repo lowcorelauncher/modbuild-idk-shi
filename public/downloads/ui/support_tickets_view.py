@@ -109,6 +109,14 @@ _PLACEHOLDER_CLAIMED = "Type your reply to support..."
 _STAFF_PREFIX_RE = re.compile(r"^\s*\[[^\]]{1,64}\]\s*:\s*")
 _STAFF_JOINED_RE = re.compile(r"^\[\[STAFF_JOINED:([1-7])\]\]$")
 _STAFF_HEADER_RE = re.compile(r"^\s*\[\[STAFF:([2-7])\]\]\s*")
+_DISCORD_MENTION_RE = re.compile(r"<@!?\d+>")
+
+
+def _sanitize_discord_mentions(text: str) -> str:
+    """Replace raw Discord user mention tags (<@123> / <@!123>) with @Staff."""
+    if not text:
+        return ""
+    return _DISCORD_MENTION_RE.sub("@Staff", str(text))
 
 
 def _parse_ping_marker(content: str) -> Optional[Tuple[str, str]]:
@@ -146,13 +154,31 @@ def _extract_staff_label_and_body(content: str) -> Tuple[str, str]:
         n = min(7, max(2, int(m.group(1))))
         body = raw[m.end():].strip()
         body = _STAFF_PREFIX_RE.sub("", body, count=1).strip()
-        return (f"LowCore Staff #{n}", body)
+        return (f"LowCore Staff #{n}", _sanitize_discord_mentions(body))
     body = _STAFF_PREFIX_RE.sub("", raw, count=1).strip()
-    return ("LowCore Staff", body)
+    return ("LowCore Staff", _sanitize_discord_mentions(body))
+
+
+def _resolved_sender_label(msg: Optional[Dict[str, Any]]) -> str:
+    """Resolve bubble sender identity for grouping: 'You', 'LowCore Support Bot', 'LowCore Staff', or 'LowCore Staff #N'."""
+    if not msg:
+        return ""
+    content = str(msg.get("content") or "").strip()
+    if _parse_ping_marker(content) is not None or _parse_system_marker(content) is not None:
+        return ""
+    sender = str(msg.get("sender") or "").strip().lower()
+    if sender == "user":
+        return "You"
+    if sender == "bot":
+        return "LowCore Support Bot"
+    if sender == "staff":
+        label, _body = _extract_staff_label_and_body(content)
+        return label
+    return ""
 
 
 def _strip_staff_prefix(content: str) -> str:
-    """Strip leading [[STAFF:2..7]] / [StaffName]: prefix from staff messages without affecting markers."""
+    """Strip leading [[STAFF:2..7]] / [StaffName]: prefix and sanitize mentions in staff messages."""
     txt = str(content or "").strip()
     if not txt or _parse_ping_marker(txt) is not None or _parse_system_marker(txt) is not None:
         return txt
@@ -177,18 +203,12 @@ def _parse_msg_timestamp(raw_ts: str) -> Optional[float]:
 
 
 def _can_group_messages(prev_msg: Optional[Dict[str, Any]], cur_msg: Optional[Dict[str, Any]]) -> bool:
-    """Group consecutive messages from the same sender within a 5-minute window (excluding status pills)."""
+    """Group consecutive messages ONLY when resolved_sender_label matches within a 5-minute window (never status pills)."""
     if not prev_msg or not cur_msg:
         return False
-    prev_c = str(prev_msg.get("content") or "")
-    cur_c = str(cur_msg.get("content") or "")
-    if _parse_ping_marker(prev_c) is not None or _parse_system_marker(prev_c) is not None:
-        return False
-    if _parse_ping_marker(cur_c) is not None or _parse_system_marker(cur_c) is not None:
-        return False
-    prev_sender = str(prev_msg.get("sender") or "")
-    cur_sender = str(cur_msg.get("sender") or "")
-    if not prev_sender or prev_sender != cur_sender:
+    prev_label = _resolved_sender_label(prev_msg)
+    cur_label = _resolved_sender_label(cur_msg)
+    if not prev_label or not cur_label or prev_label != cur_label:
         return False
     prev_ts = _parse_msg_timestamp(str(prev_msg.get("created_at") or ""))
     cur_ts = _parse_msg_timestamp(str(cur_msg.get("created_at") or ""))
@@ -1443,7 +1463,7 @@ class SupportTicketsView(QWidget):
         self._bot_issue_text: str = ""
         self._bot_notes: List[str] = []
         self._bot_mc_username: str = ""
-        self._bot_account_type: str = ""  # "Cracked" or "Non-Cracked"
+        self._bot_account_type: str = ""  # Explicitly chosen by user: "Premium" or "Cracked"
         self._bot_mc_ver: str = "1.21.4"
         self._bot_lc_ver: str = f"v{APP_VERSION}"
         self._bot_specs_str: str = ""
@@ -1904,19 +1924,21 @@ class SupportTicketsView(QWidget):
         self.s5_acct_lbl.setFont(_sfont(9, 700))
         acct_row.addWidget(self.s5_acct_lbl)
 
-        self.btn_acct_cracked = _SmoothPillButton("Cracked / Offline", variant="pill", radius=10.0)
+        self.btn_acct_premium = _SmoothPillButton("Premium", variant="pill", radius=10.0)
+        self.btn_acct_premium.setFixedHeight(32)
+        self.btn_acct_premium.setMinimumWidth(104)
+        self.btn_acct_premium.setFont(_sfont(8, 700))
+        self._smooth_buttons.append(self.btn_acct_premium)
+        self.btn_acct_premium.clicked.connect(lambda: self._set_account_type_selection("Premium"))
+        acct_row.addWidget(self.btn_acct_premium)
+
+        self.btn_acct_cracked = _SmoothPillButton("Cracked", variant="pill", radius=10.0)
         self.btn_acct_cracked.setFixedHeight(32)
+        self.btn_acct_cracked.setMinimumWidth(104)
         self.btn_acct_cracked.setFont(_sfont(8, 700))
         self._smooth_buttons.append(self.btn_acct_cracked)
         self.btn_acct_cracked.clicked.connect(lambda: self._set_account_type_selection("Cracked"))
         acct_row.addWidget(self.btn_acct_cracked)
-
-        self.btn_acct_premium = _SmoothPillButton("Premium / Non-Cracked (Microsoft)", variant="pill", radius=10.0)
-        self.btn_acct_premium.setFixedHeight(32)
-        self.btn_acct_premium.setFont(_sfont(8, 700))
-        self._smooth_buttons.append(self.btn_acct_premium)
-        self.btn_acct_premium.clicked.connect(lambda: self._set_account_type_selection("Non-Cracked"))
-        acct_row.addWidget(self.btn_acct_premium)
         acct_row.addStretch(1)
         s5_l.addLayout(acct_row)
 
@@ -1950,9 +1972,10 @@ class SupportTicketsView(QWidget):
         self.s5_cancel_btn.clicked.connect(self._on_step5_cancel)
         s5_btn_row.addWidget(self.s5_cancel_btn)
 
-        self.s5_confirm_btn = _SmoothPillButton("Yes, Open Real Ticket", variant="accent", radius=11.0)
+        self.s5_confirm_btn = _SmoothPillButton("Submit Ticket", variant="accent", radius=11.0)
         self.s5_confirm_btn.setFixedHeight(34)
-        self.s5_confirm_btn.setMinimumWidth(176)
+        self.s5_confirm_btn.setMinimumWidth(148)
+        self.s5_confirm_btn.setEnabled(False)
         self._smooth_buttons.append(self.s5_confirm_btn)
         self.s5_confirm_btn.clicked.connect(self._send_create_ticket_request)
         s5_btn_row.addWidget(self.s5_confirm_btn)
@@ -2132,17 +2155,7 @@ class SupportTicketsView(QWidget):
         return ""
 
     def _detect_active_account_type(self) -> str:
-        if callable(self._get_active_account):
-            try:
-                acc = self._get_active_account()
-                if isinstance(acc, dict) and acc:
-                    atype = str(acc.get("type") or acc.get("account_type") or "").strip().lower()
-                    if atype in ("ms", "microsoft", "premium", "mojang", "non-cracked"):
-                        return "Non-Cracked"
-                    if atype in ("offline", "cracked"):
-                        return "Cracked"
-            except Exception:
-                pass
+        """Never pre-select Account Type; user must explicitly choose Premium or Cracked."""
         return ""
 
     def _detect_allocated_ram_mb(self) -> int:
@@ -2174,23 +2187,23 @@ class SupportTicketsView(QWidget):
         ram_total_gb = float(meta.get("ram_gb") or 8.0)
         alloc_mb = self._detect_allocated_ram_mb()
         gpu_name = str(meta.get("gpu") or "Integrated Graphics")
-        acct_label = "Non-Cracked" if account_type == "Non-Cracked" else "Cracked"
+        acct_label = "Premium" if account_type == "Premium" else "Cracked"
         cat_label = (category or "General Support").strip()
         ign_label = (ign or "Player").strip()
         return (
-            f"IGN: {ign_label} | Account: {acct_label} | Category: {cat_label} | "
+            f"IGN: {ign_label} | account: {acct_label} | Category: {cat_label} | "
             f"MC: {mc_ver} | LowCore: {lc_ver} | OS: {os_name} | "
             f"CPU: {cpu_model} ({cores}C/{threads}T) | "
             f"RAM: {alloc_mb} MB Alloc / {ram_total_gb:.1f} GB Total | GPU: {gpu_name}"
         )
 
     def _set_account_type_selection(self, acct_type: str) -> None:
-        self._bot_account_type = acct_type if acct_type in ("Cracked", "Non-Cracked") else ""
+        self._bot_account_type = acct_type if acct_type in ("Premium", "Cracked") else ""
         if hasattr(self, "btn_acct_cracked"):
             self.btn_acct_cracked._variant = "accent" if self._bot_account_type == "Cracked" else "pill"
             self.btn_acct_cracked.update()
         if hasattr(self, "btn_acct_premium"):
-            self.btn_acct_premium._variant = "accent" if self._bot_account_type == "Non-Cracked" else "pill"
+            self.btn_acct_premium._variant = "accent" if self._bot_account_type == "Premium" else "pill"
             self.btn_acct_premium.update()
         self._refresh_step5_summary()
         self._update_cooldown_ui()
@@ -2207,7 +2220,7 @@ class SupportTicketsView(QWidget):
         self._bot_mc_ver = mc_ver
         self._bot_lc_ver = f"v{APP_VERSION}"
         self._bot_mc_username = self._detect_active_mc_username()
-        self._bot_account_type = self._detect_active_account_type()
+        self._bot_account_type = ""
         self._bot_specs_str, self._bot_specs_meta = detect_system_specs_detailed()
 
     def _get_mage_avatar(self) -> QPixmap:
@@ -2599,9 +2612,8 @@ class SupportTicketsView(QWidget):
         self.chat_info_pill.setText(f"Step 5 • Escalate ({self._bot_mc_username} • MC {self._bot_mc_ver})")
         self.reply_in.setPlaceholderText("Optional: add extra notes for support staff...")
 
-        if not self._bot_account_type:
-            self._bot_account_type = self._detect_active_account_type()
-        self._set_account_type_selection(self._bot_account_type)
+        self._bot_account_type = ""
+        self._set_account_type_selection("")
 
         self._found_launcher_log = None
         self._found_mc_log = None
@@ -2609,7 +2621,7 @@ class SupportTicketsView(QWidget):
         self._attach_mc_enabled = False
 
         self._append_bot_message(
-            "No problem — confirm your account type and review your setup summary below, then open your real Discord ticket."
+            "No problem — select Premium or Cracked and review your setup summary below, then click Submit Ticket."
         )
         self._refresh_step5_summary()
         self.step5_card.show()
@@ -2624,9 +2636,9 @@ class SupportTicketsView(QWidget):
     def _refresh_step5_summary(self) -> None:
         ign = self._bot_mc_username or "Player"
         acct_disp = (
-            "Premium / Non-Cracked (Microsoft)"
-            if self._bot_account_type == "Non-Cracked"
-            else ("Cracked / Offline" if self._bot_account_type == "Cracked" else "Please select above")
+            self._bot_account_type
+            if self._bot_account_type in ("Premium", "Cracked")
+            else "Select Account Type..."
         )
         cat = self._bot_issue_cat or "General Support"
         alloc_mb = self._detect_allocated_ram_mb()
@@ -2955,7 +2967,7 @@ class SupportTicketsView(QWidget):
                 self._cooldown_timer.stop()
 
         if self._bot_step == 5 and self._active_ticket is None:
-            has_acct = self._bot_account_type in ("Cracked", "Non-Cracked")
+            has_acct = self._bot_account_type in ("Premium", "Cracked")
             can_open = (not on_cd) and (not self._is_creating) and has_acct
             self.s5_confirm_btn.setEnabled(can_open)
             self.s5_cancel_btn.setEnabled(not self._is_creating)
@@ -2967,7 +2979,7 @@ class SupportTicketsView(QWidget):
                 )
             elif not has_acct:
                 self.s5_note_lbl.setText(
-                    "Select your Account Type (Cracked / Offline or Premium / Non-Cracked) to continue."
+                    "Please select Premium or Cracked to continue."
                 )
             else:
                 self.s5_note_lbl.setText(
@@ -2995,8 +3007,8 @@ class SupportTicketsView(QWidget):
     def _send_create_ticket_request(self) -> None:
         if self._is_creating or self._active_ticket is not None:
             return
-        if self._bot_account_type not in ("Cracked", "Non-Cracked"):
-            warn = "Please choose your Account Type (Cracked / Offline or Premium / Non-Cracked) before opening a ticket."
+        if self._bot_account_type not in ("Premium", "Cracked"):
+            warn = "Please select Premium or Cracked to continue."
             self._set_chat_warning(warn)
             self.toast_requested.emit(warn)
             self._update_cooldown_ui()

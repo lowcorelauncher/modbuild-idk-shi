@@ -1001,9 +1001,10 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
         if ((wardrobeDirty3d || wardrobe3dFrame == null || (now - wardrobeLastRenderMs) >= 66L)
                 && wardrobeRendering3d.compareAndSet(false, true)) {
-            final float lookYaw = Mth.clamp((mx - (leftX + leftW / 2f)) * 0.12f, -16f, 16f);
-            final float lookPitch = Mth.clamp((my - (drawY + drawH * 0.25f)) * 0.10f, -10f, 10f);
             final float curYaw = wardrobeYaw;
+            final boolean facingFront = Math.abs(Mth.wrapDegrees(curYaw)) < 95f;
+            final float lookYaw = facingFront ? Mth.clamp((mx - (leftX + leftW / 2f)) * 0.12f, -16f, 16f) : 0f;
+            final float lookPitch = facingFront ? Mth.clamp(-((my - (drawY + drawH * 0.25f)) * 0.10f), -10f, 10f) : 0f;
             final boolean fSlim = SkinManager.isSlim();
             final boolean fShowCape = showCape;
             final int fRenderAcc = renderAcc;

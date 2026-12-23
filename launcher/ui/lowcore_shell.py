@@ -1694,11 +1694,38 @@ class _LaunchBoostPassWorker(QThread):
                 pass
         return major, found
 
+    def _run_with_timeout(self, fn: Callable[[], Any], timeout_sec: float, default: Any) -> Tuple[Any, bool]:
+        """Run a filesystem step on a short daemon thread with a hard timeout so slow disks never block launch."""
+        if timeout_sec <= 0.02:
+            return default, True
+        box: Dict[str, Any] = {"val": default, "err": None}
+        done = threading.Event()
+
+        def _target() -> None:
+            try:
+                box["val"] = fn()
+            except Exception as exc:
+                box["err"] = exc
+            finally:
+                done.set()
+
+        t = threading.Thread(target=_target, name="LowCore-BoostStep", daemon=True)
+        t.start()
+        finished = done.wait(timeout=max(0.05, timeout_sec))
+        if not finished:
+            print(f"[BoostPass] Step timed out after {timeout_sec:.2f}s; continuing launch.")
+            return default, True
+        if box["err"] is not None:
+            print(f"[BoostPass] Step warning: {box['err']}")
+            return default, False
+        return box["val"], False
+
     def run(self) -> None:
         inst_path = str(self._inst.get("path") or "").strip()
         inst_name = str(self._inst.get("name") or "Instance").strip()
         mc_ver = str(self._inst.get("version") or "1.21.4").strip()
         loader = str(self._inst.get("loader") or "Fabric").strip()
+        hard_deadline = time.monotonic() + 1.45
 
         summary: Dict[str, Any] = {
             "inst_ok": False,
@@ -1710,82 +1737,113 @@ class _LaunchBoostPassWorker(QThread):
             "quarantined_mods": 0,
             "flagged_issues": 0,
             "is_horizon": self._is_horizon,
+            "timed_out": False,
         }
 
-        # Step 0: Verifying isolated instance & Java runtime
-        t0 = time.monotonic()
-        self.step_update.emit(0, "active", "Checking instance & runtime...")
-        inst_ok = bool(inst_path and os.path.isdir(inst_path))
-        summary["inst_ok"] = inst_ok
-        if self._is_horizon:
-            step0_detail = "Horizon profile ready" if inst_ok else "Preparing isolated profile"
-        else:
-            j_major, j_found = self._detect_local_java_status(mc_ver)
-            summary["java_major"] = j_major
-            summary["java_found"] = j_found
-            j_txt = f"Java {j_major} ready" if j_found else f"Java {j_major} queued"
-            step0_detail = f"Isolated dir ok • {j_txt}" if inst_ok else j_txt
-        if not self._pace_to(t0, 0.25):
-            return
-        self.step_update.emit(0, "done", step0_detail)
-
-        # Step 1: Sweeping leftover .temp / .tmp / .part / 0-byte cache files (never .disabled or disabled/)
-        t1 = time.monotonic()
-        self.step_update.emit(1, "active", "Scanning temp & cache files...")
         try:
+            # Step 0: Verifying isolated instance & Java runtime
+            t0 = time.monotonic()
+            self.step_update.emit(0, "active", "Checking instance & runtime...")
+            inst_ok = bool(inst_path and os.path.isdir(inst_path))
+            summary["inst_ok"] = inst_ok
+            if self._is_horizon:
+                step0_detail = "Horizon profile ready" if inst_ok else "Preparing isolated profile"
+            else:
+                j_res, j_to = self._run_with_timeout(
+                    lambda: self._detect_local_java_status(mc_ver),
+                    min(0.45, hard_deadline - time.monotonic()),
+                    (21, False),
+                )
+                j_major, j_found = j_res
+                summary["java_major"] = j_major
+                summary["java_found"] = j_found
+                if j_to:
+                    summary["timed_out"] = True
+                    step0_detail = "Check skipped (slow disk)"
+                else:
+                    j_txt = f"Java {j_major} ready" if j_found else f"Java {j_major} queued"
+                    step0_detail = f"Isolated dir ok • {j_txt}" if inst_ok else j_txt
+            self._pace_to(t0, min(0.20, max(0.0, hard_deadline - time.monotonic())))
+            self.step_update.emit(0, "done", step0_detail)
+            if self.isInterruptionRequested():
+                return
+
+            # Step 1: Sweeping leftover .temp / .tmp / .part / 0-byte cache files (never .disabled or disabled/)
+            t1 = time.monotonic()
+            self.step_update.emit(1, "active", "Scanning temp & cache files...")
             from core.mod_health import sweep_temp_cache_files
-            sweep_res = sweep_temp_cache_files(inst_path, self._base_dir)
-            cleared = int(sweep_res.get("cleared_count") or 0)
-            cleared_bytes = int(sweep_res.get("cleared_bytes") or 0)
-        except Exception:
-            cleared = 0
-            cleared_bytes = 0
-        summary["temp_cleared"] = cleared
-        summary["temp_bytes"] = cleared_bytes
-        step1_detail = (
-            f"{cleared} temp/cache file{'s' if cleared != 1 else ''} cleared"
-            if cleared > 0
-            else "0 temp files found"
-        )
-        if not self._pace_to(t1, 0.25):
-            return
-        self.step_update.emit(1, "done", step1_detail)
+            sweep_res, s_to = self._run_with_timeout(
+                lambda: sweep_temp_cache_files(inst_path, self._base_dir),
+                min(0.50, hard_deadline - time.monotonic()),
+                {"cleared_count": 0, "cleared_bytes": 0},
+            )
+            cleared = int((sweep_res or {}).get("cleared_count") or 0)
+            cleared_bytes = int((sweep_res or {}).get("cleared_bytes") or 0)
+            summary["temp_cleared"] = cleared
+            summary["temp_bytes"] = cleared_bytes
+            if s_to:
+                summary["timed_out"] = True
+                step1_detail = "Sweep skipped (timeout)"
+            else:
+                step1_detail = (
+                    f"{cleared} temp/cache file{'s' if cleared != 1 else ''} cleared"
+                    if cleared > 0
+                    else "0 temp files found"
+                )
+            self._pace_to(t1, min(0.20, max(0.0, hard_deadline - time.monotonic())))
+            self.step_update.emit(1, "done", step1_detail)
+            if self.isInterruptionRequested():
+                return
 
-        # Step 2: Checking active mod quarantine & conflict status
-        t2 = time.monotonic()
-        self.step_update.emit(2, "active", "Checking active mods & quarantine...")
-        if self._is_horizon:
-            step2_detail = "Native profile • 0 Java mods"
-        else:
-            try:
-                from core.mod_health import count_active_and_quarantined_mods, scan_active_mods
-                counts = count_active_and_quarantined_mods(inst_path)
-                active_n = int(counts.get("active_mods") or 0)
-                quar_n = int(counts.get("quarantined_mods") or 0)
-                flagged = scan_active_mods(inst_path, mc_version=mc_ver, loader=loader)
-                flagged_n = len(flagged or [])
-            except Exception:
-                active_n = 0
-                quar_n = 0
-                flagged_n = 0
-            summary["active_mods"] = active_n
-            summary["quarantined_mods"] = quar_n
-            summary["flagged_issues"] = flagged_n
-            step2_detail = f"{active_n} active • {quar_n} quarantined"
-            if flagged_n > 0:
-                step2_detail += f" • {flagged_n} flagged"
-        if not self._pace_to(t2, 0.28):
-            return
-        self.step_update.emit(2, "done", step2_detail)
+            # Step 2: Checking active mod quarantine & conflict status
+            t2 = time.monotonic()
+            self.step_update.emit(2, "active", "Checking active mods & quarantine...")
+            if self._is_horizon:
+                step2_detail = "Native profile • 0 Java mods"
+            else:
+                def _check_mods() -> Tuple[int, int, int]:
+                    from core.mod_health import count_active_and_quarantined_mods, scan_active_mods
+                    counts = count_active_and_quarantined_mods(inst_path)
+                    active_c = int(counts.get("active_mods") or 0)
+                    quar_c = int(counts.get("quarantined_mods") or 0)
+                    flagged = scan_active_mods(inst_path, mc_version=mc_ver, loader=loader)
+                    return active_c, quar_c, len(flagged or [])
 
-        # Step 3: Handing off to Minecraft
-        t3 = time.monotonic()
-        self.step_update.emit(3, "active", f"Handing off to {inst_name}...")
-        if not self._pace_to(t3, 0.22):
-            return
-        self.step_update.emit(3, "done", f"Launching {inst_name}")
-        if not self.isInterruptionRequested():
-            self.finished_pass.emit(self._seq, summary)
+                mod_res, m_to = self._run_with_timeout(
+                    _check_mods,
+                    min(0.50, hard_deadline - time.monotonic()),
+                    (0, 0, 0),
+                )
+                active_n, quar_n, flagged_n = mod_res
+                summary["active_mods"] = active_n
+                summary["quarantined_mods"] = quar_n
+                summary["flagged_issues"] = flagged_n
+                if m_to:
+                    summary["timed_out"] = True
+                    step2_detail = "Mod scan skipped (timeout)"
+                else:
+                    step2_detail = f"{active_n} active • {quar_n} quarantined"
+                    if flagged_n > 0:
+                        step2_detail += f" • {flagged_n} flagged"
+            self._pace_to(t2, min(0.22, max(0.0, hard_deadline - time.monotonic())))
+            self.step_update.emit(2, "done", step2_detail)
+            if self.isInterruptionRequested():
+                return
+
+            # Step 3: Handing off to Minecraft
+            t3 = time.monotonic()
+            self.step_update.emit(3, "active", f"Handing off to {inst_name}...")
+            self._pace_to(t3, min(0.16, max(0.0, hard_deadline - time.monotonic())))
+            self.step_update.emit(3, "done", f"Launching {inst_name}")
+        except Exception as exc:
+            print(f"[BoostPass] Unexpected warning (continuing launch): {exc}")
+            summary["timed_out"] = True
+        finally:
+            if not self.isInterruptionRequested():
+                try:
+                    self.finished_pass.emit(self._seq, summary)
+                except Exception:
+                    pass
 
 
 class LaunchBoostPassCard(QFrame):
@@ -5779,6 +5837,8 @@ class LowCoreShellWindow(QMainWindow):
         self._pending_staged_ver: str = ""
         self._pending_staged_btn_label: str = ""
         self._update_prompted_ver: str = ""
+        self._whats_new_dialog_open: bool = False
+        self._current_whats_new_text: str = ""
         self._periodic_update_timer = QTimer(self)
         self._periodic_update_timer.setInterval(20 * 60 * 1000)  # Re-check every 20 minutes
         self._periodic_update_timer.timeout.connect(lambda: self._run_update_check(manual=False))
@@ -6544,10 +6604,135 @@ class LowCoreShellWindow(QMainWindow):
                 pass
         self._show_toast("🎄 3D Christmas Hat unlocked & equipped!")
 
-    def _post_startup_checks(self) -> None:
-        # 1. One-time v1.3.5 risky-mod migration prompt if user hasn't dismissed it yet (after ToS & onboarding)
-        if self._is_tos_accepted() and not (self.onboarding is not None and self.onboarding.isVisible()):
+    def _parse_ver_tuple(self, ver: str) -> tuple:
+        upd = _get_updater()
+        if upd is not None and hasattr(upd, "parse_version"):
+            try:
+                return tuple(upd.parse_version(str(ver or "")))
+            except Exception:
+                pass
+        cleaned = str(ver or "").strip().lstrip("vV")
+        parts = [int(p) for p in re.findall(r"\d+", cleaned)][:4]
+        return tuple(parts) if parts else (0,)
+
+    def _get_whats_new_text(self) -> str:
+        """Single source of truth shared by the post-update What's New popup and the notification panel."""
+        if self._current_whats_new_text:
+            return self._current_whats_new_text
+        cfg_data = self.cfg.data if isinstance(getattr(self.cfg, "data", None), dict) else {}
+        saved_ver = str(cfg_data.get("last_whats_new_version") or "").strip().lstrip("vV")
+        saved_txt = str(cfg_data.get("last_whats_new_text") or "").strip()
+        if saved_txt and saved_ver and saved_ver == str(APP_VERSION).strip().lstrip("vV"):
+            self._current_whats_new_text = saved_txt
+            return saved_txt
+        return V135_CHANGELOG
+
+    def _sync_whats_new_notification(self, text: str) -> None:
+        self._current_whats_new_text = str(text or V135_CHANGELOG).strip()
+        notif_line = f"Updated to LowCore v{APP_VERSION} — What's New notes are available below."
+        if notif_line not in self._notifications:
+            self._notifications.insert(0, notif_line)
+        if hasattr(self, "btn_alerts"):
+            self.btn_alerts.set_dot(True)
+        if self.settings_page is not None and hasattr(self.settings_page, "cl_lbl"):
+            try:
+                self.settings_page.cl_lbl.setText(self._current_whats_new_text)
+            except Exception:
+                pass
+
+    def _should_show_whats_new_after_update(self) -> Tuple[bool, str]:
+        """Return (should_show, changelog_text) if the user updated since last launch."""
+        cfg_data = self.cfg.data if isinstance(getattr(self.cfg, "data", None), dict) else None
+        if cfg_data is None:
+            return False, ""
+        curr = str(APP_VERSION).strip().lstrip("vV")
+        curr_t = self._parse_ver_tuple(curr)
+        last_seen = str(cfg_data.get("last_seen_app_version") or "").strip().lstrip("vV")
+        pending_ver = str(cfg_data.get("pending_whats_new_version") or "").strip().lstrip("vV")
+        pending_txt = str(cfg_data.get("pending_whats_new_text") or "").strip()
+
+        # Brand-new install with no existing account & incomplete onboarding: record silently
+        if not last_seen and not pending_ver:
+            has_existing_user = bool(
+                cfg_data.get("onboarding_completed")
+                or _cfg_get_accounts_dict(self.cfg)
+            )
+            if not has_existing_user:
+                cfg_data["last_seen_app_version"] = curr
+                _cfg_save(self.cfg)
+                return False, ""
+
+        # Trigger if we staged an update that has now launched, OR if APP_VERSION increased
+        pending_reached = bool(pending_ver and curr_t >= self._parse_ver_tuple(pending_ver))
+        upgraded = bool(not last_seen or curr_t > self._parse_ver_tuple(last_seen))
+        if not (pending_reached or upgraded):
+            if last_seen != curr:
+                cfg_data["last_seen_app_version"] = curr
+                _cfg_save(self.cfg)
+            return False, ""
+
+        text = pending_txt if (pending_reached and pending_txt) else V135_CHANGELOG
+        return True, text
+
+    def _maybe_show_whats_new_after_update(self) -> bool:
+        if getattr(self, "_threads_shut_down", False) or self._whats_new_dialog_open:
+            return False
+        if not self._is_tos_accepted():
+            return False
+        if self.onboarding is not None and self.onboarding.isVisible():
+            return False
+        should_show, text = self._should_show_whats_new_after_update()
+        if not should_show:
+            return False
+        if getattr(self, "modal", None) is not None and self.modal.isVisible():
+            return False
+
+        cfg_data = self.cfg.data
+        curr = str(APP_VERSION).strip().lstrip("vV")
+        cfg_data["last_seen_app_version"] = curr
+        cfg_data["last_whats_new_version"] = curr
+        cfg_data["last_whats_new_text"] = text
+        cfg_data.pop("pending_whats_new_version", None)
+        cfg_data.pop("pending_whats_new_text", None)
+        _cfg_save(self.cfg)
+
+        self._sync_whats_new_notification(text)
+        self._whats_new_dialog_open = True
+
+        def _on_closed() -> None:
+            self._whats_new_dialog_open = False
+            if getattr(self, "_threads_shut_down", False):
+                return
             self._maybe_run_risky_mod_startup_check()
+            if (
+                not (getattr(self, "modal", None) is not None and self.modal.isVisible())
+                and self._pending_update_info
+                and (
+                    self._pending_update_info.get("available")
+                    or self._pending_update_info.get("update_available")
+                )
+            ):
+                self._on_silent_update_found(self._pending_update_info, force_prompt=True)
+
+        self.modal.show_message(
+            title=f"What's New in LowCore v{curr}",
+            body=text,
+            icon_kind="bell",
+            tone="accent",
+            width=560,
+            buttons=[
+                ("Got it", "primary", None),
+            ],
+            on_dismiss=_on_closed,
+        )
+        return True
+
+    def _post_startup_checks(self) -> None:
+        # 1. Post-update What's New popup (shares exact text with Notification Panel);
+        #    otherwise run the one-time risky-mod check immediately.
+        if self._is_tos_accepted() and not (self.onboarding is not None and self.onboarding.isVisible()):
+            if not self._maybe_show_whats_new_after_update():
+                self._maybe_run_risky_mod_startup_check()
 
         # 2. ALWAYS check for updates on every launch & keep checking periodically while open
         self._run_update_check(manual=False)
@@ -6680,10 +6865,12 @@ class LowCoreShellWindow(QMainWindow):
         # Always show the persistent slim top update banner so the user never misses an update
         self._show_update_banner(ver)
 
-        # Defer modal until Terms of Service & onboarding finish
+        # Defer modal until Terms of Service, onboarding, and post-update What's New finish
         if not self._is_tos_accepted():
             return
         if self.onboarding is not None and self.onboarding.isVisible():
+            return
+        if self._whats_new_dialog_open and getattr(self, "modal", None) is not None and self.modal.isVisible():
             return
 
         # Always prompt on launch (and on manual checks or when a newer version drops while running)
@@ -6870,6 +7057,15 @@ class LowCoreShellWindow(QMainWindow):
             btn_label = "Run Installer & Restart" if res_mode == "installer_exec" else "Restart Now"
             self._pending_staged_ver = ver or "latest"
             self._pending_staged_btn_label = btn_label
+            # Persist release notes so the post-update What's New popup & notif panel share exact notes on relaunch
+            if isinstance(getattr(self.cfg, "data", None), dict) and ver:
+                notes_txt = self._format_update_notes(info)
+                self.cfg.data["pending_whats_new_version"] = ver.lstrip("vV")
+                if notes_txt:
+                    self.cfg.data["pending_whats_new_text"] = f"LowCore Client v{ver.lstrip('vV')} — What's New\n{notes_txt}"
+                else:
+                    self.cfg.data.pop("pending_whats_new_text", None)
+                _cfg_save(self.cfg)
             if self.settings_page is not None:
                 self.settings_page.set_update_staged(self._pending_staged_ver, btn_label)
 
@@ -7123,7 +7319,7 @@ class LowCoreShellWindow(QMainWindow):
                 cfg_mgr=self.cfg,
                 base_dir=self.base_dir,
                 theme=self._theme,
-                changelog_text=V135_CHANGELOG,
+                changelog_text=self._get_whats_new_text(),
                 icon_fn=make_vector_pixmap,
                 helpers={
                     "get_accounts": _cfg_get_accounts_dict,
@@ -11428,36 +11624,55 @@ class LowCoreShellWindow(QMainWindow):
         is_pro: bool,
         is_horizon: bool,
     ) -> None:
-        if self.tabs.currentIndex() != 0:
-            self._switch_tab(0, animate=True)
         self._launch_boost_seq += 1
         seq = self._launch_boost_seq
         self._pending_launch_ctx = {"inst": dict(inst), "account": dict(account), "is_pro": bool(is_pro)}
 
-        starting_txt = self._tr("ui_launching", "Launching...")
-        self.hero_launch_btn.set_busy(True, starting_txt)
-        if self.instances_page is not None:
-            self.insp_launch_btn.set_busy(True, starting_txt)
-        if self.detail_page is not None:
-            self.det_launch_btn.set_busy(True, starting_txt)
+        try:
+            if self.tabs.currentIndex() != 0:
+                self._switch_tab(0, animate=True)
 
-        self.launch_progress_wrap.hide()
-        self.boost_pass_card.reset_pass(show_on_launch=bool(self.cfg.data.get("show_launch_boost_pass", True)))
-        self.boost_pass_card.set_theme(self._theme)
-        self.boost_pass_card.show()
+            starting_txt = self._tr("ui_launching", "Launching...")
+            self.hero_launch_btn.set_busy(True, starting_txt)
+            if self.instances_page is not None:
+                self.insp_launch_btn.set_busy(True, starting_txt)
+            if self.detail_page is not None:
+                self.det_launch_btn.set_busy(True, starting_txt)
 
-        worker = _LaunchBoostPassWorker(seq, self.base_dir, inst, is_horizon=is_horizon, parent=self)
-        self._launch_boost_worker = worker
-        worker.step_update.connect(self._on_launch_boost_step)
-        worker.finished_pass.connect(self._on_launch_boost_finished)
+            self.launch_progress_wrap.hide()
+            self.boost_pass_card.reset_pass(show_on_launch=bool(self.cfg.data.get("show_launch_boost_pass", True)))
+            self.boost_pass_card.set_theme(self._theme)
+            self.boost_pass_card.show()
 
-        def _cleanup_bw(w=worker) -> None:
-            if self._launch_boost_worker is w:
-                self._launch_boost_worker = None
-            w.deleteLater()
+            worker = _LaunchBoostPassWorker(seq, self.base_dir, inst, is_horizon=is_horizon, parent=self)
+            self._launch_boost_worker = worker
+            worker.step_update.connect(self._on_launch_boost_step)
+            worker.finished_pass.connect(self._on_launch_boost_finished)
 
-        worker.finished.connect(_cleanup_bw)
-        worker.start()
+            def _cleanup_bw(w=worker) -> None:
+                if self._launch_boost_worker is w:
+                    self._launch_boost_worker = None
+                w.deleteLater()
+
+            worker.finished.connect(_cleanup_bw)
+            worker.start()
+
+            # Hard 1.55s UI-thread watchdog guarantees Boost Pass can NEVER block Minecraft launch
+            QTimer.singleShot(1550, lambda expected_seq=seq: self._boost_pass_watchdog(expected_seq))
+        except Exception as exc:
+            print(f"[BoostPass] Failed to start boost pass ({exc}); launching Minecraft directly.")
+            ctx = self._pending_launch_ctx
+            self._pending_launch_ctx = None
+            if ctx is not None:
+                self._spawn_minecraft_launch_worker(ctx["inst"], ctx["account"], ctx["is_pro"])
+            else:
+                self._spawn_minecraft_launch_worker(inst, account, is_pro)
+
+    def _boost_pass_watchdog(self, expected_seq: int) -> None:
+        if expected_seq != self._launch_boost_seq or self._pending_launch_ctx is None:
+            return
+        print("[BoostPass] Watchdog timeout reached (1.5s); forcing immediate Minecraft launch.")
+        self._skip_launch_boost_pass()
 
     def _on_launch_boost_step(self, idx: int, state: str, detail: str) -> None:
         if hasattr(self, "boost_pass_card") and self._pending_launch_ctx is not None:
@@ -11479,7 +11694,7 @@ class LowCoreShellWindow(QMainWindow):
             self._pending_launch_ctx = None
             self._spawn_minecraft_launch_worker(c["inst"], c["account"], c["is_pro"])
 
-        QTimer.singleShot(180, _handoff)
+        QTimer.singleShot(140, _handoff)
 
     def _skip_launch_boost_pass(self) -> None:
         ctx = self._pending_launch_ctx
@@ -11491,10 +11706,9 @@ class LowCoreShellWindow(QMainWindow):
                 bw.requestInterruption()
             except Exception:
                 pass
+        self._cleanup_overlays_and_grabs_for_launch()
         if ctx is not None:
             self._spawn_minecraft_launch_worker(ctx["inst"], ctx["account"], ctx["is_pro"])
-        else:
-            self._cleanup_overlays_and_grabs_for_launch()
 
     def _spawn_minecraft_launch_worker(
         self,
@@ -12290,7 +12504,7 @@ class LowCoreShellWindow(QMainWindow):
     def _show_notifications(self) -> None:
         self.btn_alerts.set_dot(False)
         anchor_x = self.btn_alerts.mapTo(self.shell_frame, QPoint(self.btn_alerts.width(), 0)).x()
-        self.notif_drawer.toggle(self._notifications, V135_CHANGELOG, anchor_x)
+        self.notif_drawer.toggle(self._notifications, self._get_whats_new_text(), anchor_x)
 
     # ------------------------------------------------------------------ Frameless Rounded Resizable Window & Lifecycle
 
@@ -12788,6 +13002,8 @@ class LowCoreShellWindow(QMainWindow):
     def _continue_after_tos(self) -> None:
         self._maybe_start_first_run_onboarding()
         if self.onboarding is not None and self.onboarding.isVisible():
+            return
+        if self._maybe_show_whats_new_after_update():
             return
         self._maybe_run_risky_mod_startup_check()
         if self._pending_update_info and (self._pending_update_info.get("available") or self._pending_update_info.get("update_available")):

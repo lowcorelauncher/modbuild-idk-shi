@@ -393,10 +393,11 @@ public final class Player3DRenderer {
             verts[i] = rotateLocal(verts[i], px, py, pz, rx, 0f, 0f);
             verts[i] = rotateY(verts[i], yawRad);
         }
-        drawTexturedQuad(verts[3], verts[2], verts[1], verts[0], cp, 1 * unitW, 1 * unitH, 10 * unitW, 16 * unitH, 0.96f, false);
+        // Outer face (-Z): top-left/right when viewed from behind (yaw=180) so capes render upright and unmirrored.
+        drawTexturedQuad(verts[1], verts[0], verts[3], verts[2], cp, 1 * unitW, 1 * unitH, 10 * unitW, 16 * unitH, 0.96f, false);
         drawTexturedQuad(verts[4], verts[5], verts[6], verts[7], cp, 12 * unitW, 1 * unitH, 10 * unitW, 16 * unitH, 0.80f, false);
-        drawTexturedQuad(verts[0], verts[4], verts[7], verts[3], cp, 0, 1 * unitH, Math.max(1, unitW), 16 * unitH, 0.86f, false);
-        drawTexturedQuad(verts[5], verts[1], verts[2], verts[6], cp, 11 * unitW, 1 * unitH, Math.max(1, unitW), 16 * unitH, 0.86f, false);
+        drawTexturedQuad(verts[0], verts[4], verts[7], verts[3], cp, 11 * unitW, 1 * unitH, Math.max(1, unitW), 16 * unitH, 0.86f, false);
+        drawTexturedQuad(verts[5], verts[1], verts[2], verts[6], cp, 0, 1 * unitH, Math.max(1, unitW), 16 * unitH, 0.86f, false);
         drawTexturedQuad(verts[0], verts[1], verts[5], verts[4], cp, 1 * unitW, 0, 10 * unitW, Math.max(1, unitH), 0.95f, false);
         drawTexturedQuad(verts[7], verts[6], verts[2], verts[3], cp, 11 * unitW, 0, 10 * unitW, Math.max(1, unitH), 0.74f, false);
     }

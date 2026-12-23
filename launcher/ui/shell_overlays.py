@@ -1695,9 +1695,10 @@ class InAppModalOverlay(QWidget):
         tone: str = "accent",
         buttons: Optional[List[Tuple[str, str, Optional[Callable[[], None]]]]] = None,
         width: Optional[int] = None,
+        on_dismiss: Optional[Callable[[], None]] = None,
     ) -> None:
         self._clear_card()
-        self._dismiss_cb = None
+        self._dismiss_cb = on_dismiss
         t = self._theme
         tone_col = {
             "accent": t["accent"],
@@ -2449,6 +2450,7 @@ class NotificationsDrawer(QFrame):
         self._cl_lbl.setWordWrap(True)
         self._cl_lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self._cl_lbl.setFont(_sfont(8, 500))
+        self._cl_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._cl_scroll.setWidget(self._cl_lbl)
         cl_l.addWidget(self._cl_scroll)
         lay.addWidget(self._cl_frame)
@@ -2507,7 +2509,7 @@ class NotificationsDrawer(QFrame):
             it = self._feed_l.takeAt(0)
             if it.widget():
                 it.widget().deleteLater()
-        for msg in (notifications[-4:] if notifications else ["All systems ready."]):
+        for msg in (notifications[:4] if notifications else ["All systems ready."]):
             row = QLabel(f"•  {msg}")
             row.setWordWrap(True)
             row.setFont(_sfont(9, 500))

@@ -170,25 +170,45 @@ public final class VersionMenuBridge {
         return cachedRecentServer;
     }
 
+    private static void trySeedFavicon(ServerInfo entry) {
+        if (entry == null || entry.address == null || entry.address.isBlank()) return;
+        try {
+            Method m = entry.getClass().getMethod("getFavicon");
+            Object res = m.invoke(entry);
+            if (res instanceof byte[] bytes && bytes.length >= 16) {
+                dev.lowcore.core.ServerDirectory.seedIconBytes(entry.address, bytes);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static RecentServer resolveRecentServer() {
         String cfgAddr = ConfigManager.lastServerAddress();
         String cfgName = ConfigManager.lastServerName();
-        if (cfgAddr != null && !cfgAddr.isBlank()) {
-            String label = (cfgName != null && !cfgName.isBlank()) ? cfgName : cfgAddr;
-            return new RecentServer(label, cfgAddr);
-        }
-
         MinecraftClient mc = MinecraftClient.getInstance();
         String lastIpFromOpts = readOptionsLastServer();
         try {
             if (mc != null) {
                 ServerList list = new ServerList(mc);
                 list.loadFile();
+                if (cfgAddr != null && !cfgAddr.isBlank()) {
+                    for (int i = 0; i < list.size(); i++) {
+                        ServerInfo entry = list.get(i);
+                        if (entry != null && entry.address != null
+                                && entry.address.equalsIgnoreCase(cfgAddr)) {
+                            trySeedFavicon(entry);
+                            break;
+                        }
+                    }
+                    String label = (cfgName != null && !cfgName.isBlank()) ? cfgName : cfgAddr;
+                    return new RecentServer(label, cfgAddr);
+                }
                 if (lastIpFromOpts != null && !lastIpFromOpts.isBlank()) {
                     for (int i = 0; i < list.size(); i++) {
                         ServerInfo entry = list.get(i);
                         if (entry != null && entry.address != null
                                 && entry.address.equalsIgnoreCase(lastIpFromOpts)) {
+                            trySeedFavicon(entry);
                             String n = (entry.name != null && !entry.name.isBlank()) ? entry.name : entry.address;
                             return new RecentServer(n, entry.address);
                         }
@@ -198,12 +218,17 @@ public final class VersionMenuBridge {
                 if (list.size() > 0) {
                     ServerInfo first = list.get(0);
                     if (first != null && first.address != null && !first.address.isBlank()) {
+                        trySeedFavicon(first);
                         String n = (first.name != null && !first.name.isBlank()) ? first.name : first.address;
                         return new RecentServer(n, first.address);
                     }
                 }
             }
         } catch (Throwable ignored) {
+        }
+        if (cfgAddr != null && !cfgAddr.isBlank()) {
+            String label = (cfgName != null && !cfgName.isBlank()) ? cfgName : cfgAddr;
+            return new RecentServer(label, cfgAddr);
         }
         if (lastIpFromOpts != null && !lastIpFromOpts.isBlank()) {
             return new RecentServer(lastIpFromOpts, lastIpFromOpts);

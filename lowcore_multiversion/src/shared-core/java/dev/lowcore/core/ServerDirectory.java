@@ -435,6 +435,24 @@ public final class ServerDirectory {
         return ICON_CACHE.get(cacheKey(address));
     }
 
+    public static void seedIconBytes(String address, byte[] png) {
+        if (address == null || address.isBlank() || png == null || png.length < 16 || png.length > 131_072) return;
+        String key = cacheKey(address);
+        if (ICON_CACHE.containsKey(key)) return;
+        try {
+            BufferedImage img;
+            try (ByteArrayInputStream bis = new ByteArrayInputStream(png)) {
+                img = ImageIO.read(bis);
+            }
+            if (img == null || img.getWidth() < 8 || img.getHeight() < 8) return;
+            BufferedImage normalized = (img.getWidth() > 64 || img.getHeight() > 64)
+                    ? LocalTexture.resize(img, 64, 64)
+                    : LocalTexture.toArgb(img);
+            ICON_CACHE.putIfAbsent(key, normalized);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void refreshAll(List<Entry> entries) {
         if (entries == null) return;
         for (Entry e : entries) {

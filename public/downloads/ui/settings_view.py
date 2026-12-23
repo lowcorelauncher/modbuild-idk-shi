@@ -1355,11 +1355,11 @@ class BuiltInSettingsView(QWidget):
         self.upd_progress_bar.hide()
         ucl.addWidget(self.upd_progress_bar)
 
-        cl_lbl = QLabel(self._changelog.strip())
-        cl_lbl.setWordWrap(True)
-        cl_lbl.setFont(_sfont(9, 500))
-        cl_lbl.setObjectName("codePillBox")
-        ucl.addWidget(cl_lbl)
+        self.cl_lbl = QLabel(self._changelog.strip())
+        self.cl_lbl.setWordWrap(True)
+        self.cl_lbl.setFont(_sfont(9, 500))
+        self.cl_lbl.setObjectName("codePillBox")
+        ucl.addWidget(self.cl_lbl)
         lay.addWidget(self._upd_card)
 
         self._safe_card, scl = self._make_card(

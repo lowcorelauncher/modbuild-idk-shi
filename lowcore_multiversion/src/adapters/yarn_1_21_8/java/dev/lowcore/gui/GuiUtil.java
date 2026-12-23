@@ -339,6 +339,24 @@ public final class GuiUtil {
         if (h > i * 2) {
             ctx.fill(x, y + i, x + w, y + h - i, color);
         }
+        int[] aaPx = RoundedCornerLut.AA_PX[r];
+        int[] aaCov = RoundedCornerLut.AA_COV[r];
+        for (int row = 0; row < r; row++) {
+            int px = aaPx[row];
+            if (px < 0) continue;
+            int cov = aaCov[row];
+            if (cov <= 0) continue;
+            int aaCol = scaleAlpha(color, cov);
+            if (aaCol == 0) continue;
+            int rx = x + w - 1 - px;
+            int by = y + h - 1 - row;
+            if (x + px < rx && y + row < by) {
+                ctx.fill(x + px, y + row, x + px + 1, y + row + 1, aaCol);
+                ctx.fill(rx, y + row, rx + 1, y + row + 1, aaCol);
+                ctx.fill(x + px, by, x + px + 1, by + 1, aaCol);
+                ctx.fill(rx, by, rx + 1, by + 1, aaCol);
+            }
+        }
     }
 
     public static void fillRoundedGradient(DrawContext ctx, int x, int y, int w, int h, int radius, int topColor, int bottomColor) {
@@ -388,6 +406,28 @@ public final class GuiUtil {
                 }
             }
         }
+        int[] aaPx = RoundedCornerLut.AA_PX[r];
+        int[] aaCov = RoundedCornerLut.AA_COV[r];
+        for (int row = 0; row < r; row++) {
+            int px = aaPx[row];
+            if (px < 0) continue;
+            int cov = aaCov[row];
+            if (cov <= 0) continue;
+            int rx = x + w - 1 - px;
+            int by = y + h - 1 - row;
+            if (x + px < rx && y + row < by) {
+                int topAa = scaleAlpha(lerpColor(topColor, bottomColor, (row + 0.5f) / h), cov);
+                int botAa = scaleAlpha(lerpColor(topColor, bottomColor, (h - row - 0.5f) / h), cov);
+                if (topAa != 0) {
+                    ctx.fill(x + px, y + row, x + px + 1, y + row + 1, topAa);
+                    ctx.fill(rx, y + row, rx + 1, y + row + 1, topAa);
+                }
+                if (botAa != 0) {
+                    ctx.fill(x + px, by, x + px + 1, by + 1, botAa);
+                    ctx.fill(rx, by, rx + 1, by + 1, botAa);
+                }
+            }
+        }
     }
 
     public static void drawRoundedBorder(DrawContext ctx, int x, int y, int w, int h, int radius, int color) {
@@ -398,34 +438,44 @@ public final class GuiUtil {
             border(ctx, x, y, w, h, color);
             return;
         }
-        int[] solid = RoundedCornerLut.SOLID_START[r];
-        int s0 = Math.min(w / 2, solid[0]);
-        if (x + s0 < x + w - s0) {
-            ctx.fill(x + s0, y, x + w - s0, y + 1, color);
-            ctx.fill(x + s0, y + h - 1, x + w - s0, y + h, color);
+        // Straight horizontal & vertical spans between the 4 corner arcs
+        if (x + r < x + w - r) {
+            ctx.fill(x + r, y, x + w - r, y + 1, color);
+            ctx.fill(x + r, y + h - 1, x + w - r, y + h, color);
         }
-        int sideRow = 1;
-        while (sideRow < r && solid[sideRow] > 0) {
-            sideRow++;
+        if (y + r < y + h - r) {
+            ctx.fill(x, y + r, x + 1, y + h - r, color);
+            ctx.fill(x + w - 1, y + r, x + w, y + h - r, color);
         }
-        if (y + sideRow < y + h - sideRow) {
-            ctx.fill(x, y + sideRow, x + 1, y + h - sideRow, color);
-            ctx.fill(x + w - 1, y + sideRow, x + w, y + h - sideRow, color);
-        }
-        int i = 1;
-        while (i < sideRow) {
-            int cur = solid[i];
-            int outer = solid[i - 1];
-            int j = i + 1;
-            while (j < sideRow && solid[j] == cur) j++;
-            int segW = Math.max(1, outer - cur);
-            if (cur + segW <= w / 2) {
-                ctx.fill(x + cur, y + i, x + cur + segW, y + j, color);
-                ctx.fill(x + cur, y + h - j, x + cur + segW, y + h - i, color);
-                ctx.fill(x + w - cur - segW, y + i, x + w - cur, y + j, color);
-                ctx.fill(x + w - cur - segW, y + h - j, x + w - cur, y + h - i, color);
+        // Anti-aliased SDF corner arcs from RoundedCornerLut
+        int[] bPx = RoundedCornerLut.BORDER_PX[r];
+        int[] bCov = RoundedCornerLut.BORDER_COV[r];
+        int[] aaPx = RoundedCornerLut.BORDER_AA_PX[r];
+        int[] aaCov = RoundedCornerLut.BORDER_AA_COV[r];
+        for (int row = 0; row < r; row++) {
+            int by = y + h - 1 - row;
+            int px = bPx[row];
+            if (px >= 0 && px < r && bCov[row] > 0) {
+                int c = scaleAlpha(color, bCov[row]);
+                int rx = x + w - 1 - px;
+                if (c != 0 && x + px < rx && y + row < by) {
+                    ctx.fill(x + px, y + row, x + px + 1, y + row + 1, c);
+                    ctx.fill(rx, y + row, rx + 1, y + row + 1, c);
+                    ctx.fill(x + px, by, x + px + 1, by + 1, c);
+                    ctx.fill(rx, by, rx + 1, by + 1, c);
+                }
             }
-            i = j;
+            int apx = aaPx[row];
+            if (apx >= 0 && apx < r && aaCov[row] > 0) {
+                int ac = scaleAlpha(color, aaCov[row]);
+                int arx = x + w - 1 - apx;
+                if (ac != 0 && x + apx < arx && y + row < by) {
+                    ctx.fill(x + apx, y + row, x + apx + 1, y + row + 1, ac);
+                    ctx.fill(arx, y + row, arx + 1, y + row + 1, ac);
+                    ctx.fill(x + apx, by, x + apx + 1, by + 1, ac);
+                    ctx.fill(arx, by, arx + 1, by + 1, ac);
+                }
+            }
         }
     }
 
