@@ -778,7 +778,7 @@ public final class Modules {
 
         Module replayMod = hud(make("replay_recorder", "Screen Recorder",
                 "FREE zero-lag async PBO screen & audio recorder (.mp4/.avi/.mkv) with unrecorded live REC indicator.",
-                Category.UTILITY, false), 116, 20, Module.Anchor.TOP_RIGHT, 8, 8);
+                Category.UTILITY, false), 140, 20, Module.Anchor.TOP_RIGHT, 8, 8);
         replayMod.add(Setting.bool("autoRecord", "Auto-Record World", false));
         replayMod.add(Setting.mode("hz", "Frame Rate", 1,
                 "15 FPS (Light)", "20 FPS (Smooth)", "30 FPS (HD)", "60 FPS (Ultra)"));
@@ -2157,7 +2157,10 @@ public final class Modules {
         int dotCol = active && ((System.currentTimeMillis() / 500L) % 2L == 0L) ? t.danger : GuiUtil.alpha(t.danger, 140);
         GuiUtil.fillCircle(ctx, x + 10, y + 10, 3, dotCol);
         GuiUtil.small(ctx, "REC " + clock, x + 17, y + 6, t.text);
-        String ovStr = ReplayEngine.avgOverheadUs() + "us";
-        GuiUtil.small(ctx, ovStr, x + w - 7 - GuiUtil.smallWidth(ovStr), y + 6, t.success);
+        String audioTag = active ? ReplayEngine.shortAudioLabel() : "G+M";
+        int fpsVal = active ? (ReplayEngine.actualFps() > 0 ? ReplayEngine.actualFps() : ReplayEngine.targetFps()) : 20;
+        String metaStr = fpsVal + "f · " + audioTag;
+        GuiUtil.small(ctx, metaStr, x + w - 8 - GuiUtil.smallWidth(metaStr), y + 6,
+                "MUTE".equals(audioTag) ? t.danger : t.muted);
     }
 }

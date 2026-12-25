@@ -1467,14 +1467,85 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
     }
 
+    private static String shortResMode(String raw) {
+        if (raw == null) return "720p";
+        if (raw.startsWith("Native")) return "Native";
+        if (raw.startsWith("1080")) return "1080p";
+        if (raw.startsWith("480")) return "480p";
+        return "720p";
+    }
+
+    private static String shortQualMode(String raw) {
+        if (raw == null) return "78%";
+        if (raw.startsWith("Ultra")) return "95%";
+        if (raw.startsWith("High")) return "88%";
+        if (raw.startsWith("Light")) return "65%";
+        return "78%";
+    }
+
+    private static String shortFpsMode(String raw) {
+        if (raw == null) return "20";
+        if (raw.startsWith("60")) return "60";
+        if (raw.startsWith("30")) return "30";
+        if (raw.startsWith("15")) return "15";
+        return "20";
+    }
+
+    private static String shortAudioMode(String raw) {
+        String norm = ReplayEngine.normalizeAudioSource(raw);
+        return switch (norm) {
+            case "system" -> "Game";
+            case "mic" -> "Mic";
+            case "muted" -> "Mute";
+            default -> "G+M";
+        };
+    }
+
+    private static void cycleModeSetting(Module rep, String id) {
+        if (rep == null) return;
+        Setting s = rep.setting(id);
+        if (s == null) return;
+        s.cycle();
+        ConfigManager.pushRecorderModuleToEngine();
+        ConfigManager.save();
+    }
+
+    private static boolean toggleBoolSetting(Module rep, String id, boolean fallback) {
+        if (rep == null) return fallback;
+        Setting s = rep.setting(id);
+        if (s == null) return fallback;
+        boolean next = !s.getBool();
+        s.setValue(next);
+        ConfigManager.pushRecorderModuleToEngine();
+        ConfigManager.save();
+        return next;
+    }
+
     private void renderReplaysFrame(GuiGraphicsExtractor ctx, Theme t, Layout l, int mx, int my) {
-        int fw = Math.min(l.contentW, 540);
-        int fh = Math.min(l.dockY - 20, 296);
+        int fw = Math.min(l.contentW, 560);
+        int fh = Math.min(l.dockY - 16, 336);
         int fx = (l.vw - fw) / 2;
-        int fy = Math.max(10, (l.dockY - fh) / 2);
+        int fy = Math.max(8, (l.dockY - fh) / 2);
         int accent = Theme.effectiveAccent(t, 0L);
 
-        drawFrostedBox(ctx, t, fx, fy, fw, fh, 12, t.light ? 222 : 142,
+        Path replayDir = ReplayEngine.replayDirectory(FabricLoader.getInstance().getGameDir());
+        boolean hasFfmpeg = ReplayEngine.isFfmpegAvailable(replayDir);
+        Module rep = ModuleManager.get("replay_recorder");
+        String fmtStr = (rep != null && rep.setting("videoFormat") != null) ? rep.setting("videoFormat").getMode() : "MP4";
+        String audioSrcStr = (rep != null && rep.setting("audioSource") != null) ? rep.setting("audioSource").getMode() : "Game + Mic";
+        boolean showHudInRec = rep == null || rep.setting("recordLowCoreHud") == null || rep.bool("recordLowCoreHud");
+        boolean muteGame = rep != null && rep.setting("muteGameplay") != null && rep.bool("muteGameplay");
+        boolean muteMic = rep != null && rep.setting("muteMic") != null && rep.bool("muteMic");
+        boolean pauseUnfocused = rep == null || rep.setting("pauseWhenUnfocused") == null || rep.bool("pauseWhenUnfocused");
+        boolean showInd = rep == null || rep.setting("showIndicator") == null || rep.bool("showIndicator");
+        boolean autoStop = rep == null || rep.setting("autoStopOnDisconnect") == null || rep.bool("autoStopOnDisconnect");
+        String fpsShort = shortFpsMode(rep != null && rep.setting("hz") != null ? rep.setting("hz").getMode() : "20");
+        String resShort = shortResMode(rep != null && rep.setting("res") != null ? rep.setting("res").getMode() : "720p");
+        String qualShort = shortQualMode(rep != null && rep.setting("quality") != null ? rep.setting("quality").getMode() : "78%");
+        String audioShort = shortAudioMode(audioSrcStr);
+        String effFmt = hasFfmpeg ? fmtStr.toUpperCase(Locale.ROOT) : "AVI";
+
+        drawFrostedBox(ctx, t, fx, fy, fw, fh, 12, t.light ? 222 : 146,
                 t.light ? GuiUtil.alpha(t.border, 195) : 0x4EFFFFFF);
 
         boolean backHover = GuiUtil.hover(mx, my, fx + 14, fy + 14, 22, 22);
@@ -1484,47 +1555,54 @@ public class ClickGuiScreen extends LowCoreScreen {
                 t.light ? GuiUtil.alpha(t.border, 190) : 0x42FFFFFF);
         GuiUtil.centeredSmall(ctx, "<", fx + 25, fy + 21, t.text);
 
-        GuiUtil.heading(ctx, "Screen Video Recorder", fx + 46, fy + 14, t.text);
-        GuiUtil.small(ctx, "Async PBO gameplay video (.avi) · Live indicator is excluded from video", fx + 46, fy + 26, t.muted);
+        GuiUtil.heading(ctx, "Screen Video Recorder", fx + 46, fy + 13, t.text);
+        String subHdr = (hasFfmpeg ? ("FFmpeg ready (" + effFmt + " + AAC)") : "FFmpeg missing — AVI fallback")
+                + " · Audio: " + audioSrcStr + " · Live badge excluded";
+        GuiUtil.small(ctx, GuiUtil.trim(subHdr, fw - 140), fx + 46, fy + 25, t.muted);
 
-        String freeBadge = "ZERO-LAG";
-        GuiUtil.small(ctx, freeBadge, fx + fw - 16 - GuiUtil.smallWidth(freeBadge), fy + 20, t.success);
+        String encBadge = hasFfmpeg
+                ? ("AVI".equals(effFmt) ? "AVI/PCM READY" : effFmt + "/AAC READY")
+                : "AVI FALLBACK";
+        GuiUtil.small(ctx, encBadge, fx + fw - 16 - GuiUtil.smallWidth(encBadge), fy + 19,
+                hasFfmpeg ? t.success : t.warning);
 
         int barX = fx + 16;
-        int barY = fy + 48;
+        int barY = fy + 44;
         int barW = fw - 32;
-        int barH = 52;
-        drawFrostedBox(ctx, t, barX, barY, barW, barH, 10, t.light ? 204 : 108,
+        int barH = 48;
+        drawFrostedBox(ctx, t, barX, barY, barW, barH, 10, t.light ? 204 : 110,
                 ReplayEngine.isRecording() ? GuiUtil.alpha(t.danger, 140) : (t.light ? GuiUtil.alpha(t.border, 185) : 0x36FFFFFF));
+
+        int rx = barX + barW - 10;
+        int btnY = barY + 12;
+        int btnH = 24;
+        int openW = 68;
+        int markW = 68;
+        int recW = 72;
+        int openX = rx - openW;
+        int markX = openX - 6 - markW;
+        int recX = markX - 6 - recW;
+        int textMaxW = Math.max(80, (recX - 10) - (barX + 24));
 
         boolean rec = ReplayEngine.isRecording();
         if (rec) {
             GuiUtil.fillCircle(ctx, barX + 14, barY + 16, 4, t.danger);
             int liveFps = ReplayEngine.actualFps() > 0 ? ReplayEngine.actualFps() : ReplayEngine.targetFps();
-            String line1 = String.format(Locale.ROOT, "REC %s  ·  %d FPS  ·  %.1f MB",
+            String line1 = String.format(Locale.ROOT, "REC %s · %d FPS · %.1f MB",
                     formatReplayDur(ReplayEngine.elapsedMs()), liveFps,
                     ReplayEngine.liveBytesWritten() / (1024.0 * 1024.0));
-            GuiUtil.heading(ctx, line1, barX + 24, barY + 12, t.text);
-            String line2 = String.format(Locale.ROOT, "%d us/f · %d drop · Kills: %d · Pops: %d · Marks: %d",
+            GuiUtil.heading(ctx, GuiUtil.trimHeading(line1, textMaxW), barX + 24, barY + 11, t.text);
+            String line2 = String.format(Locale.ROOT, "%d us/f · %d drop · Audio: %s · Marks: %d",
                     ReplayEngine.avgOverheadUs(), ReplayEngine.droppedFrames(),
-                    ReplayEngine.recordedKills(), ReplayEngine.recordedPops(), ReplayEngine.recordedBookmarks());
-            GuiUtil.small(ctx, GuiUtil.trim(line2, barW - 256), barX + 12, barY + 30, t.muted);
+                    ReplayEngine.shortAudioLabel(), ReplayEngine.recordedBookmarks());
+            GuiUtil.small(ctx, GuiUtil.trim(line2, textMaxW + 12), barX + 12, barY + 28, t.muted);
         } else {
             GuiUtil.fillCircle(ctx, barX + 14, barY + 16, 4, t.success);
-            GuiUtil.heading(ctx, "STANDBY — Async PBO Recorder Ready", barX + 24, barY + 12, t.text);
-            GuiUtil.small(ctx, GuiUtil.trim("Records .avi off-thread · REC badge stays hidden in video output", barW - 256),
-                    barX + 12, barY + 30, t.muted);
+            GuiUtil.heading(ctx, GuiUtil.trimHeading("STANDBY — Recorder Ready", textMaxW), barX + 24, barY + 11, t.text);
+            String readySub = "Output: " + effFmt + " · " + fpsShort + " FPS · " + resShort
+                    + " · HUD: " + (showHudInRec ? "ON" : "OFF");
+            GuiUtil.small(ctx, GuiUtil.trim(readySub, textMaxW + 12), barX + 12, barY + 28, t.muted);
         }
-
-        int rx = barX + barW - 10;
-        int btnY = barY + 14;
-        int btnH = 24;
-        int openW = 72;
-        int markW = 72;
-        int recW = 76;
-        int openX = rx - openW;
-        int markX = openX - 6 - markW;
-        int recX = markX - 6 - recW;
 
         cardButton(ctx, recX, btnY, recW, btnH, rec ? "Stop REC" : "Start REC",
                 rec ? GuiUtil.alpha(t.danger, 220) : GuiUtil.alpha(accent, 220),
@@ -1538,11 +1616,82 @@ public class ClickGuiScreen extends LowCoreScreen {
                 glassPillBg(t), t.text,
                 GuiUtil.hover(mx, my, openX, btnY, openW, btnH));
 
-        Path replayDir = ReplayEngine.replayDirectory(FabricLoader.getInstance().getGameDir());
+        // Interactive Recorder Options strip directly inside Recorder tab
+        int optX = fx + 16;
+        int optY = barY + barH + 8;
+        int optW = fw - 32;
+        int optH = 62;
+        drawFrostedBox(ctx, t, optX, optY, optW, optH, 10, t.light ? 198 : 104,
+                t.light ? GuiUtil.alpha(t.border, 175) : 0x30FFFFFF);
+        GuiUtil.small(ctx, "RECORDER OPTIONS", optX + 10, optY + 4, t.muted);
+        String optHint = "Click any option to change";
+        GuiUtil.small(ctx, optHint, optX + optW - 10 - GuiUtil.smallWidth(optHint), optY + 4, t.muted);
+
+        int padX = 8;
+        int gapX = 5;
+        int row1Y = optY + 15;
+        int row2Y = optY + 38;
+        int pillH = 19;
+
+        int r1Count = 5;
+        int r1W = (optW - padX * 2 - gapX * (r1Count - 1)) / r1Count;
+        String[] r1Labels = {
+                "HUD: " + (showHudInRec ? "ON" : "OFF"),
+                "FPS: " + fpsShort,
+                "Res: " + resShort,
+                "Qual: " + qualShort,
+                "Fmt: " + fmtStr
+        };
+        for (int i = 0; i < r1Count; i++) {
+            int px = optX + padX + i * (r1W + gapX);
+            int bg = (i == 0)
+                    ? (showHudInRec ? GuiUtil.alpha(t.success, 58) : GuiUtil.alpha(t.danger, 52))
+                    : glassPillBg(t);
+            int fg = (i == 0) ? (showHudInRec ? t.success : t.danger) : t.text;
+            cardButton(ctx, px, row1Y, r1W, pillH, GuiUtil.trim(r1Labels[i], r1W - 6),
+                    bg, fg, GuiUtil.hover(mx, my, px, row1Y, r1W, pillH));
+        }
+
+        int r2Count = 6;
+        int r2W = (optW - padX * 2 - gapX * (r2Count - 1)) / r2Count;
+        String[] r2Labels = {
+                "Audio: " + audioShort,
+                "Game: " + (muteGame ? "MUTE" : "ON"),
+                "Mic: " + (muteMic ? "MUTE" : "ON"),
+                "AltTab: " + (pauseUnfocused ? "PAUSE" : "KEEP"),
+                "Badge: " + (showInd ? "ON" : "OFF"),
+                "AutoStp: " + (autoStop ? "ON" : "OFF")
+        };
+        boolean[] r2Good = {
+                !"Mute".equals(audioShort),
+                !muteGame,
+                !muteMic,
+                pauseUnfocused,
+                showInd,
+                autoStop
+        };
+        boolean[] r2IsMute = {
+                "Mute".equals(audioShort),
+                muteGame,
+                muteMic,
+                false,
+                !showInd,
+                false
+        };
+        for (int i = 0; i < r2Count; i++) {
+            int px = optX + padX + i * (r2W + gapX);
+            int bg = r2IsMute[i]
+                    ? GuiUtil.alpha(t.danger, 52)
+                    : (r2Good[i] ? GuiUtil.alpha(accent, 42) : glassPillBg(t));
+            int fg = r2IsMute[i] ? t.danger : (r2Good[i] ? t.text : t.muted);
+            cardButton(ctx, px, row2Y, r2W, pillH, GuiUtil.trim(r2Labels[i], r2W - 4),
+                    bg, fg, GuiUtil.hover(mx, my, px, row2Y, r2W, pillH));
+        }
+
         List<ReplayEngine.ReplaySummary> clips = getCachedReplays(replayDir, false);
 
         int listX = fx + 16;
-        int listY = barY + barH + 10;
+        int listY = optY + optH + 9;
         int listW = fw - 32;
         GuiUtil.small(ctx, "RECORDED VIDEOS (" + clips.size() + ") — Watch in LowCore Launcher -> Replays tab",
                 listX, listY, t.muted);
@@ -1573,12 +1722,20 @@ public class ClickGuiScreen extends LowCoreScreen {
                                 : (t.light ? GuiUtil.alpha(t.border, 150) : 0x2EFFFFFF));
 
                 String title = r.world + "  ·  " + formatReplayDur(r.durationMs) + "  ·  " + r.file;
-                GuiUtil.heading(ctx, GuiUtil.trimHeading(title, cardW - 72), listX + 10, ry + 8, t.text);
+                GuiUtil.heading(ctx, GuiUtil.trimHeading(title, cardW - 128), listX + 10, ry + 8, t.text);
+                String audBadge = r.hasAudio ? "AUDIO" : "NO AUDIO";
+                int audColor = r.hasAudio ? t.success : t.muted;
+                int delX = listX + cardW - 54;
+                int audW = GuiUtil.smallWidth(audBadge) + 8;
+                int audX = delX - 8 - audW;
+                GuiUtil.fillRounded(ctx, audX, ry + 8, audW, 13, 4,
+                        r.hasAudio ? GuiUtil.alpha(t.success, 40) : glassPillBg(t));
+                GuiUtil.centeredSmall(ctx, audBadge, audX + audW / 2, ry + 11, audColor);
+
                 String meta = String.format(Locale.ROOT, "%d frames · %d kills · %d pops · %d marks · %s · %d us",
                         r.frames, r.kills, r.pops, r.bookmarks, formatReplaySize(r.sizeBytes), r.overheadUs);
                 GuiUtil.small(ctx, GuiUtil.trim(meta, cardW - 72), listX + 10, ry + 22, t.muted);
 
-                int delX = listX + cardW - 54;
                 int delY = ry + 9;
                 cardButton(ctx, delX, delY, 46, 20, "Delete",
                         GuiUtil.alpha(t.danger, 50), t.danger,
@@ -3147,10 +3304,10 @@ public class ClickGuiScreen extends LowCoreScreen {
     }
 
     private boolean clickReplaysFrame(Layout l, double mx, double my) {
-        int fw = Math.min(l.contentW, 540);
-        int fh = Math.min(l.dockY - 20, 296);
+        int fw = Math.min(l.contentW, 560);
+        int fh = Math.min(l.dockY - 16, 336);
         int fx = (l.vw - fw) / 2;
-        int fy = Math.max(10, (l.dockY - fh) / 2);
+        int fy = Math.max(8, (l.dockY - fh) / 2);
 
         if (GuiUtil.hover(mx, my, fx + 14, fy + 14, 22, 22)) {
             activeTab = Tab.ALL;
@@ -3158,19 +3315,21 @@ public class ClickGuiScreen extends LowCoreScreen {
         }
 
         int barX = fx + 16;
-        int barY = fy + 48;
+        int barY = fy + 44;
         int barW = fw - 32;
-        int barH = 52;
+        int barH = 48;
         int rx = barX + barW - 10;
-        int btnY = barY + 14;
+        int btnY = barY + 12;
         int btnH = 24;
-        int openW = 72;
-        int markW = 72;
-        int recW = 76;
+        int openW = 68;
+        int markW = 68;
+        int recW = 72;
         int openX = rx - openW;
         int markX = openX - 6 - markW;
         int recX = markX - 6 - recW;
 
+        Module rep = ModuleManager.get("replay_recorder");
+        Path replayDir = ReplayEngine.replayDirectory(FabricLoader.getInstance().getGameDir());
         if (GuiUtil.hover(mx, my, recX, btnY, recW, btnH)) {
             if (ReplayEngine.isRecording()) {
                 ReplayEngine.stopRecording();
@@ -3178,7 +3337,9 @@ public class ClickGuiScreen extends LowCoreScreen {
                 showToast("Screen video saved to lowcore_replays");
             } else {
                 boolean ok = ClientState.startReplaySession(Minecraft.getInstance(), true);
-                showToast(ok ? "Screen recording started (.avi)" : "Join a world to start recording");
+                String fmtLbl = (rep != null && rep.setting("videoFormat") != null && ReplayEngine.isFfmpegAvailable(replayDir))
+                        ? rep.setting("videoFormat").getMode() : "AVI";
+                showToast(ok ? "Screen recording started (" + fmtLbl + ")" : "Join a world to start recording");
             }
             return true;
         }
@@ -3190,15 +3351,92 @@ public class ClickGuiScreen extends LowCoreScreen {
             }
             return true;
         }
-        Path replayDir = ReplayEngine.replayDirectory(FabricLoader.getInstance().getGameDir());
         if (GuiUtil.hover(mx, my, openX, btnY, openW, btnH)) {
             openReplayFolder(replayDir);
             showToast("Opened lowcore_replays folder");
             return true;
         }
 
+        // Interactive Recorder Options strip click handling
+        int optX = fx + 16;
+        int optY = barY + barH + 8;
+        int optW = fw - 32;
+        int optH = 62;
+        int padX = 8;
+        int gapX = 5;
+        int row1Y = optY + 15;
+        int row2Y = optY + 38;
+        int pillH = 19;
+
+        int r1Count = 5;
+        int r1W = (optW - padX * 2 - gapX * (r1Count - 1)) / r1Count;
+        for (int i = 0; i < r1Count; i++) {
+            int px = optX + padX + i * (r1W + gapX);
+            if (GuiUtil.hover(mx, my, px, row1Y, r1W, pillH)) {
+                switch (i) {
+                    case 0 -> {
+                        boolean v = toggleBoolSetting(rep, "recordLowCoreHud", true);
+                        showToast("Show LowCore HUD in Rec: " + (v ? "ON" : "OFF"));
+                    }
+                    case 1 -> {
+                        cycleModeSetting(rep, "hz");
+                        showToast("Frame Rate: " + (rep != null && rep.setting("hz") != null ? rep.setting("hz").getMode() : "20 FPS"));
+                    }
+                    case 2 -> {
+                        cycleModeSetting(rep, "res");
+                        showToast("Resolution: " + (rep != null && rep.setting("res") != null ? rep.setting("res").getMode() : "720p"));
+                    }
+                    case 3 -> {
+                        cycleModeSetting(rep, "quality");
+                        showToast("Quality: " + (rep != null && rep.setting("quality") != null ? rep.setting("quality").getMode() : "78%"));
+                    }
+                    case 4 -> {
+                        cycleModeSetting(rep, "videoFormat");
+                        String fmt = rep != null && rep.setting("videoFormat") != null ? rep.setting("videoFormat").getMode() : "MP4";
+                        showToast("Format: " + fmt + (ReplayEngine.isFfmpegAvailable(replayDir) || "AVI".equalsIgnoreCase(fmt) ? "" : " (needs FFmpeg, falls back to AVI)"));
+                    }
+                }
+                return true;
+            }
+        }
+
+        int r2Count = 6;
+        int r2W = (optW - padX * 2 - gapX * (r2Count - 1)) / r2Count;
+        for (int i = 0; i < r2Count; i++) {
+            int px = optX + padX + i * (r2W + gapX);
+            if (GuiUtil.hover(mx, my, px, row2Y, r2W, pillH)) {
+                switch (i) {
+                    case 0 -> {
+                        cycleModeSetting(rep, "audioSource");
+                        showToast("Audio Source: " + (rep != null && rep.setting("audioSource") != null ? rep.setting("audioSource").getMode() : "Game + Mic"));
+                    }
+                    case 1 -> {
+                        boolean v = toggleBoolSetting(rep, "muteGameplay", false);
+                        showToast("Gameplay Audio: " + (v ? "MUTED" : "ON"));
+                    }
+                    case 2 -> {
+                        boolean v = toggleBoolSetting(rep, "muteMic", false);
+                        showToast("Microphone: " + (v ? "MUTED" : "ON"));
+                    }
+                    case 3 -> {
+                        boolean v = toggleBoolSetting(rep, "pauseWhenUnfocused", true);
+                        showToast("Alt-Tab Pause: " + (v ? "ON" : "OFF"));
+                    }
+                    case 4 -> {
+                        boolean v = toggleBoolSetting(rep, "showIndicator", true);
+                        showToast("REC Badge: " + (v ? "ON" : "OFF"));
+                    }
+                    case 5 -> {
+                        boolean v = toggleBoolSetting(rep, "autoStopOnDisconnect", true);
+                        showToast("Auto-Stop on Disconnect: " + (v ? "ON" : "OFF"));
+                    }
+                }
+                return true;
+            }
+        }
+
         int listX = fx + 16;
-        int listY = barY + barH + 10;
+        int listY = optY + optH + 9;
         int listW = fw - 32;
         int scrollY = listY + 13;
         int scrollH = Math.max(40, (fy + fh - 12) - scrollY);

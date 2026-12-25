@@ -57,9 +57,9 @@ public final class ReplayEngine {
     public static final byte EV_DEATH = 4;
     public static final byte EV_BOOKMARK = 5;
 
-    private static final int VIDEO_POOL_SIZE = 10;
+    private static final int VIDEO_POOL_SIZE = 16;
     private static final int EVENT_POOL_SIZE = 64;
-    private static final int WRITE_QUEUE_CAP = 48;
+    private static final int WRITE_QUEUE_CAP = 64;
     private static final long MAX_AVI_BYTES = 1_500_000_000L; // Stay safely under 2GB RIFF v1 limit
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
@@ -123,9 +123,17 @@ public final class ReplayEngine {
         public final int bookmarks;
         public final long sizeBytes;
         public final int overheadUs;
+        public final boolean hasAudio;
+        public final String audioSource;
 
         public ReplaySummary(String file, String world, String player, long startedAt, long durationMs,
                              int frames, int kills, int pops, int bookmarks, long sizeBytes, int overheadUs) {
+            this(file, world, player, startedAt, durationMs, frames, kills, pops, bookmarks, sizeBytes, overheadUs, false, "muted");
+        }
+
+        public ReplaySummary(String file, String world, String player, long startedAt, long durationMs,
+                             int frames, int kills, int pops, int bookmarks, long sizeBytes, int overheadUs,
+                             boolean hasAudio, String audioSource) {
             this.file = file;
             this.world = world;
             this.player = player;
@@ -137,6 +145,8 @@ public final class ReplayEngine {
             this.bookmarks = bookmarks;
             this.sizeBytes = sizeBytes;
             this.overheadUs = overheadUs;
+            this.hasAudio = hasAudio;
+            this.audioSource = audioSource == null ? "muted" : audioSource;
         }
     }
 
@@ -179,8 +189,11 @@ public final class ReplayEngine {
     private static volatile String activeAudioSource = "both";
     private static volatile int activeAudioBitrate = 192;
     private static volatile boolean audioCaptureActive = false;
+    private static volatile boolean audioActuallyCapturing = false;
     private static volatile int capturedAudioSampleRate = 44100;
     private static volatile int capturedAudioChannels = 2;
+    private static volatile String cachedFfmpegExe = null;
+    private static volatile long lastFfmpegProbeMs = 0L;
 
     // Live Unrecorded REC Indicator preferences
     private static volatile boolean prefShowIndicator = true;
@@ -311,6 +324,36 @@ public final class ReplayEngine {
 
     public static boolean isRecording() {
         return recording;
+    }
+
+    public static String activeAudioSource() {
+        return activeAudioSource;
+    }
+
+    public static boolean isAudioActuallyCapturing() {
+        return audioCaptureActive && audioActuallyCapturing;
+    }
+
+    public static String shortAudioLabel() {
+        if (!activeRecordAudio) return "MUTE";
+        return switch (normalizeAudioSource(activeAudioSource)) {
+            case "system" -> "GAME";
+            case "mic" -> "MIC";
+            case "muted" -> "MUTE";
+            default -> "G+M";
+        };
+    }
+
+    public static boolean isFfmpegAvailable() {
+        return isFfmpegAvailable(null);
+    }
+
+    public static boolean isFfmpegAvailable(Path replayDir) {
+        long now = System.currentTimeMillis();
+        if (lastFfmpegProbeMs > 0L && (now - lastFfmpegProbeMs) < 30_000L) {
+            return cachedFfmpegExe != null;
+        }
+        return resolveFfmpegExecutable(replayDir) != null;
     }
 
     public static boolean isManualRecording() {
@@ -503,13 +546,14 @@ public final class ReplayEngine {
 
             Path tmpAviFile = replayDir.resolve(baseName + ".raw.avi.tmp");
             Path tmpWavFile = wantAudio ? replayDir.resolve(baseName + ".wav.tmp") : null;
+            audioActuallyCapturing = false;
             if (wantAudio && tmpWavFile != null) {
                 audioCaptureActive = true;
                 final Path wavTarget = tmpWavFile;
                 final String srcFinal = normSrc;
                 Thread at = new Thread(() -> runAudioCaptureLoop(wavTarget, srcFinal), "LowCore-AudioCapture");
                 at.setDaemon(true);
-                at.setPriority(Thread.MIN_PRIORITY + 2);
+                at.setPriority(Thread.NORM_PRIORITY);
                 audioThread = at;
                 at.start();
             } else {
@@ -528,7 +572,7 @@ public final class ReplayEngine {
                     "LowCore-VideoIO"
             );
             t.setDaemon(true);
-            t.setPriority(Thread.MIN_PRIORITY + 2);
+            t.setPriority(Thread.NORM_PRIORITY);
             writerThread = t;
             t.start();
             return true;
@@ -562,15 +606,21 @@ public final class ReplayEngine {
         activeMeasuredFps = 0;
     }
 
-    public static boolean shouldCaptureVideoFrameNow() {
+    public static boolean canCaptureVideoFrameNow() {
         if (!recording) return false;
         long now = System.nanoTime();
         long intervalNs = 1_000_000_000L / Math.max(10, activeFps);
-        if (lastCaptureMonoNs == 0L || (now - lastCaptureMonoNs) >= intervalNs) {
-            lastCaptureMonoNs = now;
-            return true;
-        }
-        return false;
+        return lastCaptureMonoNs == 0L || (now - lastCaptureMonoNs) >= intervalNs;
+    }
+
+    public static void markVideoFrameCaptured() {
+        lastCaptureMonoNs = System.nanoTime();
+    }
+
+    public static boolean shouldCaptureVideoFrameNow() {
+        if (!canCaptureVideoFrameNow()) return false;
+        markVideoFrameCaptured();
+        return true;
     }
 
     public static VideoFrameSlot borrowVideoFrameSlot(int width, int height) {
@@ -810,12 +860,16 @@ public final class ReplayEngine {
             }
 
             if (sysSrc == null && micSrc == null) {
-                if (wantSys && !"both".equals(audioSource)) {
-                    // System loopback unavailable: stay quiet rather than capturing nothing or misbehaving
-                    return;
-                }
+                System.err.println("[LowCore Recorder] No audio capture device available for source='" + audioSource + "'. Video will be saved silent.");
                 return;
             }
+            if (wantSys && sysSrc == null) {
+                System.err.println("[LowCore Recorder] Game/system audio loopback unavailable; " + (micSrc != null ? "continuing with mic only." : "no audio."));
+            }
+            if (wantMic && micSrc == null) {
+                System.err.println("[LowCore Recorder] Microphone unavailable; " + (sysSrc != null ? "continuing with game audio only." : "no audio."));
+            }
+            audioActuallyCapturing = true;
 
             // Pick active primary configuration
             final AudioPcmSource primarySrc;
@@ -840,7 +894,7 @@ public final class ReplayEngine {
                 final StereoShortRing ringRef = micRing;
                 micFeederThread = new Thread(() -> runMicResampleFeeder(micFinal, ringRef, outRate, outCh), "LowCore-MicFeeder");
                 micFeederThread.setDaemon(true);
-                micFeederThread.setPriority(Thread.MIN_PRIORITY + 2);
+                micFeederThread.setPriority(Thread.NORM_PRIORITY);
                 micFeederThread.start();
             }
 
@@ -908,6 +962,7 @@ public final class ReplayEngine {
         } catch (Throwable ignored) {
             try { Files.deleteIfExists(wavFile); } catch (IOException ignored2) {}
         } finally {
+            audioActuallyCapturing = false;
             if (micSrc != null) {
                 try { micSrc.close(); } catch (Throwable ignored) {}
             }
@@ -1306,12 +1361,13 @@ public final class ReplayEngine {
                     "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                     "-File", psFile.toString()
             );
-            pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+            pb.redirectErrorStream(false);
             proc = pb.start();
             InputStream in = proc.getInputStream();
+            InputStream errStream = proc.getErrorStream();
 
-            // Wait up to 3.5s for "LCP1" handshake
-            long deadline = System.currentTimeMillis() + 3500L;
+            // Allow up to 9s for cold PowerShell + Add-Type C# compilation on first recording
+            long deadline = System.currentTimeMillis() + 9000L;
             byte[] magic = new byte[4];
             int got = 0;
             while (got < 4 && System.currentTimeMillis() < deadline && audioCaptureActive) {
@@ -1327,7 +1383,21 @@ public final class ReplayEngine {
             if (got == 4 && magic[0] == 'L' && magic[1] == 'C' && magic[2] == 'P' && magic[3] == '1') {
                 return new ProcessPcmSource(proc, in, psFile, 44100, 2);
             }
-        } catch (Throwable ignored) {
+            try {
+                int availErr = errStream.available();
+                if (availErr > 0) {
+                    byte[] eb = new byte[Math.min(availErr, 512)];
+                    int er = errStream.read(eb);
+                    if (er > 0) {
+                        System.err.println("[LowCore Recorder] WASAPI loopback stderr: " + new String(eb, 0, er, StandardCharsets.UTF_8).trim());
+                    }
+                } else if (got < 4) {
+                    System.err.println("[LowCore Recorder] WASAPI loopback failed to initialize (handshake bytes=" + got + ").");
+                }
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable t) {
+            System.err.println("[LowCore Recorder] WASAPI loopback error: " + t.getMessage());
         }
         if (proc != null) {
             try { proc.destroyForcibly(); } catch (Throwable ignored) {}
@@ -1425,6 +1495,12 @@ public final class ReplayEngine {
                 if (jpegParam.canWriteCompressed()) {
                     jpegParam.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
                     jpegParam.setCompressionQuality(Math.max(0.50f, Math.min(0.96f, qualityPct / 100.0f)));
+                }
+                if (jpegParam.canWriteProgressive()) {
+                    jpegParam.setProgressiveMode(ImageWriteParam.MODE_DISABLED);
+                }
+                if (jpegParam instanceof javax.imageio.plugins.jpeg.JPEGImageWriteParam jp) {
+                    jp.setOptimizeHuffmanTables(false);
                 }
             }
         } catch (Throwable ignored) {
@@ -1677,6 +1753,7 @@ public final class ReplayEngine {
             boolean muxedViaFfmpeg = false;
             if (ffmpegExe != null && (!"avi".equals(targetFmt) || hasWav)) {
                 Path muxTmp = replayDir.resolve(baseName + ".mux." + targetFmt + ".tmp");
+                Path ffLog = replayDir.resolve(baseName + ".ffmpeg.log");
                 try {
                     int crf = Math.max(16, Math.min(30, 32 - Math.round((qualityPct - 50) * 14.0f / 46.0f)));
                     List<String> cmd = new ArrayList<>();
@@ -1729,10 +1806,13 @@ public final class ReplayEngine {
                     }
                     cmd.add(muxTmp.toString());
 
-                    Process proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+                    ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
+                    pb.redirectOutput(ffLog.toFile());
+                    Process proc = pb.start();
                     boolean finished = proc.waitFor(120L, TimeUnit.SECONDS);
                     if (!finished) {
                         proc.destroyForcibly();
+                        System.err.println("[LowCore Recorder] ffmpeg mux timed out for " + baseName);
                     } else if (proc.exitValue() == 0 && Files.isRegularFile(muxTmp) && Files.size(muxTmp) > 0L) {
                         Path dest = replayDir.resolve(baseName + "." + targetFmt);
                         Files.move(muxTmp, dest, StandardCopyOption.REPLACE_EXISTING);
@@ -1741,11 +1821,24 @@ public final class ReplayEngine {
                         actualFileName = baseName + "." + targetFmt;
                         actualHasAudio = hasWav;
                         muxedViaFfmpeg = true;
+                    } else {
+                        String tail = "";
+                        try {
+                            if (Files.isRegularFile(ffLog)) {
+                                tail = Files.readString(ffLog, StandardCharsets.UTF_8).trim();
+                                if (tail.length() > 300) tail = tail.substring(tail.length() - 300);
+                            }
+                        } catch (Throwable ignored) {}
+                        System.err.println("[LowCore Recorder] ffmpeg failed (exit=" + proc.exitValue() + "): " + tail);
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    System.err.println("[LowCore Recorder] ffmpeg error: " + t.getMessage());
                 } finally {
+                    try { Files.deleteIfExists(ffLog); } catch (IOException ignored) {}
                     try { Files.deleteIfExists(muxTmp); } catch (IOException ignored) {}
                 }
+            } else if (ffmpegExe == null && !"avi".equals(targetFmt)) {
+                System.err.println("[LowCore Recorder] ffmpeg not found — saved fallback .avi (hasAudio=" + hasWav + ").");
             }
 
             if (!muxedViaFfmpeg) {
@@ -1810,17 +1903,32 @@ public final class ReplayEngine {
     }
 
     private static String resolveFfmpegExecutable(Path replayDir) {
+        long now = System.currentTimeMillis();
+        if (lastFfmpegProbeMs > 0L && (now - lastFfmpegProbeMs) < 30_000L) {
+            return cachedFfmpegExe;
+        }
         List<String> candidates = new ArrayList<>();
         String envFfmpeg = System.getenv("LOWCORE_FFMPEG");
         if (envFfmpeg != null && !envFfmpeg.isBlank()) candidates.add(envFfmpeg.trim());
+        String propFfmpeg = System.getProperty("lowcore.ffmpeg");
+        if (propFfmpeg != null && !propFfmpeg.isBlank()) candidates.add(propFfmpeg.trim());
         String localAppData = System.getenv("LOCALAPPDATA");
         if (localAppData != null && !localAppData.isBlank()) {
             candidates.add(Path.of(localAppData, "LowCoreLauncher", "bin", "ffmpeg.exe").toString());
+            candidates.add(Path.of(localAppData, "Microsoft", "WinGet", "Links", "ffmpeg.exe").toString());
         }
+        String progFiles = System.getenv("ProgramFiles");
+        if (progFiles != null && !progFiles.isBlank()) {
+            candidates.add(Path.of(progFiles, "ffmpeg", "bin", "ffmpeg.exe").toString());
+        }
+        candidates.add("C:\\ffmpeg\\bin\\ffmpeg.exe");
         String userHome = System.getProperty("user.home");
         if (userHome != null && !userHome.isBlank()) {
+            candidates.add(Path.of(userHome, ".lowcorelauncher", "bin", "ffmpeg.exe").toString());
+            candidates.add(Path.of(userHome, ".lowcorelauncher", "bin", "ffmpeg").toString());
             candidates.add(Path.of(userHome, "LowCoreLauncher", "bin", "ffmpeg.exe").toString());
             candidates.add(Path.of(userHome, ".lowcore", "bin", "ffmpeg").toString());
+            candidates.add(Path.of(userHome, ".lowcore", "bin", "ffmpeg.exe").toString());
         }
         if (replayDir != null && replayDir.getParent() != null) {
             Path p = replayDir.getParent();
@@ -1831,15 +1939,24 @@ public final class ReplayEngine {
         candidates.add("/usr/bin/ffmpeg");
         candidates.add("/usr/local/bin/ffmpeg");
 
+        lastFfmpegProbeMs = now;
         for (String c : candidates) {
             try {
                 if (!"ffmpeg".equals(c) && !Files.isRegularFile(Path.of(c))) continue;
-                Process p = new ProcessBuilder(c, "-version").redirectErrorStream(true).start();
+                Process p = new ProcessBuilder(c, "-version")
+                        .redirectErrorStream(true)
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .start();
                 boolean ok = p.waitFor(3L, TimeUnit.SECONDS) && p.exitValue() == 0;
-                if (ok) return c;
+                if (!ok && p.isAlive()) p.destroyForcibly();
+                if (ok) {
+                    cachedFfmpegExe = c;
+                    return c;
+                }
             } catch (Throwable ignored) {
             }
         }
+        cachedFfmpegExe = null;
         return null;
     }
 
@@ -2224,13 +2341,15 @@ public final class ReplayEngine {
                                 o.has("pops") ? o.get("pops").getAsInt() : 0,
                                 o.has("bookmarks") ? o.get("bookmarks").getAsInt() : 0,
                                 o.has("sizeBytes") ? o.get("sizeBytes").getAsLong() : size,
-                                o.has("overheadUs") ? o.get("overheadUs").getAsInt() : 0
+                                o.has("overheadUs") ? o.get("overheadUs").getAsInt() : 0,
+                                o.has("hasAudio") && o.get("hasAudio").getAsBoolean(),
+                                o.has("audioSource") ? o.get("audioSource").getAsString() : "muted"
                         ));
                         continue;
                     } catch (Throwable ignored) {
                     }
                 }
-                out.add(new ReplaySummary(fname, "Screen Capture", "Player", mtime, 0L, 0, 0, 0, 0, size, 0));
+                out.add(new ReplaySummary(fname, "Screen Capture", "Player", mtime, 0L, 0, 0, 0, 0, size, 0, false, "muted"));
             }
         } catch (IOException ignored) {
         }

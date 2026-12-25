@@ -36,13 +36,23 @@ public final class ModuleManager {
         if (initialized) return;
         initialized = true;
         Modules.registerAll();
+        rebuildHudModules();
         ConfigManager.load();
+    }
+
+    public static void rebuildHudModules() {
+        HUD_MODULES.clear();
+        for (Module m : MODULES) {
+            if (m.hud && m.hasHudRenderer()) {
+                HUD_MODULES.add(m);
+            }
+        }
     }
 
     public static Module register(Module module) {
         MODULES.add(module);
         BY_ID.put(module.id, module);
-        if (module.hud && module.hasHudRenderer()) {
+        if (module.hud && module.hasHudRenderer() && !HUD_MODULES.contains(module)) {
             HUD_MODULES.add(module);
         }
         if ("zoom".equals(module.id)) cachedZoomMod = module;

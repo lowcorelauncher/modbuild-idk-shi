@@ -98,6 +98,7 @@ public final class VideoScreenCapture {
     private static volatile boolean robotInitFailed = false;
     private static BufferedImage nonGlScaledImg = null;
     private static int[] nonGlScaledPixels = null;
+    private static byte[] nonGlRgbaScratch = null;
 
     private static final class NonGlJob {
         final int winX;
@@ -357,7 +358,7 @@ public final class VideoScreenCapture {
             drainMaturedPbo();
         }
 
-        if (!ReplayEngine.shouldCaptureVideoFrameNow()) {
+        if (!ReplayEngine.canCaptureVideoFrameNow()) {
             return;
         }
 
@@ -370,6 +371,12 @@ public final class VideoScreenCapture {
             srcH = VP_BUF[3];
         }
         if (srcW < 16 || srcH < 16) return;
+
+        if (caps.OpenGL30 && canAsyncPbo && pboPending[pboWriteIdx]) {
+            ReplayEngine.noteDroppedFrame();
+            return;
+        }
+        ReplayEngine.markVideoFrameCaptured();
 
         int[] dst = computeTargetDimensions(srcW, srcH);
         int dstW = dst[0];
@@ -413,7 +420,11 @@ public final class VideoScreenCapture {
             return;
         }
 
-        if (!ReplayEngine.shouldCaptureVideoFrameNow()) {
+        if (!ReplayEngine.canCaptureVideoFrameNow()) {
+            return;
+        }
+
+        if (!nonGlCaptureBusy.compareAndSet(false, true)) {
             return;
         }
 
@@ -422,13 +433,17 @@ public final class VideoScreenCapture {
                 ? GlfwCompat.getWindowBounds(handle, WIN_X_BUF, WIN_Y_BUF, WIN_W_BUF, WIN_H_BUF)
                 : SdlCompat.getWindowBounds(handle, WIN_X_BUF, WIN_Y_BUF, WIN_W_BUF, WIN_H_BUF);
         if (!boundsOk) {
+            nonGlCaptureBusy.set(false);
             return;
         }
         int winX = WIN_X_BUF[0];
         int winY = WIN_Y_BUF[0];
         int winW = WIN_W_BUF[0];
         int winH = WIN_H_BUF[0];
-        if (winW < 16 || winH < 16) return;
+        if (winW < 16 || winH < 16) {
+            nonGlCaptureBusy.set(false);
+            return;
+        }
 
         int srcW = windowW > 16 ? windowW : winW;
         int srcH = windowH > 16 ? windowH : winH;
@@ -436,11 +451,7 @@ public final class VideoScreenCapture {
         int dstW = dst[0];
         int dstH = dst[1];
 
-        if (!nonGlCaptureBusy.compareAndSet(false, true)) {
-            ReplayEngine.noteDroppedFrame();
-            return;
-        }
-
+        ReplayEngine.markVideoFrameCaptured();
         ReplayEngine.lockOutputDimensions(dstW, dstH);
         int dtMs = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, ReplayEngine.elapsedMs()));
         NonGlJob job = new NonGlJob(winX, winY, winW, winH, dstW, dstH, t0, dtMs);
@@ -538,27 +549,34 @@ public final class VideoScreenCapture {
         Rectangle captureRect = resolveCaptureRectangle(job.winX, job.winY, job.winW, job.winH);
         if (captureRect == null || captureRect.width < 16 || captureRect.height < 16) return;
 
-        Image mriImg = tryCaptureMultiResolution(robot, captureRect);
+        boolean useMultiRes = (captureRect.width * 1.05 < job.winW) || (captureRect.height * 1.05 < job.winH);
+        Image mriImg = useMultiRes ? tryCaptureMultiResolution(robot, captureRect) : null;
         BufferedImage fallbackImg = (mriImg == null) ? robot.createScreenCapture(captureRect) : null;
         if (mriImg == null && fallbackImg == null) return;
 
         int dstW = job.dstW;
         int dstH = job.dstH;
-        if (nonGlScaledImg == null || nonGlScaledImg.getWidth() != dstW || nonGlScaledImg.getHeight() != dstH) {
-            nonGlScaledImg = new BufferedImage(dstW, dstH, BufferedImage.TYPE_INT_ARGB);
-            nonGlScaledPixels = ((DataBufferInt) nonGlScaledImg.getRaster().getDataBuffer()).getData();
-        }
-
-        Graphics2D g2 = nonGlScaledImg.createGraphics();
-        try {
-            g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            if (mriImg != null) {
-                g2.drawImage(mriImg, 0, 0, dstW, dstH, null);
-            } else {
-                g2.drawImage(fallbackImg, 0, 0, dstW, dstH, null);
+        int[] srcPixels;
+        Image srcToScale = mriImg != null ? mriImg : fallbackImg;
+        if (fallbackImg != null && fallbackImg.getWidth() == dstW && fallbackImg.getHeight() == dstH
+                && fallbackImg.getType() == BufferedImage.TYPE_INT_RGB
+                && fallbackImg.getRaster().getDataBuffer() instanceof DataBufferInt dbi) {
+            srcPixels = dbi.getData();
+        } else {
+            if (nonGlScaledImg == null || nonGlScaledImg.getWidth() != dstW || nonGlScaledImg.getHeight() != dstH) {
+                nonGlScaledImg = new BufferedImage(dstW, dstH, BufferedImage.TYPE_INT_RGB);
+                nonGlScaledPixels = ((DataBufferInt) nonGlScaledImg.getRaster().getDataBuffer()).getData();
             }
-        } finally {
-            g2.dispose();
+            Graphics2D g2 = nonGlScaledImg.createGraphics();
+            try {
+                boolean nearOneToOne = Math.abs(captureRect.width - dstW) <= 8 && Math.abs(captureRect.height - dstH) <= 8;
+                g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                        nearOneToOne ? RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR : RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                g2.drawImage(srcToScale, 0, 0, dstW, dstH, null);
+            } finally {
+                g2.dispose();
+            }
+            srcPixels = nonGlScaledPixels;
         }
 
         ReplayEngine.VideoFrameSlot slot = ReplayEngine.borrowVideoFrameSlot(dstW, dstH, job.dtMs);
@@ -566,16 +584,24 @@ public final class VideoScreenCapture {
         slot.flipVertical = false; // AWT screen captures are top-down
 
         try {
+            int len = dstW * dstH;
+            int needed = len * 4;
+            if (nonGlRgbaScratch == null || nonGlRgbaScratch.length < needed) {
+                nonGlRgbaScratch = new byte[needed];
+            }
+            byte[] out = nonGlRgbaScratch;
+            int bi = 0;
+            for (int i = 0; i < len; i++) {
+                int rgb = srcPixels[i];
+                out[bi] = (byte) ((rgb >>> 16) & 0xFF);
+                out[bi + 1] = (byte) ((rgb >>> 8) & 0xFF);
+                out[bi + 2] = (byte) (rgb & 0xFF);
+                out[bi + 3] = (byte) 0xFF;
+                bi += 4;
+            }
             ByteBuffer dst = slot.rgba;
             dst.clear();
-            int len = dstW * dstH;
-            for (int i = 0; i < len; i++) {
-                int argb = nonGlScaledPixels[i];
-                dst.put((byte) ((argb >> 16) & 0xFF)); // R
-                dst.put((byte) ((argb >> 8) & 0xFF));  // G
-                dst.put((byte) (argb & 0xFF));         // B
-                dst.put((byte) 0xFF);                  // A
-            }
+            dst.put(out, 0, needed);
             dst.flip();
             ReplayEngine.submitVideoFrameSlot(slot, job.issuedNs);
             slot = null;
@@ -962,6 +988,7 @@ public final class VideoScreenCapture {
             double mbVal = ReplayEngine.liveBytesWritten() / (1024.0 * 1024.0);
             int ovUs = ReplayEngine.avgOverheadUs();
             long drops = ReplayEngine.droppedFrames();
+            String audioTag = ReplayEngine.shortAudioLabel();
 
             StringBuilder mainText = new StringBuilder("REC");
             if (ReplayEngine.indicatorShowTimer()) {
@@ -976,10 +1003,12 @@ public final class VideoScreenCapture {
                     if (!metaText.isEmpty()) metaText.append(" · ");
                     metaText.append(String.format(Locale.ROOT, "%.1f MB", mbVal));
                 }
+                if (!metaText.isEmpty()) metaText.append(" · ");
+                metaText.append(audioTag);
             }
             String subText = "";
             if ("detailed".equals(style) || ReplayEngine.indicatorShowStats()) {
-                subText = ovUs + " us/f · " + drops + " drop · " + ReplayEngine.recordedFrames() + "f · HIDDEN IN VIDEO";
+                subText = ovUs + " us/f · " + drops + " drop · " + ReplayEngine.recordedFrames() + " frames";
             }
 
             BufferedImage probe = indicatorImg != null ? indicatorImg : new BufferedImage(8, 8, BufferedImage.TYPE_INT_ARGB);
@@ -987,15 +1016,17 @@ public final class VideoScreenCapture {
             gProbe.setFont(FONT_BADGE);
             FontMetrics fmMain = gProbe.getFontMetrics();
             int mainW = fmMain.stringWidth(mainText.toString());
+            int mainAsc = fmMain.getAscent();
+            int mainDesc = fmMain.getDescent();
             gProbe.setFont(FONT_SMALL);
             FontMetrics fmSub = gProbe.getFontMetrics();
-            int metaW = metaText.isEmpty() ? 0 : fmSub.stringWidth(metaText.toString()) + 10;
+            int metaW = metaText.isEmpty() ? 0 : fmSub.stringWidth(metaText.toString()) + 12;
             int subW = subText.isEmpty() ? 0 : fmSub.stringWidth(subText);
             gProbe.dispose();
 
-            int contentTopW = 24 + mainW + metaW + 12;
-            int targetW = Math.max(82, Math.max(contentTopW, subW + 24));
-            int targetH = subText.isEmpty() ? 28 : 44;
+            int topH = 26;
+            int targetW = Math.max(88, Math.max(24 + mainW + metaW + 14, subW + 22));
+            int targetH = subText.isEmpty() ? topH : 42;
             targetW = (targetW + 3) & ~3;
             targetH = (targetH + 3) & ~3;
 
@@ -1008,31 +1039,37 @@ public final class VideoScreenCapture {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 
-            g.setColor(new Color(12, 15, 22));
+            // Clean sleek dark slate bar matching LowCore UI (opaque for crisp zero-cost glBlitFramebuffer)
+            g.setColor(new Color(14, 19, 29));
             g.fillRect(0, 0, targetW, targetH);
-            g.setColor(new Color(239, 68, 68, 175));
+            g.setColor(new Color(48, 59, 78));
             g.drawRect(0, 0, targetW - 1, targetH - 1);
-            g.setColor(new Color(239, 68, 68));
-            g.fillRect(0, 0, 3, targetH);
 
+            // Subtle blinking red indicator dot vertically centered in top row
+            int dotSize = 7;
+            int dotY = (topH - dotSize) / 2;
             boolean blinkOn = ((now / 500L) % 2L) == 0L;
-            g.setColor(blinkOn ? new Color(248, 70, 70) : new Color(138, 34, 42));
-            g.fillOval(10, 9, 9, 9);
+            g.setColor(blinkOn ? new Color(248, 81, 81) : new Color(138, 42, 48));
+            g.fillOval(10, dotY, dotSize, dotSize);
 
+            int mainY = (topH + mainAsc - mainDesc) / 2;
             g.setFont(FONT_BADGE);
-            g.setColor(new Color(248, 250, 252));
-            g.drawString(mainText.toString(), 24, 18);
+            g.setColor(new Color(241, 245, 249));
+            g.drawString(mainText.toString(), 22, mainY);
 
             if (!metaText.isEmpty()) {
+                int metaY = (topH + fmSub.getAscent() - fmSub.getDescent()) / 2;
                 g.setFont(FONT_SMALL);
-                g.setColor(new Color(252, 165, 165));
-                g.drawString(metaText.toString(), targetW - 10 - fmSub.stringWidth(metaText.toString()), 17);
+                g.setColor("MUTE".equals(audioTag) ? new Color(248, 113, 113) : new Color(148, 163, 184));
+                g.drawString(metaText.toString(), targetW - 10 - fmSub.stringWidth(metaText.toString()), metaY);
             }
 
             if (!subText.isEmpty()) {
+                g.setColor(new Color(32, 40, 54));
+                g.drawLine(8, topH, targetW - 9, topH);
                 g.setFont(FONT_SMALL);
                 g.setColor(new Color(148, 163, 184));
-                g.drawString(subText, 10, 35);
+                g.drawString(subText, 10, topH + 11);
             }
             g.dispose();
 
@@ -1174,6 +1211,7 @@ public final class VideoScreenCapture {
         nonGlCaptureBusy.set(false);
         nonGlScaledImg = null;
         nonGlScaledPixels = null;
+        nonGlRgbaScratch = null;
     }
 
     private static void releaseScratchIfIdle() {
