@@ -550,17 +550,22 @@ public final class VideoScreenCapture {
         if (captureRect == null || captureRect.width < 16 || captureRect.height < 16) return;
 
         boolean useMultiRes = (captureRect.width * 1.05 < job.winW) || (captureRect.height * 1.05 < job.winH);
-        Image mriImg = useMultiRes ? tryCaptureMultiResolution(robot, captureRect) : null;
-        BufferedImage fallbackImg = (mriImg == null) ? robot.createScreenCapture(captureRect) : null;
-        if (mriImg == null && fallbackImg == null) return;
+        Image mriImg = null;
+        BufferedImage directBuf = null;
+        if (useMultiRes) {
+            mriImg = tryCaptureMultiResolution(robot, captureRect);
+        }
+        if (mriImg == null) {
+            directBuf = robot.createScreenCapture(captureRect);
+            if (directBuf == null) return;
+        }
 
         int dstW = job.dstW;
         int dstH = job.dstH;
         int[] srcPixels;
-        Image srcToScale = mriImg != null ? mriImg : fallbackImg;
-        if (fallbackImg != null && fallbackImg.getWidth() == dstW && fallbackImg.getHeight() == dstH
-                && fallbackImg.getType() == BufferedImage.TYPE_INT_RGB
-                && fallbackImg.getRaster().getDataBuffer() instanceof DataBufferInt dbi) {
+        if (directBuf != null && directBuf.getWidth() == dstW && directBuf.getHeight() == dstH
+                && directBuf.getType() == BufferedImage.TYPE_INT_RGB
+                && directBuf.getRaster().getDataBuffer() instanceof DataBufferInt dbi) {
             srcPixels = dbi.getData();
         } else {
             if (nonGlScaledImg == null || nonGlScaledImg.getWidth() != dstW || nonGlScaledImg.getHeight() != dstH) {
@@ -572,7 +577,11 @@ public final class VideoScreenCapture {
                 boolean nearOneToOne = Math.abs(captureRect.width - dstW) <= 8 && Math.abs(captureRect.height - dstH) <= 8;
                 g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
                         nearOneToOne ? RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR : RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                g2.drawImage(srcToScale, 0, 0, dstW, dstH, null);
+                if (mriImg != null) {
+                    g2.drawImage(mriImg, 0, 0, dstW, dstH, null);
+                } else {
+                    g2.drawImage(directBuf, 0, 0, dstW, dstH, null);
+                }
             } finally {
                 g2.dispose();
             }
