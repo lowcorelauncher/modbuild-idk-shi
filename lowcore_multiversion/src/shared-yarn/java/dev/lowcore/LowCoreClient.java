@@ -97,7 +97,12 @@ public final class LowCoreClient implements ClientModInitializer {
                     VersionMenuBridge.invalidateRecentServerCache();
                 }
             }
+            if (client != null) {
+                syncPresence(client);
+            }
         });
+
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> LowCorePresence.onDisconnect());
 
         HudHook.register();
 

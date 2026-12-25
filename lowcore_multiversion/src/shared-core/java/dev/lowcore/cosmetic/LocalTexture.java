@@ -69,6 +69,7 @@ public final class LocalTexture {
     private int width;
     private int height;
     private long animationStart = System.currentTimeMillis();
+    private volatile boolean loadingGif = false;
 
     private final Object lock = new Object();
 
@@ -129,6 +130,10 @@ public final class LocalTexture {
         synchronized (lock) {
             return frames.size() > 1;
         }
+    }
+
+    public boolean isLoadingGif() {
+        return loadingGif;
     }
 
     public int frameCount() {
@@ -326,7 +331,12 @@ public final class LocalTexture {
             try {
                 String ext = extension(file.getName());
                 if ("gif".equals(ext)) {
-                    readGif(file);
+                    loadingGif = true;
+                    try {
+                        readGif(file);
+                    } finally {
+                        loadingGif = false;
+                    }
                 } else {
                     BufferedImage img = ImageIO.read(file);
                     if (img == null) {
@@ -475,10 +485,13 @@ public final class LocalTexture {
                     addFrame(snapshot, delay);
 
                     if ("restoreToBackgroundColor".equals(disposal)) {
-                        Graphics2D cg = canvas.createGraphics();
+                        BufferedImage cleared = new BufferedImage(canvas.getWidth(), canvas.getHeight(), BufferedImage.TYPE_INT_ARGB);
+                        Graphics2D cg = cleared.createGraphics();
+                        cg.drawImage(canvas, 0, 0, null);
                         cg.setComposite(java.awt.AlphaComposite.Clear);
                         cg.fillRect(x, y, frame.getWidth(), frame.getHeight());
                         cg.dispose();
+                        canvas = cleared;
                     } else if ("restoreToPrevious".equals(disposal)) {
                         if (prevCanvas != null) {
                             canvas = prevCanvas;

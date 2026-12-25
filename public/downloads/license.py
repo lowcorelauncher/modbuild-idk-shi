@@ -31,10 +31,10 @@ CONSUMED_KEY = "consumed_licenses"
 FIREBASE_PROJECT_ID = ""
 FIREBASE_COLLECTION = "redeemed_codes"
 
-# Option B (Custom HTTPS server / Cloudflare Worker): Receives JSON POST:
-# {"hash": "<sha256>", "machine_id": "<id>", "ts": 1234567890}
-# Should return HTTP 200/201 on first claim, HTTP 409/410 if already claimed.
-LICENSE_API_URL = ""
+# Option B (Custom HTTPS server / Supabase Edge Function / Cloudflare Worker):
+# Receives JSON POST: {"code_hash": "<sha256>", "hwid": "<machine_id>"}
+# Should return HTTP 200/201 on first claim, HTTP 409 if already claimed.
+LICENSE_API_URL = "https://gcdlsirgscdiawtzqvzz.supabase.co/functions/v1/smart-service"
 
 # ---------------------------------------------------------------------------
 # Global Multiplayer LowCore Icon & PRO Badge Presence Sync
@@ -42,8 +42,8 @@ LICENSE_API_URL = ""
 # LAN/VPN badge sync works out-of-the-box with zero setup.
 # For global cross-internet servers (Hypixel, DonutSMP, etc.), either set
 # FIREBASE_PROJECT_ID above (reuses your Firestore project's `lowcore_presence`
-# collection) OR paste a custom HTTPS/Cloudflare Worker endpoint below:
-PRESENCE_API_URL = ""
+# collection) OR paste a custom HTTPS/Cloudflare Worker/Supabase Edge Function endpoint below:
+PRESENCE_API_URL = "https://gcdlsirgscdiawtzqvzz.supabase.co/functions/v1/presence"
 
 CODE_HASHES = frozenset({
     "f95f1cd2f63cfc3bd475c4350ea0cd5b109cbf7ff7d94c64edaeff6af56b6cef",
@@ -201,29 +201,39 @@ class LicenseManager:
 
     def _claim_online(self, h: str) -> Tuple[bool, str]:
         """Atomically claim a 1-use code across PCs if a backend or Firebase project is configured."""
-        mid = get_machine_id()
+        try:
+            mid = get_machine_id() or ""
+        except Exception:
+            mid = ""
         now = int(time.time())
 
-        if LICENSE_API_URL:
+        api_url = (LICENSE_API_URL or "").strip()
+        if api_url:
+            if not api_url.lower().startswith("https://"):
+                return False, "License verification requires a valid HTTPS endpoint."
             import requests
             try:
                 res = requests.post(
-                    LICENSE_API_URL,
-                    json={"hash": h, "machine_id": mid, "ts": now},
+                    api_url,
+                    json={"code_hash": h, "hwid": mid},
+                    headers={"Content-Type": "application/json"},
                     timeout=8,
                 )
             except Exception as e:
-                return False, f"Could not verify 1-use code online (check your internet connection): {e}"
+                return False, f"Online verification is required to redeem a LowCore PRO code (check your internet connection): {e}"
             if res.status_code in (200, 201):
                 return True, ""
-            if res.status_code in (409, 410):
+            if res.status_code == 409:
                 self._record_consumed(h)
-                return False, "This access code has already been redeemed on another PC (1-use only)."
+                return False, "This LowCore PRO code has already been redeemed on another PC."
+            if res.status_code == 410:
+                self._record_consumed(h)
+                return False, "This LowCore PRO code has already been redeemed on another PC."
             try:
                 err_msg = (res.json() or {}).get("error")
             except Exception:
                 err_msg = None
-            return False, err_msg or f"License server rejected the code (HTTP {res.status_code})."
+            return False, err_msg or f"License server rejected the code (HTTP {res.status_code}). Online confirmation is required."
 
         if FIREBASE_PROJECT_ID:
             import requests
@@ -245,7 +255,7 @@ class LicenseManager:
                 return True, ""
             if res.status_code == 409:
                 self._record_consumed(h)
-                return False, "This access code has already been redeemed on another PC (1-use only)."
+                return False, "This LowCore PRO code has already been redeemed on another PC."
             return False, f"Could not claim access code (HTTP {res.status_code})."
 
         return True, ""

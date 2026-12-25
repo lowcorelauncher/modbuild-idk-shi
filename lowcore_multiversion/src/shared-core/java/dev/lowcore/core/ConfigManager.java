@@ -190,7 +190,7 @@ public final class ConfigManager {
     }
 
     public static void setMenuScale(float scale) {
-        menuScale = scale <= 0.05f ? 0.0f : Math.max(0.75f, Math.min(1.30f, scale));
+        menuScale = scale <= 0.05f ? 0.0f : Math.max(0.75f, Math.min(1.85f, scale));
         save();
     }
 

@@ -147,17 +147,17 @@ public class LowCoreTitleScreen extends LowCoreScreen {
                 ? Math.max(1.0, mc.getWindow().getScaleFactor()) : 1.0;
         float pref = ConfigManager.menuScale();
         if (pref > 0.05f && Math.abs(pref - 1.0f) > 0.04f) {
-            return MathHelper.clamp(pref, 0.50f, 1.45f);
+            return MathHelper.clamp(pref, 0.50f, 1.85f);
         }
         double fbH = Math.max(240.0, height * mcScale);
-        double targetPhysical = fbH >= 1900.0 ? 2.75 : (fbH >= 640.0 ? 1.95 : 1.2);
-        float rel = (float) Math.min(1.22, targetPhysical / mcScale);
-        float maxByW = (float) (width / 440.0);
-        float maxByH = (float) (height / 230.0);
+        double targetPhysical = fbH >= 1900.0 ? 4.15 : (fbH >= 640.0 ? 3.00 : 1.80);
+        float rel = (float) Math.min(1.50, targetPhysical / mcScale);
+        float maxByW = (float) (width / 460.0);
+        float maxByH = (float) (height / 245.0);
         float maxFit = Math.max(0.50f, Math.min(maxByW, maxByH));
         if (rel > maxFit) rel = maxFit;
         if (Math.abs(rel - 1.0f) < 0.04f) rel = 1.0f;
-        return MathHelper.clamp(rel, 0.50f, 1.22f);
+        return MathHelper.clamp(rel, 0.50f, 1.50f);
     }
 
     private int virtualW(float uiScale) {

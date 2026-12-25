@@ -299,7 +299,7 @@ public final class CapeManager {
     }
 
     private static BufferedImage toCapeTexture(BufferedImage src) {
-        int scaleUnit = animated() ? (frameCount() > 12 ? 12 : 16) : 16;
+        int scaleUnit = (TEXTURE.isLoadingGif() || animated()) ? 12 : 16;
         int maxSheetW = CAPE_W * scaleUnit;
         boolean mirror = isMirrored();
 

@@ -61,16 +61,18 @@ public final class LowCorePresence {
         }
     }
 
+    private static final String DEFAULT_PRESENCE_API_URL = "https://gcdlsirgscdiawtzqvzz.supabase.co/functions/v1/presence";
     private static final String LAN_GROUP = "224.0.2.60";
     private static final int LAN_PORT = 4447;
     private static final long PEER_TTL_MS = 150_000L;
     private static final long HEARTBEAT_INTERVAL_MS = 35_000L;
-    private static final long REMOTE_POLL_INTERVAL_MS = 18_000L;
+    private static final long REMOTE_POLL_INTERVAL_MS = 20_000L;
     private static final long LAN_BEACON_INTERVAL_MS = 7_500L;
 
     private static final ConcurrentHashMap<UUID, PeerBadge> BY_RAW_UUID = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, PeerBadge> BY_UUID = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, PeerBadge> BY_NAME = new ConcurrentHashMap<>();
+    private static final Set<String> REMOTE_API_UUIDS = ConcurrentHashMap.newKeySet();
     private static final Set<String> TRACKED_UUIDS = ConcurrentHashMap.newKeySet();
     private static final Set<String> TRACKED_NAMES = ConcurrentHashMap.newKeySet();
 
@@ -91,6 +93,7 @@ public final class LowCorePresence {
     private static volatile int selfColor = 0xFFFF6B35;
     private static volatile String selfTag = "LOWCORE";
     private static volatile String currentServerKey = "local";
+    private static volatile boolean inMultiplayer = false;
 
     private static volatile long lastHeartbeatMs = 0L;
     private static volatile long lastRemotePollMs = 0L;
@@ -99,14 +102,23 @@ public final class LowCorePresence {
     private static volatile InetAddress cachedLanGroup;
     private static volatile InetAddress cachedBroadcast;
 
-    private static final String PRESENCE_API_URL = readSetting("LOWCORE_PRESENCE_URL", "lowcore.presence.url");
+    private static final String PRESENCE_API_URL = resolvePresenceApiUrl();
     private static final String FIREBASE_PROJECT_ID = readSetting("LOWCORE_PRESENCE_FIREBASE", "lowcore.presence.firebase");
     private static final String FIREBASE_COLLECTION = "lowcore_presence";
 
     private static final Pattern JSON_DOC_PATTERN = Pattern.compile("\"fields\"\\s*:\\s*\\{(.*?)\\}\\s*,\\s*\"createTime\"", Pattern.DOTALL);
-    private static final Pattern JSON_OBJ_PATTERN = Pattern.compile("\\{[^{}]*\"name\"[^{}]*\\}");
+    private static final Pattern JSON_OBJ_PATTERN = Pattern.compile("\\{[^{}]*\"uuid\"[^{}]*\\}");
+    private static final Pattern JSON_PLAYERS_ARRAY_PATTERN = Pattern.compile("\"players\"\\s*:\\s*\\[(.*?)\\]", Pattern.DOTALL);
 
     private LowCorePresence() {
+    }
+
+    private static String resolvePresenceApiUrl() {
+        String configured = readSetting("LOWCORE_PRESENCE_URL", "lowcore.presence.url");
+        if (!configured.isEmpty()) {
+            return configured;
+        }
+        return DEFAULT_PRESENCE_API_URL;
     }
 
     private static String readSetting(String envKey, String propKey) {
@@ -223,14 +235,72 @@ public final class LowCorePresence {
         lanListenerThread.start();
     }
 
+    public static void onDisconnect() {
+        boolean wasMp = inMultiplayer;
+        inMultiplayer = false;
+        currentServerKey = "local";
+        lastHeartbeatMs = 0L;
+        lastRemotePollMs = 0L;
+        lastPeerCountSnapshot = -1;
+        clearRemoteApiPeers();
+
+        String wireUuid = formatWireUuid(selfRawUuid, selfUuidNoDash);
+        if (wasMp && !PRESENCE_API_URL.isEmpty() && !wireUuid.isEmpty()) {
+            final String payload = "{\"uuid\":\"" + escapeJson(wireUuid) + "\",\"online\":false}";
+            ScheduledExecutorService exec = scheduler;
+            if (exec != null && !exec.isShutdown() && !stopping) {
+                try {
+                    exec.execute(() -> httpRequest(PRESENCE_API_URL, "POST", payload));
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
+            sendOfflineBestEffort(payload);
+        }
+    }
+
     public static void shutdown() {
+        boolean wasMp = inMultiplayer;
+        inMultiplayer = false;
         stopping = true;
+        String wireUuid = formatWireUuid(selfRawUuid, selfUuidNoDash);
+        if (wasMp && !PRESENCE_API_URL.isEmpty() && !wireUuid.isEmpty()) {
+            sendOfflineBestEffort("{\"uuid\":\"" + escapeJson(wireUuid) + "\",\"online\":false}");
+        }
         try {
             if (scheduler != null) {
                 scheduler.shutdownNow();
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    private static void sendOfflineBestEffort(String payload) {
+        try {
+            Thread t = new Thread(() -> httpRequest(PRESENCE_API_URL, "POST", payload, 1500, 1500), "LowCore-Presence-Off");
+            t.setDaemon(true);
+            t.start();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void clearRemoteApiPeers() {
+        if (REMOTE_API_UUIDS.isEmpty()) return;
+        String su = selfUuidNoDash;
+        for (String u : REMOTE_API_UUIDS) {
+            if (u != null && !u.equals(su)) {
+                PeerBadge removed = BY_UUID.remove(u);
+                if (removed != null && !removed.username.isEmpty()) {
+                    BY_NAME.remove(normalizeName(removed.username));
+                }
+                UUID parsed = parseUuidNoDash(u);
+                if (parsed != null) {
+                    BY_RAW_UUID.remove(parsed);
+                }
+            }
+        }
+        REMOTE_API_UUIDS.clear();
+        pruneExpired();
     }
 
     /**
@@ -263,6 +333,10 @@ public final class LowCorePresence {
                 || rgb != selfColor
                 || !cleanTag.equals(selfTag);
 
+        String nextServerKey = (serverKey != null && !serverKey.isBlank()) ? sanitizeServerKey(serverKey) : "local";
+        boolean nextMp = !"singleplayer".equalsIgnoreCase(nextServerKey) && !"local".equalsIgnoreCase(nextServerKey);
+        boolean enteredMp = nextMp && !inMultiplayer;
+
         selfRawUuid = playerUuid;
         selfUuidNoDash = normUuid;
         selfName = cleanName;
@@ -270,9 +344,8 @@ public final class LowCorePresence {
         selfStyle = effectiveStyle;
         selfColor = rgb;
         selfTag = cleanTag;
-        if (serverKey != null && !serverKey.isBlank()) {
-            currentServerKey = sanitizeServerKey(serverKey);
-        }
+        currentServerKey = nextServerKey;
+        inMultiplayer = nextMp;
 
         if (!normUuid.isEmpty() || !cleanName.isEmpty()) {
             PeerBadge sb = new PeerBadge(
@@ -288,9 +361,12 @@ public final class LowCorePresence {
             registerPeer(sb, playerUuid, true);
         }
 
-        if (changed) {
+        if (changed || enteredMp) {
             lastHeartbeatMs = 0L;
             lastLanBeaconMs = 0L;
+            if (enteredMp) {
+                lastRemotePollMs = 0L;
+            }
         }
         if (hasGlobalSyncConfigured() && onlinePlayerCount != lastPeerCountSnapshot) {
             lastPeerCountSnapshot = onlinePlayerCount;
@@ -451,8 +527,8 @@ public final class LowCorePresence {
                 sendLanBeacon();
             }
 
-            // 2. Global HTTPS / Firebase Presence sync
-            if (hasGlobalSyncConfigured()) {
+            // 2. Global HTTPS / Firebase Presence sync (multiplayer only)
+            if (inMultiplayer && hasGlobalSyncConfigured()) {
                 if (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS) {
                     lastHeartbeatMs = now;
                     pushRemoteHeartbeat();
@@ -551,20 +627,30 @@ public final class LowCorePresence {
     // -------------------------------------------------------------------------
     // TRANSPORT 2: Global HTTPS / Firebase Firestore REST Presence Sync
     // -------------------------------------------------------------------------
+    private static String formatWireUuid(UUID raw, String noDash) {
+        if (raw != null) {
+            return raw.toString().toLowerCase(Locale.ROOT);
+        }
+        String clean = normalizeUuid(noDash);
+        if (clean.length() == 32) {
+            return clean.substring(0, 8) + "-" + clean.substring(8, 12) + "-"
+                    + clean.substring(12, 16) + "-" + clean.substring(16, 20) + "-"
+                    + clean.substring(20, 32);
+        }
+        return clean;
+    }
+
     private static void pushRemoteHeartbeat() {
         long nowSec = System.currentTimeMillis() / 1000L;
         String docKey = !selfUuidNoDash.isEmpty() ? selfUuidNoDash : ("n_" + normalizeName(selfName));
         if (docKey.isEmpty()) return;
 
         if (!PRESENCE_API_URL.isEmpty()) {
-            String json = "{\"uuid\":\"" + escapeJson(selfUuidNoDash)
-                    + "\",\"name\":\"" + escapeJson(selfName)
-                    + "\",\"pro\":" + selfPremium
-                    + ",\"style\":" + selfStyle
-                    + ",\"color\":" + (selfColor & 0xFFFFFF)
-                    + ",\"tag\":\"" + escapeJson(selfTag)
-                    + "\",\"server\":\"" + escapeJson(currentServerKey)
-                    + "\",\"ts\":" + nowSec + "}";
+            String wireUuid = formatWireUuid(selfRawUuid, selfUuidNoDash);
+            if (wireUuid.isEmpty()) return;
+            String json = "{\"uuid\":\"" + escapeJson(wireUuid)
+                    + "\",\"is_pro\":" + selfPremium
+                    + ",\"online\":true}";
             httpRequest(PRESENCE_API_URL, "POST", json);
             return;
         }
@@ -591,21 +677,56 @@ public final class LowCorePresence {
         long cutoffSec = (nowMs / 1000L) - 160L;
 
         if (!PRESENCE_API_URL.isEmpty()) {
-            String sep = PRESENCE_API_URL.contains("?") ? "&" : "?";
-            String body = httpRequest(PRESENCE_API_URL + sep + "server=" + escapeUrl(currentServerKey), "GET", null);
+            String body = httpRequest(PRESENCE_API_URL, "GET", null);
             if (body != null && !body.isEmpty()) {
-                Matcher m = JSON_OBJ_PATTERN.matcher(body);
+                Matcher playersMatcher = JSON_PLAYERS_ARRAY_PATTERN.matcher(body);
+                boolean hasPlayersArray = playersMatcher.find();
+                String scanTarget = hasPlayersArray ? playersMatcher.group(1) : body;
+
+                Set<String> seenRemoteUuids = new HashSet<>();
+                Matcher m = JSON_OBJ_PATTERN.matcher(scanTarget);
                 while (m.find()) {
                     String obj = m.group();
+                    if (obj.contains("\"online\"") && !extractJsonBool(obj, "online")) {
+                        continue;
+                    }
                     String uuid = normalizeUuid(extractJsonString(obj, "uuid"));
                     String name = extractJsonString(obj, "name");
-                    long ts = extractJsonLong(obj, "ts", nowMs / 1000L);
-                    if ((uuid.isEmpty() && name.isEmpty()) || ts < cutoffSec) continue;
-                    boolean pro = extractJsonBool(obj, "pro");
+                    if (uuid.isEmpty() && name.isEmpty()) continue;
+                    if (obj.contains("\"ts\"")) {
+                        long ts = extractJsonLong(obj, "ts", nowMs / 1000L);
+                        if (ts > 0L && ts < cutoffSec) continue;
+                    }
+                    boolean pro = obj.contains("\"is_pro\"")
+                            ? extractJsonBool(obj, "is_pro")
+                            : extractJsonBool(obj, "pro");
                     int style = (int) extractJsonLong(obj, "style", STYLE_AUTO);
                     int color = (int) extractJsonLong(obj, "color", 0xFFFF6B35);
                     String tag = safeTag(extractJsonString(obj, "tag"));
-                    registerPeer(new PeerBadge(uuid, name, pro, style, color, tag, nowMs + PEER_TTL_MS));
+                    boolean isSelf = !uuid.isEmpty() && uuid.equals(selfUuidNoDash);
+                    if (isSelf) continue;
+                    registerPeer(new PeerBadge(uuid, name, pro, style, color, tag, nowMs + PEER_TTL_MS), null, false);
+                    if (!uuid.isEmpty()) {
+                        seenRemoteUuids.add(uuid);
+                    }
+                }
+
+                if (hasPlayersArray) {
+                    for (String prev : REMOTE_API_UUIDS) {
+                        if (!seenRemoteUuids.contains(prev) && !prev.equals(selfUuidNoDash)) {
+                            PeerBadge removed = BY_UUID.remove(prev);
+                            if (removed != null && !removed.username.isEmpty()) {
+                                BY_NAME.remove(normalizeName(removed.username));
+                            }
+                            UUID parsed = parseUuidNoDash(prev);
+                            if (parsed != null) {
+                                BY_RAW_UUID.remove(parsed);
+                            }
+                        }
+                    }
+                    REMOTE_API_UUIDS.clear();
+                    REMOTE_API_UUIDS.addAll(seenRemoteUuids);
+                    pruneExpired();
                 }
             }
             return;
@@ -634,11 +755,15 @@ public final class LowCorePresence {
     }
 
     private static String httpRequest(String rawUrl, String method, String jsonBody) {
+        return httpRequest(rawUrl, method, jsonBody, 3000, 4000);
+    }
+
+    private static String httpRequest(String rawUrl, String method, String jsonBody, int connectTimeoutMs, int readTimeoutMs) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) URI.create(rawUrl).toURL().openConnection();
-            conn.setConnectTimeout(3000);
-            conn.setReadTimeout(4000);
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
             conn.setRequestProperty("User-Agent", "LowCoreClient/2.0");
             if ("PATCH".equals(method)) {
                 conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
