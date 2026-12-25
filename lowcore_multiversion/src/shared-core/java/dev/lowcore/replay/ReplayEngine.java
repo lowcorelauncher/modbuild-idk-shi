@@ -176,7 +176,7 @@ public final class ReplayEngine {
     private static volatile int activeMeasuredFps = 0;
     private static volatile String activeVideoFormat = "mp4";
     private static volatile boolean activeRecordAudio = true;
-    private static volatile String activeAudioSource = "mic";
+    private static volatile String activeAudioSource = "both";
     private static volatile int activeAudioBitrate = 192;
     private static volatile boolean audioCaptureActive = false;
     private static volatile int capturedAudioSampleRate = 44100;
@@ -190,6 +190,13 @@ public final class ReplayEngine {
     private static volatile boolean prefShowFps = true;
     private static volatile boolean prefShowSize = true;
     private static volatile boolean prefShowStats = false;
+
+    // Recorder Audio & QoL preferences
+    private static volatile boolean prefMuteGameplay = false;
+    private static volatile boolean prefMuteMic = false;
+    private static volatile boolean prefShowLowCoreHudInRecording = true;
+    private static volatile boolean prefAutoStopOnDisconnect = true;
+    private static volatile boolean prefPauseWhenUnfocused = true;
 
     private static Thread writerThread;
     private static Thread audioThread;
@@ -244,6 +251,62 @@ public final class ReplayEngine {
 
     public static boolean indicatorShowStats() {
         return prefShowStats;
+    }
+
+    public static void updateRecorderQolPrefs(boolean muteGameplay, boolean muteMic,
+                                              boolean showLowCoreHudInRec,
+                                              boolean autoStopOnDisconnect,
+                                              boolean pauseWhenUnfocused) {
+        prefMuteGameplay = muteGameplay;
+        prefMuteMic = muteMic;
+        prefShowLowCoreHudInRecording = showLowCoreHudInRec;
+        prefAutoStopOnDisconnect = autoStopOnDisconnect;
+        prefPauseWhenUnfocused = pauseWhenUnfocused;
+    }
+
+    public static boolean muteGameplay() {
+        return prefMuteGameplay;
+    }
+
+    public static boolean muteMic() {
+        return prefMuteMic;
+    }
+
+    public static boolean showLowCoreHudInRecording() {
+        return prefShowLowCoreHudInRecording;
+    }
+
+    public static boolean autoStopOnDisconnect() {
+        return prefAutoStopOnDisconnect;
+    }
+
+    public static boolean pauseWhenUnfocused() {
+        return prefPauseWhenUnfocused;
+    }
+
+    public static String normalizeAudioSource(String raw) {
+        if (raw == null || raw.isBlank()) return "both";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (s.equals("muted") || s.equals("none") || s.equals("off") || s.contains("mute")) return "muted";
+        if (s.equals("both") || s.contains("+") || (s.contains("mic") && (s.contains("game") || s.contains("sys") || s.contains("desk")))) {
+            return "both";
+        }
+        if (s.equals("system") || s.contains("game") || s.contains("desk") || s.contains("sys")) return "system";
+        if (s.equals("mic") || s.contains("micro")) return "mic";
+        return "both";
+    }
+
+    private static String resolveEffectiveAudioSource(String rawSource, boolean muteGame, boolean muteMicFlag) {
+        String base = normalizeAudioSource(rawSource);
+        if (base.equals("muted")) return "muted";
+        boolean wantSys = base.equals("system") || base.equals("both");
+        boolean wantMic = base.equals("mic") || base.equals("both");
+        if (muteGame) wantSys = false;
+        if (muteMicFlag) wantMic = false;
+        if (wantSys && wantMic) return "both";
+        if (wantSys) return "system";
+        if (wantMic) return "mic";
+        return "muted";
     }
 
     public static boolean isRecording() {
@@ -393,9 +456,7 @@ public final class ReplayEngine {
             int clampedQual = Math.max(50, Math.min(96, qualityPct));
             String normFmt = (videoFormat == null ? "mp4" : videoFormat.trim().toLowerCase(Locale.ROOT));
             if (!normFmt.equals("avi") && !normFmt.equals("mkv")) normFmt = "mp4";
-            String normSrc = (audioSource == null ? "mic" : audioSource.trim().toLowerCase(Locale.ROOT));
-            if (normSrc.equals("none") || normSrc.equals("off")) normSrc = "muted";
-            if (!normSrc.equals("system") && !normSrc.equals("both") && !normSrc.equals("muted")) normSrc = "mic";
+            String normSrc = resolveEffectiveAudioSource(audioSource, prefMuteGameplay, prefMuteMic);
             boolean wantAudio = recordAudio && !normSrc.equals("muted");
             int clampedBitrate = Math.max(96, Math.min(320, audioBitrate));
 

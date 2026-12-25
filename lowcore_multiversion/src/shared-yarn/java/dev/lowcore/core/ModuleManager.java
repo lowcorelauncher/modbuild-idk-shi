@@ -2,6 +2,8 @@ package dev.lowcore.core;
 
 import dev.lowcore.gui.GuiUtil;
 import dev.lowcore.gui.ScreenWatermark;
+import dev.lowcore.replay.ReplayEngine;
+import dev.lowcore.replay.VideoScreenCapture;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
@@ -159,8 +161,11 @@ public final class ModuleManager {
         MinecraftClient client = MinecraftClient.getInstance();
         if (client.options.hudHidden || client.currentScreen != null) return;
 
-        // Low Health Alert smooth pulsing edge glow (full-screen overlay, no panel)
-        Modules.renderFullScreenEffects(context, client);
+        boolean hideLowCoreHudForRec = ReplayEngine.isRecording() && !ReplayEngine.showLowCoreHudInRecording();
+        if (!hideLowCoreHudForRec) {
+            // Low Health Alert smooth pulsing edge glow (full-screen overlay, no panel)
+            Modules.renderFullScreenEffects(context, client);
+        }
 
         long now = System.currentTimeMillis();
         boolean doMeasure = (now - lastHudMeasureMs) >= 200L;
@@ -171,13 +176,14 @@ public final class ModuleManager {
         for (int i = 0, n = HUD_MODULES.size(); i < n; i++) {
             Module m = HUD_MODULES.get(i);
             if (!m.enabled) continue;
+            if (hideLowCoreHudForRec && !("replay_recorder".equals(m.id) && VideoScreenCapture.isNonGlRendererActive())) continue;
             if (!m.shouldRenderHud(client)) continue;
             if (doMeasure || m.hudWidth <= 0) m.measureHud(client);
             int rx = m.resolvedX(sw);
             int ry = m.resolvedY(sh);
             drawHudModule(context, m, rx, ry, m.scale, m.hudPanel, false);
         }
-        if (!ConfigManager.hasSeenWelcomeHint()) {
+        if (!hideLowCoreHudForRec && !ConfigManager.hasSeenWelcomeHint()) {
             ScreenWatermark.renderFirstLaunchHint(context, sw, sh, true);
         }
     }

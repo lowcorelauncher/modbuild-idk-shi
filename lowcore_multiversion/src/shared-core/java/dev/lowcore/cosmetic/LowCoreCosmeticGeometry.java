@@ -40,33 +40,45 @@ public final class LowCoreCosmeticGeometry {
         }
     }
 
-    // --- 1) Halo (segmented glowing ring + orbiting star sparkles) ---
+    // --- 1) Halo (seamless watertight 16-segment glowing ring + orbiting star sparkles) ---
     private static void buildHalo(double timeSec, QuadConsumer out) {
         double phase = timeSec * 2.0;
         float bobPx = (float) (Math.sin(phase * 1.6) * 0.25);
         float spin = (float) ((phase * 0.35) % (Math.PI * 2.0));
-        float ringR = 4.65f;
-        int segs = 8;
+        float rIn = 4.10f;
+        float rOut = 5.10f;
+        float yTop = -2.85f + bobPx;
+        float yBot = -1.95f + bobPx;
+        int segs = 16;
 
         for (int i = 0; i < segs; i++) {
-            double angM = ((i + 0.5) / segs) * Math.PI * 2.0 + spin;
-            float segLen = (float) (2.0 * ringR * Math.tan(Math.PI / segs) * 0.96);
-            float cx = (float) (Math.cos(angM) * ringR);
-            float cz = (float) (Math.sin(angM) * ringR);
-            float yaw = (float) (-angM + Math.PI * 0.5);
-            addBoxPx(cx, -2.75f + bobPx + 0.36f, cz,
-                    segLen * 0.5f, 0.36f, 0.45f,
-                    yaw, 0f, 0f,
-                    CosmeticTextureAtlas.UV_HALO_SEG, CosmeticTextureAtlas.UV_HALO_SEG,
-                    0xFFFFFFFF, 0xFFECECEC, out);
+            double a0 = (i / (double) segs) * Math.PI * 2.0 + spin;
+            double a1 = ((i + 1) / (double) segs) * Math.PI * 2.0 + spin;
+            float c0 = (float) Math.cos(a0), s0 = (float) Math.sin(a0);
+            float c1 = (float) Math.cos(a1), s1 = (float) Math.sin(a1);
+
+            float[] o0Top = px(c0 * rOut, yTop, s0 * rOut);
+            float[] o1Top = px(c1 * rOut, yTop, s1 * rOut);
+            float[] o1Bot = px(c1 * rOut, yBot, s1 * rOut);
+            float[] o0Bot = px(c0 * rOut, yBot, s0 * rOut);
+
+            float[] i0Top = px(c0 * rIn, yTop, s0 * rIn);
+            float[] i1Top = px(c1 * rIn, yTop, s1 * rIn);
+            float[] i1Bot = px(c1 * rIn, yBot, s1 * rIn);
+            float[] i0Bot = px(c0 * rIn, yBot, s0 * rIn);
+
+            emitDoubleQuad(o0Top, o1Top, o1Bot, o0Bot, CosmeticTextureAtlas.UV_HALO_SEG, 0xFFFFFFFF, 0xFFEFEFEF, out);
+            emitDoubleQuad(i1Top, i0Top, i0Bot, i1Bot, CosmeticTextureAtlas.UV_HALO_SEG, 0xFFF5F5F5, 0xFFE5E5E5, out);
+            emitDoubleQuad(i0Top, i1Top, o1Top, o0Top, CosmeticTextureAtlas.UV_HALO_SEG, 0xFFFFFFFF, 0xFFFFFFFF, out);
+            emitDoubleQuad(o0Bot, o1Bot, i1Bot, i0Bot, CosmeticTextureAtlas.UV_HALO_SEG, 0xFFE4E4E4, 0xFFDCDCDC, out);
         }
 
         for (int i = 0; i < 4; i++) {
             double angS = (i / 4.0) * Math.PI * 2.0 - spin * 1.4;
-            float sx = (float) (Math.cos(angS) * 5.7);
-            float sz = (float) (Math.sin(angS) * 5.7);
-            float sy = (float) (-2.45 + bobPx + Math.sin(phase * 2.2 + i) * 0.38);
-            emitCrossSparklePx(sx, sy, sz, 0.70f, CosmeticTextureAtlas.UV_HALO_SPARK, out);
+            float sx = (float) (Math.cos(angS) * 5.95);
+            float sz = (float) (Math.sin(angS) * 5.95);
+            float sy = (float) (-2.40 + bobPx + Math.sin(phase * 2.2 + i) * 0.30);
+            emitCrossSparklePx(sx, sy, sz, 0.55f, CosmeticTextureAtlas.UV_HALO_SPARK, out);
         }
     }
 

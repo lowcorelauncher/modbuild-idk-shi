@@ -789,10 +789,20 @@ public final class Modules {
         replayMod.add(Setting.mode("videoFormat", "Output Format", 0,
                 "MP4", "AVI", "MKV"));
         replayMod.add(Setting.bool("recordAudio", "Record Audio", true));
-        replayMod.add(Setting.mode("audioSource", "Audio Source", 0,
-                "Mic", "System", "Both", "Muted"));
+        replayMod.add(Setting.mode("audioSource", "Audio Source", 2,
+                "Mic Only", "Game Only", "Game + Mic", "Muted"));
+        replayMod.add(Setting.bool("muteGameplay", "Mute Gameplay Audio", false)
+                .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
+        replayMod.add(Setting.bool("muteMic", "Mute Microphone", false)
+                .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
         replayMod.add(Setting.mode("audioBitrate", "Audio Bitrate", 1,
                 "128k", "192k", "256k", "320k"));
+        replayMod.add(Setting.bool("recordLowCoreHud", "Show LowCore HUD in Rec", true)
+                .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
+        replayMod.add(Setting.bool("autoStopOnDisconnect", "Auto-Stop on Disconnect", true)
+                .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
+        replayMod.add(Setting.bool("pauseWhenUnfocused", "Pause When Alt-Tabbed", true)
+                .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
         replayMod.add(Setting.bool("showIndicator", "Unrecorded REC Indicator", true)
                 .onChange(s -> ConfigManager.pushRecorderModuleToEngine()));
         replayMod.add(Setting.mode("indicatorPos", "Indicator Position", 0,

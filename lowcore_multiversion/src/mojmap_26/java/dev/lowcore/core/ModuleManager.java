@@ -3,6 +3,8 @@ package dev.lowcore.core;
 import dev.lowcore.client.VersionScreenBridge;
 import dev.lowcore.gui.GuiUtil;
 import dev.lowcore.gui.ScreenWatermark;
+import dev.lowcore.replay.ReplayEngine;
+import dev.lowcore.replay.VideoScreenCapture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -159,7 +161,10 @@ public final class ModuleManager {
         Minecraft client = Minecraft.getInstance();
         if (VersionScreenBridge.isHudHidden(client) || VersionScreenBridge.get(client) != null) return;
 
-        Modules.renderFullScreenEffects(graphics, client);
+        boolean hideLowCoreHudForRec = ReplayEngine.isRecording() && !ReplayEngine.showLowCoreHudInRecording();
+        if (!hideLowCoreHudForRec) {
+            Modules.renderFullScreenEffects(graphics, client);
+        }
 
         long now = System.currentTimeMillis();
         boolean doMeasure = (now - lastHudMeasureMs) >= 200L;
@@ -170,13 +175,14 @@ public final class ModuleManager {
         for (int i = 0, n = HUD_MODULES.size(); i < n; i++) {
             Module m = HUD_MODULES.get(i);
             if (!m.enabled) continue;
+            if (hideLowCoreHudForRec && !("replay_recorder".equals(m.id) && VideoScreenCapture.isNonGlRendererActive())) continue;
             if (!m.shouldRenderHud(client)) continue;
             if (doMeasure || m.hudWidth <= 0) m.measureHud(client);
             int rx = m.resolvedX(sw);
             int ry = m.resolvedY(sh);
             drawHudModule(graphics, m, rx, ry, m.scale, m.hudPanel, false);
         }
-        if (!ConfigManager.hasSeenWelcomeHint()) {
+        if (!hideLowCoreHudForRec && !ConfigManager.hasSeenWelcomeHint()) {
             ScreenWatermark.renderFirstLaunchHint(graphics, sw, sh, true);
         }
     }

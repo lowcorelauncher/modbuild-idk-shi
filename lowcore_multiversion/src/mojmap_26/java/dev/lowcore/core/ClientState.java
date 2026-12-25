@@ -330,7 +330,7 @@ public final class ClientState {
         VersionCosmeticBridge.tick(client);
 
         if (client.player == null || client.level == null) {
-            if (ReplayEngine.isRecording()) {
+            if (ReplayEngine.isRecording() && ReplayEngine.autoStopOnDisconnect()) {
                 ReplayEngine.stopRecording();
             }
             lastHealth = -1f;
@@ -480,7 +480,7 @@ public final class ClientState {
         int quality = qualStr.startsWith("Ultra") ? 95 : (qualStr.startsWith("High") ? 88 : (qualStr.startsWith("Light") ? 65 : 78));
         String fmtStr = (rep != null && rep.setting("videoFormat") != null) ? rep.setting("videoFormat").getMode() : "MP4";
         boolean recAudio = rep == null || rep.setting("recordAudio") == null || rep.bool("recordAudio");
-        String audioSrc = (rep != null && rep.setting("audioSource") != null) ? rep.setting("audioSource").getMode() : "Mic";
+        String audioSrc = (rep != null && rep.setting("audioSource") != null) ? rep.setting("audioSource").getMode() : "Game + Mic";
         String audioBrStr = (rep != null && rep.setting("audioBitrate") != null) ? rep.setting("audioBitrate").getMode() : "192k";
         int audioBitrate = audioBrStr.startsWith("320") ? 320 : (audioBrStr.startsWith("256") ? 256 : (audioBrStr.startsWith("128") ? 128 : 192));
         String worldName = mc.isLocalServer() ? "Singleplayer"

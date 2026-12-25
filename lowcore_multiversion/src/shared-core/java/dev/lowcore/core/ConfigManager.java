@@ -1006,17 +1006,38 @@ public final class ConfigManager {
                         if (s != null) s.setValue(root.get("recordAudio").getAsBoolean());
                     }
                     if (root.has("audioSource") && root.get("audioSource").isJsonPrimitive()) {
-                        String src = root.get("audioSource").getAsString().trim().toLowerCase(java.util.Locale.ROOT);
+                        String norm = ReplayEngine.normalizeAudioSource(root.get("audioSource").getAsString());
                         Setting s = rep.setting("audioSource");
                         if (s != null) {
-                            String mode = switch (src) {
-                                case "system" -> "System";
-                                case "both" -> "Both";
-                                case "muted", "none", "off" -> "Muted";
-                                default -> "Mic";
+                            String mode = switch (norm) {
+                                case "system" -> "Game Only";
+                                case "mic" -> "Mic Only";
+                                case "muted" -> "Muted";
+                                default -> "Game + Mic";
                             };
                             s.setValue(mode);
                         }
+                    }
+                    if (root.has("muteGameplay") && root.get("muteGameplay").isJsonPrimitive()) {
+                        Setting s = rep.setting("muteGameplay");
+                        if (s != null) s.setValue(root.get("muteGameplay").getAsBoolean());
+                    }
+                    if (root.has("muteMic") && root.get("muteMic").isJsonPrimitive()) {
+                        Setting s = rep.setting("muteMic");
+                        if (s != null) s.setValue(root.get("muteMic").getAsBoolean());
+                    }
+                    if ((root.has("recordLowCoreHud") && root.get("recordLowCoreHud").isJsonPrimitive())
+                            || (root.has("showHudInRecording") && root.get("showHudInRecording").isJsonPrimitive())) {
+                        Setting s = rep.setting("recordLowCoreHud");
+                        if (s != null) s.setValue(readJsonBool(root, "recordLowCoreHud", "showHudInRecording", true));
+                    }
+                    if (root.has("autoStopOnDisconnect") && root.get("autoStopOnDisconnect").isJsonPrimitive()) {
+                        Setting s = rep.setting("autoStopOnDisconnect");
+                        if (s != null) s.setValue(root.get("autoStopOnDisconnect").getAsBoolean());
+                    }
+                    if (root.has("pauseWhenUnfocused") && root.get("pauseWhenUnfocused").isJsonPrimitive()) {
+                        Setting s = rep.setting("pauseWhenUnfocused");
+                        if (s != null) s.setValue(root.get("pauseWhenUnfocused").getAsBoolean());
                     }
                     if (root.has("audioBitrate") && root.get("audioBitrate").isJsonPrimitive()) {
                         int kbps = 192;
@@ -1060,6 +1081,12 @@ public final class ConfigManager {
             boolean showSize = rep.setting("showSize") == null || rep.bool("showSize");
             boolean showStats = rep.setting("showStats") != null && rep.bool("showStats");
             ReplayEngine.updateIndicatorPrefs(showInd, posMode, styleMode, showTimer, showFps, showSize, showStats);
+            boolean muteGame = rep.setting("muteGameplay") != null && rep.bool("muteGameplay");
+            boolean muteMic = rep.setting("muteMic") != null && rep.bool("muteMic");
+            boolean showHudInRec = rep.setting("recordLowCoreHud") == null || rep.bool("recordLowCoreHud");
+            boolean autoStopDisc = rep.setting("autoStopOnDisconnect") == null || rep.bool("autoStopOnDisconnect");
+            boolean pauseUnfocused = rep.setting("pauseWhenUnfocused") == null || rep.bool("pauseWhenUnfocused");
+            ReplayEngine.updateRecorderQolPrefs(muteGame, muteMic, showHudInRec, autoStopDisc, pauseUnfocused);
         } catch (Throwable ignored) {
         }
     }

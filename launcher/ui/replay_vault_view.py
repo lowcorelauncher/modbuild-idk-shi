@@ -87,8 +87,13 @@ DEFAULT_RECORDER_SETTINGS: Dict[str, Any] = {
     "video_format": "mp4",      # mp4, avi, mkv
     "export_mp4": True,         # Derived compatibility flag (True when format != avi)
     "audio_enabled": True,      # Capture audio track alongside gameplay video
-    "audio_source": "mic",      # mic, system, both, none
+    "audio_source": "both",     # both, system, mic, muted
     "audio_bitrate": 192,       # 128, 192, 256, 320 kbps
+    "mute_gameplay": False,     # Quickly mute Minecraft/desktop gameplay audio
+    "mute_mic": False,          # Quickly mute microphone input
+    "record_lowcore_hud": True, # Include LowCore HUD modules in recordings
+    "auto_stop_on_disconnect": True,  # Finalize clip on world/server leave
+    "pause_when_unfocused": True,     # Skip capture frames while Alt-Tabbed (great for VulkanMod)
     "auto_record": False,       # In-game auto-record on world join
     "show_indicator": True,     # Show unrecorded in-game live REC indicator
     "indicator_pos": "top_right",   # top_right, top_left, bottom_right, bottom_left
@@ -132,16 +137,24 @@ def normalize_recorder_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]
     s["video_format"] = fmt
     s["export_mp4"] = (fmt != "avi")
 
-    audio_src = str(s.get("audio_source") or "mic").strip().lower()
-    if audio_src not in ("mic", "system", "both", "none"):
-        audio_src = "mic"
+    audio_src = str(s.get("audio_source") or "both").strip().lower()
+    if audio_src == "none":
+        audio_src = "muted"
+    if audio_src not in ("mic", "system", "both", "muted"):
+        audio_src = "both"
     s["audio_source"] = audio_src
-    s["audio_enabled"] = bool(s.get("audio_enabled", True)) and (audio_src != "none")
+    s["audio_enabled"] = bool(s.get("audio_enabled", True)) and (audio_src != "muted")
     try:
         abit = int(s.get("audio_bitrate", 192))
     except Exception:
         abit = 192
     s["audio_bitrate"] = min((128, 192, 256, 320), key=lambda x: abs(x - abit))
+
+    s["mute_gameplay"] = bool(s.get("mute_gameplay", False))
+    s["mute_mic"] = bool(s.get("mute_mic", False))
+    s["record_lowcore_hud"] = bool(s.get("record_lowcore_hud", True))
+    s["auto_stop_on_disconnect"] = bool(s.get("auto_stop_on_disconnect", True))
+    s["pause_when_unfocused"] = bool(s.get("pause_when_unfocused", True))
 
     s["auto_record"] = bool(s.get("auto_record", False))
     s["show_indicator"] = bool(s.get("show_indicator", True))
@@ -165,8 +178,13 @@ def sync_recorder_settings_to_instances(settings: Dict[str, Any], instances: Lis
         "quality": clean["quality"],
         "videoFormat": clean["video_format"].upper(),
         "recordAudio": clean["audio_enabled"],
-        "audioSource": clean["audio_source"] if clean["audio_enabled"] else "none",
+        "audioSource": clean["audio_source"] if clean["audio_enabled"] else "muted",
         "audioBitrate": clean["audio_bitrate"],
+        "muteGameplay": clean["mute_gameplay"],
+        "muteMic": clean["mute_mic"],
+        "recordLowCoreHud": clean["record_lowcore_hud"],
+        "autoStopOnDisconnect": clean["auto_stop_on_disconnect"],
+        "pauseWhenUnfocused": clean["pause_when_unfocused"],
         "autoRecord": clean["auto_record"],
         "showIndicator": clean["show_indicator"],
         "indicatorPos": clean["indicator_pos"],
@@ -1285,10 +1303,10 @@ class ReplayVaultView(QWidget):
         ])
 
         self.dd_audio_src = _add_opt_dd(1, 0, "AUDIO SOURCE", [
-            ("Microphone", "mic"),
-            ("Desktop Audio", "system"),
-            ("Mic + Desktop", "both"),
-            ("Muted (Video Only)", "none"),
+            ("Game + Mic (Default)", "both"),
+            ("Game Audio Only", "system"),
+            ("Mic Only (Mute Game)", "mic"),
+            ("Muted (Video Only)", "muted"),
         ])
         self.dd_audio_bitrate = _add_opt_dd(1, 1, "AUDIO BITRATE", [
             ("128 kbps (Compact)", 128),
@@ -1321,18 +1339,24 @@ class ReplayVaultView(QWidget):
             return sw
 
         self.sw_audio_enabled = _make_switch(0, 0, "Record Audio")
-        self.sw_auto_rec = _make_switch(0, 1, "In-Game Auto-Record")
-        self.sw_show_ind = _make_switch(0, 2, "Unrecorded REC HUD")
-        self.sw_ind_timer = _make_switch(0, 3, "HUD Timer")
+        self.sw_mute_gameplay = _make_switch(0, 1, "Mute Gameplay Audio")
+        self.sw_mute_mic = _make_switch(0, 2, "Mute Microphone")
+        self.sw_rec_lowcore_hud = _make_switch(0, 3, "Show LowCore HUD in Rec")
 
-        self.sw_ind_fps = _make_switch(1, 0, "HUD FPS")
-        self.sw_ind_size = _make_switch(1, 1, "HUD Size / Frames")
-        self.sw_ind_stats = _make_switch(1, 2, "HUD Dropped Stats")
+        self.sw_auto_rec = _make_switch(1, 0, "In-Game Auto-Record")
+        self.sw_auto_stop_disc = _make_switch(1, 1, "Auto-Stop on Disconnect")
+        self.sw_pause_unfocused = _make_switch(1, 2, "Pause When Alt-Tabbed")
+        self.sw_show_ind = _make_switch(1, 3, "Unrecorded REC HUD")
+
+        self.sw_ind_timer = _make_switch(2, 0, "HUD Timer")
+        self.sw_ind_fps = _make_switch(2, 1, "HUD FPS")
+        self.sw_ind_size = _make_switch(2, 2, "HUD Size / Frames")
+        self.sw_ind_stats = _make_switch(2, 3, "HUD Dropped Stats")
         oc_l.addLayout(sw_grid)
 
         self._opts_hint = QLabel(
             "Settings sync automatically to Minecraft (config/lowcore_recorder.json). "
-            "Recording runs exclusively in-game with optional audio and an unrecorded REC indicator HUD."
+            "Records gameplay + mic by default (VulkanMod uses windowed/borderless capture; Alt-Tab pause keeps your desktop out of clips)."
         )
         self._opts_hint.setWordWrap(True)
         self._opts_hint.setFont(_rfont(8, 500))
@@ -1516,6 +1540,11 @@ class ReplayVaultView(QWidget):
                 if idx >= 0:
                     dd.setCurrentIndex(idx)
             self.sw_audio_enabled.setChecked(bool(s["audio_enabled"]))
+            self.sw_mute_gameplay.setChecked(bool(s["mute_gameplay"]))
+            self.sw_mute_mic.setChecked(bool(s["mute_mic"]))
+            self.sw_rec_lowcore_hud.setChecked(bool(s["record_lowcore_hud"]))
+            self.sw_auto_stop_disc.setChecked(bool(s["auto_stop_on_disconnect"]))
+            self.sw_pause_unfocused.setChecked(bool(s["pause_when_unfocused"]))
             self.sw_show_ind.setChecked(bool(s["show_indicator"]))
             self.sw_ind_timer.setChecked(bool(s["show_timer"]))
             self.sw_ind_fps.setChecked(bool(s["show_fps"]))
@@ -1531,19 +1560,21 @@ class ReplayVaultView(QWidget):
     def _on_recorder_option_changed(self) -> None:
         if self._syncing_opts:
             return
-        audio_src = str(self.dd_audio_src.currentData() or "mic")
+        audio_src = str(self.dd_audio_src.currentData() or "both")
+        if audio_src == "none":
+            audio_src = "muted"
         audio_on = self.sw_audio_enabled.isChecked()
-        if not audio_on and audio_src != "none":
+        if not audio_on and audio_src != "muted":
             pass
-        elif audio_src == "none" and audio_on and self.sender() is self.dd_audio_src:
+        elif audio_src == "muted" and audio_on and self.sender() is self.dd_audio_src:
             audio_on = False
             self._syncing_opts = True
             self.sw_audio_enabled.setChecked(False)
             self._syncing_opts = False
-        elif audio_src == "none" and audio_on and self.sender() is self.sw_audio_enabled:
-            audio_src = "mic"
+        elif audio_src == "muted" and audio_on and self.sender() is self.sw_audio_enabled:
+            audio_src = "both"
             self._syncing_opts = True
-            idx = self.dd_audio_src.findData("mic")
+            idx = self.dd_audio_src.findData("both")
             if idx >= 0:
                 self.dd_audio_src.setCurrentIndex(idx)
             self._syncing_opts = False
@@ -1556,6 +1587,11 @@ class ReplayVaultView(QWidget):
             "audio_enabled": audio_on,
             "audio_source": audio_src,
             "audio_bitrate": self.dd_audio_bitrate.currentData(),
+            "mute_gameplay": self.sw_mute_gameplay.isChecked(),
+            "mute_mic": self.sw_mute_mic.isChecked(),
+            "record_lowcore_hud": self.sw_rec_lowcore_hud.isChecked(),
+            "auto_stop_on_disconnect": self.sw_auto_stop_disc.isChecked(),
+            "pause_when_unfocused": self.sw_pause_unfocused.isChecked(),
             "indicator_pos": self.dd_ind_pos.currentData(),
             "indicator_style": self.dd_ind_style.currentData(),
             "show_indicator": self.sw_show_ind.isChecked(),

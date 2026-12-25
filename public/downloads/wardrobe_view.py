@@ -2620,32 +2620,39 @@ class SkinStageWidget(QWidget):
                 h_seg = cos_tex["halo_seg"]
                 bob_h = math.sin(phase * 1.6) * 0.25
                 spin_h = (phase * 0.35) % math.tau
-                ring_r = 4.65
-                segs = 8
+                r_in = 4.10
+                r_out = 5.10
+                y_top = -2.85 + bob_h
+                y_bot = -1.95 + bob_h
+                segs = 16
                 for idx_h in range(segs):
-                    ang_m = ((idx_h + 0.5) / segs) * math.tau + spin_h
-                    seg_len = 2.0 * ring_r * math.tan(math.pi / segs) * 0.96
-                    cx_h = math.cos(ang_m) * ring_r
-                    cz_h = math.sin(ang_m) * ring_r
-                    _add_tex_cuboid(
-                        cx_h - seg_len * 0.5, -2.75 + bob_h, cz_h - 0.45,
-                        seg_len, 0.72, 0.90,
-                        {"all": h_seg},
-                        layer_bias=3,
-                        tilt_x_deg=head_nod, pivot=head_pivot,
-                        yaw_y_deg=-math.degrees(ang_m) + 90.0, yaw_pivot=(cx_h, -2.4, cz_h),
-                    )
+                    a0 = (idx_h / float(segs)) * math.tau + spin_h
+                    a1 = ((idx_h + 1) / float(segs)) * math.tau + spin_h
+                    c0, s0 = math.cos(a0), math.sin(a0)
+                    c1, s1 = math.cos(a1), math.sin(a1)
+                    o0_t = (c0 * r_out, y_top, s0 * r_out)
+                    o1_t = (c1 * r_out, y_top, s1 * r_out)
+                    o1_b = (c1 * r_out, y_bot, s1 * r_out)
+                    o0_b = (c0 * r_out, y_bot, s0 * r_out)
+                    i0_t = (c0 * r_in, y_top, s0 * r_in)
+                    i1_t = (c1 * r_in, y_top, s1 * r_in)
+                    i1_b = (c1 * r_in, y_bot, s1 * r_in)
+                    i0_b = (c0 * r_in, y_bot, s0 * r_in)
+                    _add_double_quad([o0_t, o1_t, o1_b, o0_b], h_seg, h_seg, layer_bias=3, tilt_x_deg=head_nod, pivot=head_pivot, is_cutout=False)
+                    _add_double_quad([i1_t, i0_t, i0_b, i1_b], h_seg, h_seg, layer_bias=3, tilt_x_deg=head_nod, pivot=head_pivot, is_cutout=False)
+                    _add_double_quad([i0_t, i1_t, o1_t, o0_t], h_seg, h_seg, layer_bias=3, tilt_x_deg=head_nod, pivot=head_pivot, is_cutout=False)
+                    _add_double_quad([o0_b, o1_b, i1_b, i0_b], h_seg, h_seg, layer_bias=3, tilt_x_deg=head_nod, pivot=head_pivot, is_cutout=False)
                 h_spk = cos_tex["halo_spark"]
                 for idx_s in range(4):
                     ang_s = (idx_s / 4.0) * math.tau - spin_h * 1.4
-                    sx_s = math.cos(ang_s) * 5.7
-                    sz_s = math.sin(ang_s) * 5.7
-                    sy_s = -2.45 + bob_h + math.sin(phase * 2.2 + idx_s) * 0.38
+                    sx_s = math.cos(ang_s) * 5.95
+                    sz_s = math.sin(ang_s) * 5.95
+                    sy_s = -2.40 + bob_h + math.sin(phase * 2.2 + idx_s) * 0.30
                     pts_s = [
-                        _rot_pt_pivot(sx_s - 0.7, sy_s - 0.7, sz_s, head_nod, 0.0, head_pivot),
-                        _rot_pt_pivot(sx_s + 0.7, sy_s - 0.7, sz_s, head_nod, 0.0, head_pivot),
-                        _rot_pt_pivot(sx_s + 0.7, sy_s + 0.7, sz_s, head_nod, 0.0, head_pivot),
-                        _rot_pt_pivot(sx_s - 0.7, sy_s + 0.7, sz_s, head_nod, 0.0, head_pivot),
+                        _rot_pt_pivot(sx_s - 0.55, sy_s - 0.55, sz_s, head_nod, 0.0, head_pivot),
+                        _rot_pt_pivot(sx_s + 0.55, sy_s - 0.55, sz_s, head_nod, 0.0, head_pivot),
+                        _rot_pt_pivot(sx_s + 0.55, sy_s + 0.55, sz_s, head_nod, 0.0, head_pivot),
+                        _rot_pt_pivot(sx_s - 0.55, sy_s + 0.55, sz_s, head_nod, 0.0, head_pivot),
                     ]
                     _add_double_quad(pts_s, h_spk, h_spk, layer_bias=4, is_cutout=True)
 
@@ -2970,7 +2977,17 @@ class SkinStageWidget(QWidget):
                 for sx in (-4, -1, 2):
                     p.drawImage(QRect(cx + sx * px, top_y - int(3.2 * px), int(1.6 * px), int(1.8 * px)), cos_tex["crown_spire"])
             elif cos_kind == "Halo":
-                p.drawImage(QRect(cx - 4 * px, top_y - int(2.8 * px), 8 * px, int(1.1 * px)), cos_tex["halo_seg"])
+                p.save()
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                hc = QColor(self._pro_cosmetic_color)
+                glow_pen = QPen(QColor(hc.red(), hc.green(), hc.blue(), 190), max(2.2, 0.9 * px))
+                core_pen = QPen(QColor(255, 252, 228, 245), max(1.1, 0.42 * px))
+                p.setPen(glow_pen)
+                halo_rect = QRectF(cx - 4.4 * px, top_y - 2.9 * px, 8.8 * px, 2.0 * px)
+                p.drawEllipse(halo_rect)
+                p.setPen(core_pen)
+                p.drawEllipse(halo_rect)
+                p.restore()
             elif cos_kind == "Shoulder Companion":
                 cw_s = int(3.8 * px)
                 p.drawImage(QRect(cx - (6 + 3) * px, top_y + int(3.6 * px), cw_s, cw_s), cos_tex["comp_face"])

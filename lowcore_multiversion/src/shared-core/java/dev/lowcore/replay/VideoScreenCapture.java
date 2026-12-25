@@ -88,6 +88,7 @@ public final class VideoScreenCapture {
     private static volatile boolean swapHookFiredThisFrame = false;
     private static volatile long lastGlfwHandle = 0L;
     private static volatile boolean activeResourcesAllocated = false;
+    private static volatile boolean loggedNonGlCaptureInfo = false;
 
     private static final AtomicBoolean nonGlCaptureBusy = new AtomicBoolean(false);
     private static final Object NON_GL_LOCK = new Object();
@@ -132,6 +133,7 @@ public final class VideoScreenCapture {
         private static final java.lang.reflect.Method GET_WINDOW_SIZE;
         private static final int ICONIFIED;
         private static final int VISIBLE;
+        private static final int FOCUSED;
         private static final int TRUE;
         private static final int FALSE;
 
@@ -143,6 +145,7 @@ public final class VideoScreenCapture {
             java.lang.reflect.Method mSize = null;
             int cIconified = 0x20002;
             int cVisible = 0x20004;
+            int cFocused = 0x20001;
             int cTrue = 1;
             int cFalse = 0;
             try {
@@ -153,6 +156,7 @@ public final class VideoScreenCapture {
                 mSize = cls.getMethod("glfwGetWindowSize", long.class, int[].class, int[].class);
                 cIconified = cls.getField("GLFW_ICONIFIED").getInt(null);
                 cVisible = cls.getField("GLFW_VISIBLE").getInt(null);
+                cFocused = cls.getField("GLFW_FOCUSED").getInt(null);
                 cTrue = cls.getField("GLFW_TRUE").getInt(null);
                 cFalse = cls.getField("GLFW_FALSE").getInt(null);
                 ok = true;
@@ -166,6 +170,7 @@ public final class VideoScreenCapture {
             GET_WINDOW_SIZE = mSize;
             ICONIFIED = cIconified;
             VISIBLE = cVisible;
+            FOCUSED = cFocused;
             TRUE = cTrue;
             FALSE = cFalse;
         }
@@ -185,6 +190,16 @@ public final class VideoScreenCapture {
                 int iconified = (Integer) GET_WINDOW_ATTRIB.invoke(null, handle, ICONIFIED);
                 int visible = (Integer) GET_WINDOW_ATTRIB.invoke(null, handle, VISIBLE);
                 return iconified == TRUE || visible == FALSE;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        static boolean isWindowUnfocused(long handle) {
+            if (!AVAILABLE || GET_WINDOW_ATTRIB == null || handle == 0L) return false;
+            try {
+                int focused = (Integer) GET_WINDOW_ATTRIB.invoke(null, handle, FOCUSED);
+                return focused == FALSE;
             } catch (Throwable ignored) {
                 return false;
             }
@@ -319,8 +334,18 @@ public final class VideoScreenCapture {
             }
         }
 
+        long handleCheck = glfwWindow != 0L ? glfwWindow : lastGlfwHandle;
+        if (ReplayEngine.pauseWhenUnfocused() && GlfwCompat.AVAILABLE && handleCheck != 0L
+                && GlfwCompat.isWindowUnfocused(handleCheck)) {
+            return;
+        }
+
         if (VULKAN_MOD_LOADED || !hasGlCtx || caps == null) {
             nonGlRendererActive = true;
+            if (!loggedNonGlCaptureInfo) {
+                loggedNonGlCaptureInfo = true;
+                System.out.println("[LowCore Recorder] Non-GL/VulkanMod capture active (windowed or borderless recommended).");
+            }
             captureVulkanOrNonGlFrame(glfwWindow, windowW, windowH);
             return;
         }
@@ -383,7 +408,8 @@ public final class VideoScreenCapture {
         }
         if (handle == 0L) return;
 
-        if (GlfwCompat.AVAILABLE && GlfwCompat.isWindowHidden(handle)) {
+        if (GlfwCompat.AVAILABLE && (GlfwCompat.isWindowHidden(handle)
+                || (ReplayEngine.pauseWhenUnfocused() && GlfwCompat.isWindowUnfocused(handle)))) {
             return;
         }
 

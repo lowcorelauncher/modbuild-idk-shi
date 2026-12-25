@@ -483,10 +483,12 @@ def sync_recorder_to_instance(instance_dir: str, cfg_data: dict = None, log=None
         fmt = str(rec.get("video_format") or ("mp4" if bool(rec.get("export_mp4", True)) else "avi")).strip().lower()
         if fmt not in ("mp4", "avi", "mkv"):
             fmt = "mp4"
-        audio_src = str(rec.get("audio_source") or "mic").strip().lower()
-        if audio_src not in ("mic", "system", "both", "none"):
-            audio_src = "mic"
-        audio_on = bool(rec.get("audio_enabled", True)) and (audio_src != "none")
+        audio_src = str(rec.get("audio_source") or "both").strip().lower()
+        if audio_src == "none":
+            audio_src = "muted"
+        if audio_src not in ("mic", "system", "both", "muted"):
+            audio_src = "both"
+        audio_on = bool(rec.get("audio_enabled", True)) and (audio_src != "muted")
         try:
             abit = int(rec.get("audio_bitrate", 192))
         except Exception:
@@ -506,8 +508,13 @@ def sync_recorder_to_instance(instance_dir: str, cfg_data: dict = None, log=None
             "quality": qual,
             "videoFormat": fmt.upper(),
             "recordAudio": audio_on,
-            "audioSource": audio_src if audio_on else "none",
+            "audioSource": audio_src if audio_on else "muted",
             "audioBitrate": abit,
+            "muteGameplay": bool(rec.get("mute_gameplay", False)),
+            "muteMic": bool(rec.get("mute_mic", False)),
+            "recordLowCoreHud": bool(rec.get("record_lowcore_hud", True)),
+            "autoStopOnDisconnect": bool(rec.get("auto_stop_on_disconnect", True)),
+            "pauseWhenUnfocused": bool(rec.get("pause_when_unfocused", True)),
             "autoRecord": bool(rec.get("auto_record", False)),
             "showIndicator": bool(rec.get("show_indicator", True)),
             "indicatorPos": pos,
